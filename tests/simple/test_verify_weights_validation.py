@@ -51,3 +51,41 @@ def test_verify_weights_rejects_empty_dict_cleanly(tmp_path):
     assert res.returncode != 0
     assert "is not a model state dict" in res.stderr
     assert "Traceback" not in res.stderr
+
+
+def test_verify_weights_accepts_valid_state_dict_and_rejects_tampered(tmp_path):
+    """Valid state dict matching released final entry passes; tampered fails closed."""
+    sys.path.insert(0, str(ROOT / "simple"))
+    import ovl  # noqa: E402
+
+    sd = {"w": torch.ones(2, 2)}
+    digest = ovl.model_digest(sd)
+    e0 = {"index": 0, "kind": "initial", "state": "0" * 64, "model": "0" * 64, "previous": None}
+    h0 = hashlib.sha256(json.dumps(e0, sort_keys=True).encode()).hexdigest()
+    e1 = {"index": 1, "kind": "final", "state": "1" * 64, "model": digest, "previous": h0}
+    (tmp_path / "chain.jsonl").write_text(
+        json.dumps(e0) + "\n" + json.dumps(e1) + "\n", encoding="utf-8"
+    )
+
+    weights = tmp_path / "weights.pt"
+    torch.save(sd, weights)
+
+    env = {**os.environ, "OVL_DEVICE": "cpu", "OVL_TIMESTAMP": "0"}
+    res = subprocess.run(
+        [sys.executable, str(ROOT / "simple" / "ovl.py"), "verify",
+         "--run", str(tmp_path), "--no-anchor", "--weights", str(weights)],
+        capture_output=True, text=True, env=env, timeout=30,
+    )
+    assert res.returncode == 0, res.stderr
+    assert "MATCH" in res.stdout
+
+    # Tampered state dict must fail closed
+    tampered = tmp_path / "tampered.pt"
+    torch.save({"w": torch.zeros(2, 2)}, tampered)
+    res_bad = subprocess.run(
+        [sys.executable, str(ROOT / "simple" / "ovl.py"), "verify",
+         "--run", str(tmp_path), "--no-anchor", "--weights", str(tampered)],
+        capture_output=True, text=True, env=env, timeout=30,
+    )
+    assert res_bad.returncode != 0
+    assert "NOT in the chain" in res_bad.stdout
