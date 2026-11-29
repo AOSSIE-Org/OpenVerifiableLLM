@@ -193,6 +193,7 @@ All times UTC.
 | 28 Oct | v1.0.1: `verify` fails without the anchor. Peer evaluation of the release |
 | 31 Oct | v1.0.2: `verify` checks the timestamps itself, accepts the released base model, and ties each entry's model digest to its weights. The old pipeline is removed from `main`. The exclusion fork is anchored and timestamped |
 | 1 Nov | v1.1.0: all the code in `simple/`, the docs in five pages, safetensors. The model gets its own Hugging Face repository |
+| November | Per-article membership proofs against chain commitments (`simple/proof.py`); static project site for evidence inspection (`frontend/`) |
 
 ## Things to avoid
 

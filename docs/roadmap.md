@@ -27,6 +27,12 @@
   its own Hugging Face repository,
   [`AOSSIE/OpenVerifiableLLM-23M`](https://huggingface.co/AOSSIE/OpenVerifiableLLM-23M), and the
   exclusion fork is anchored.
+- **November 2026: per-article membership proofs and project site.**
+  - Per-article membership proofs: `simple/proof.py` takes any Wikipedia page ID and proves
+    which segment trained on it, or verifies that an exclusion fork never saw it, cryptographically
+    tied to `chain.jsonl` entry 0 and stream commitments (#298).
+  - A static project site: added in `frontend/` to display training and verification evidence,
+    run records, and model limits (#265).
 
 ## Next
 
@@ -35,8 +41,6 @@
   valuable next step for the release's credibility.
 - **Cheaper checks.** Publish per-segment data slices, so that checking one segment doesn't need
   the full 22 GB of prepared data.
-- **Per-article membership proofs.** For any Wikipedia article, show which segment trained on it,
-  with a proof against the chain.
 - **Near-duplicates in the exclusion fork.** The fork removed the 3I/ATLAS article as one document.
   Other articles that mention the comet stayed in, so the model may still have learned most of its
   facts. Count the training articles that mention it, and compare both models' loss on those
@@ -45,7 +49,6 @@
   version in the chain, and report its misses on a hand-checked sample. Compare against control
   articles about equally rare subjects, not just random articles of similar length, to separate
   what the removal did from its general knock-on effect on later training.
-- **A static project site** that shows the record, the checks and the limits (in review: #264, #265).
 - **Signed check results and random segment choice.** Today a check result is a self-reported line.
   Checkers would sign their result, and the segment would be picked from public randomness (for
   example a drand beacon round), so results can't be faked in bulk or aimed at honest segments.
