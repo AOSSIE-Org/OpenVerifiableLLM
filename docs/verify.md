@@ -88,6 +88,14 @@ GPU types run different low-level kernels and do not reproduce the bits.
 
 4. Post that line in the project Discord, then **terminate the pod**. It costs about US$1–1.50.
 
+To validate and ingest reported check lines against the release chain and anchor:
+
+```bash
+python simple/check_line.py --run RUN --line "OVL check PASS: segment 8 MATCH | ..." --checker "community-checker-1"
+```
+
+This verifies that the reported segments, anchor and timestamp statuses, final-state prefix, release commit, and chain/anchor commitments agree, and can append validated records to `verifications.jsonl` with `--append`.
+
 The template runs [`simple/checker_pod.sh`](../simple/checker_pod.sh) at a fixed commit. It
 downloads the release's own code from Hugging Face at a pinned revision and runs
 `verify_segment.sh`. Nothing is uploaded, and no account or token is needed. Set `K=3` to check
