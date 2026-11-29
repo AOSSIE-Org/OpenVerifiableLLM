@@ -12,6 +12,7 @@ folder `release/simple-run/`. The terms (segment, boundary, chain entry, anchor)
 - [1. Consistency check, without a GPU](#1-consistency-check-without-a-gpu)
 - [2. One segment, one click](#2-one-segment-one-click)
 - [3. One segment, by hand](#3-one-segment-by-hand)
+- [4. Prove article membership or exclusion](#4-prove-article-membership-or-exclusion)
 - [Check the timestamps by hand](#check-the-timestamps-by-hand)
 - [What a check proves, and what it relies on](#what-a-check-proves-and-what-it-relies-on)
 
@@ -99,6 +100,22 @@ SEGMENTS="7 8" bash simple/verify_segment.sh   # chosen segments
 The script downloads the prepared data (hash-checked), the record and only the checkpoints it
 needs. It prints `segment k->k+1: MATCH` or `MISMATCH` for each segment, and appends the local
 result to `local-verifications.jsonl` (the published `verifications.jsonl` stays untouched).
+
+## 4. Prove article membership or exclusion
+
+Given a Wikipedia article page ID, `simple/proof.py` proves which training segment trained
+on that article, or proves that an exclusion fork never saw it, cryptographically verified
+against `chain.jsonl`. This runs on any CPU without needing a GPU.
+
+```bash
+python simple/proof.py --data PREP --run RUN --article 12
+```
+
+The script verifies:
+1. `stream.json` in the prepared data matches the genesis commitment recorded in `chain.jsonl` entry 0.
+2. The article is located in `wikipedia/documents.jsonl` by page ID, and its token stream offset is resolved.
+3. For inclusion: identifies the segment `k -> k+1` whose trained token range covers the article, and verifies that the chain entries link consecutively to genesis.
+4. For exclusion forks: verifies that the target article offset falls beyond the fork cutoff boundary and that no training segment in the fork reached or included the article.
 
 ## Check the timestamps by hand
 
