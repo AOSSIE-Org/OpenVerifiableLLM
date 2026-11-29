@@ -584,3 +584,27 @@ def test_cli_roundtrip(tmp_path):
     assert r6.returncode == 1
     assert "FAIL:" in r6.stderr
     assert "Traceback" not in r6.stderr
+
+
+def test_seal_and_canonical_handle_utf8_consistently(tmp_path):
+    key_info = receipt.keygen(tmp_path / "k.key", allow_in_repo=True)
+    key = receipt.load_key(tmp_path / "k.key")
+    body = {"comment": "café", "key_fp": key_info["key_fp"]}
+    env = receipt.seal(key, receipt.STATEMENT_TYPE, body)
+    assert receipt.open_envelope(env, receipt.STATEMENT_TYPE, key_info["public_key"]) == body
+    assert receipt.canonical(body) == receipt.json.dumps(
+        body, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+
+
+def test_sign_rejects_bool_or_non_int_segments(tmp_path):
+    key = receipt.load_key(tmp_path / "k.key") if (tmp_path / "k.key").exists() else None
+    if key is None:
+        receipt.keygen(tmp_path / "k.key", allow_in_repo=True)
+        key = receipt.load_key(tmp_path / "k.key")
+    for bad in ([True], "1", [1.5]):
+        with pytest.raises(receipt.Invalid, match="segments"):
+            receipt.sign_receipt(
+                key, MAIN_ANCHOR, SAMPLE_ROUND, SAMPLE_SIG,
+                segments=bad, outcome="MATCH",
+            )

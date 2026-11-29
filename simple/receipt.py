@@ -90,7 +90,7 @@ def fingerprint(public_key_hex):
 
 def seal(key, payload_type, body):
     """Produce a DSSE envelope with a single Ed25519 signature."""
-    payload = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    payload = canonical(body)
     sig = key.sign(pae(payload_type, payload))
     pk_hex = public_hex(key)
     return {
@@ -358,8 +358,10 @@ def sign_receipt(key, anchor_path, round_num, signature_hex, segments=None, outc
     if segments is None:
         segments = derived_segments
     else:
-        if isinstance(segments, int) and not isinstance(segments, bool):
+        if type(segments) is int:
             segments = [segments]
+        elif not isinstance(segments, (list, tuple)) or not all(type(s) is int for s in segments):
+            raise Invalid("segments must be an integer or list of integers")
         segments = sorted(segments)
         if segments != derived_segments:
             raise Invalid(f"specified segments {segments} do not match derived segments {derived_segments}")
