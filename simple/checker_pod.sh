@@ -5,7 +5,7 @@
 # verify_segment.sh on random segments (K, default 1), and prints one result line to paste.
 # Everything checked (record, checkpoints, data) comes from that same revision, and the
 # result is PASS only if the record matches the release's timestamped anchor.
-#   curl -fsSL https://raw.githubusercontent.com/AOSSIE-Org/OpenVerifiableLLM/<commit>/simple/checker_pod.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/AOSSIE-Org/OpenVerifiableLLM/main/simple/checker_pod.sh | bash
 set -uo pipefail
 export WORK=${WORK:-/workspace} PIP_BREAK_SYSTEM_PACKAGES=1
 REPO=AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence
@@ -59,11 +59,34 @@ tsr = f"{pub}/anchor.digicert.tsr"
 if shutil.which("openssl") and ca and os.path.exists(tsr):
     v = subprocess.run(["openssl", "ts", "-verify", "-in", tsr, "-data", f"{pub}/anchor.json", "-CAfile", ca],
                        capture_output=True, text=True)
-    stamped = "Verification: OK" in v.stdout
-    stamp = "timestamp OK" if stamped else "timestamp FAILED"
+    stamped_digicert = "Verification: OK" in v.stdout
+    stamp_digicert = "DigiCert OK" if stamped_digicert else "DigiCert FAILED"
 else:
-    stamped, stamp = False, "timestamp NOT CHECKED (no openssl, CA bundle or .tsr)"
-print(f"anchor: DigiCert {stamp}")
+    stamped_digicert, stamp_digicert = False, "DigiCert NOT CHECKED"
+
+# The anchor's FreeTSA timestamp (RFC 3161)
+freetsa_tsr = f"{pub}/anchor.freetsa.tsr"
+stamped_freetsa = False
+if shutil.which("openssl") and os.path.exists(freetsa_tsr):
+    cacert, tsa = f"{pub}/freetsa-cacert.pem", f"{pub}/freetsa-tsa.crt"
+    if not (os.path.exists(cacert) and os.path.exists(tsa)):
+        import urllib.request
+        for f_path, f_name in ((cacert, "cacert.pem"), (tsa, "tsa.crt")):
+            try:
+                urllib.request.urlretrieve(f"https://freetsa.org/files/{f_name}", f_path)
+            except Exception:
+                pass
+    if os.path.exists(cacert) and os.path.exists(tsa):
+        fv = subprocess.run(["openssl", "ts", "-verify", "-in", freetsa_tsr, "-data", f"{pub}/anchor.json",
+                             "-CAfile", cacert, "-untrusted", tsa], capture_output=True, text=True)
+        stamped_freetsa = "Verification: OK" in fv.stdout
+    stamp_freetsa = "FreeTSA OK" if stamped_freetsa else "FreeTSA FAILED"
+else:
+    stamp_freetsa = "FreeTSA NOT CHECKED"
+
+stamped = stamped_digicert and stamped_freetsa
+stamp = "timestamp OK" if stamped else f"{stamp_digicert}, {stamp_freetsa}"
+print(f"anchor: {stamp_digicert}, {stamp_freetsa}")
 
 segs = [c for c in r["checks"] if "segment" in c]
 result = "PASS" if r["result"] == "PASS" and segs and anchored and stamped else "FAIL"

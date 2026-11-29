@@ -1,0 +1,236 @@
+"""Parse and validate independent verification check lines against chain commitments.
+
+Parses OVL check lines produced by simple/checker_pod.sh:
+    OVL check PASS: segment 8 MATCH | anchor MATCH, timestamp OK | NVIDIA GeForce RTX 5090, 595.91.07 | torch 2.8.0+cu128 | final state 934d681c99e5 | release 96dc282a | 2026-10-21
+
+Validates segment bounds, chain head state prefix, anchor consistency, and converts
+verified lines to canonical verifications.jsonl records with detection odds calculation.
+
+Usage:
+    python simple/check_line.py --run RUN --line "OVL check PASS: segment 8 MATCH | ..." --checker "community-pod-1"
+    python simple/check_line.py --run RUN --file check_reports.txt
+"""
+
+import argparse
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ovl import read_chain
+
+
+def parse_check_line(line: str) -> dict:
+    """Parse a single OVL check line produced by checker_pod.sh into a structured dictionary."""
+    line = line.strip()
+    if not line.startswith("OVL check "):
+        raise ValueError(f"Line does not start with 'OVL check ': {line[:40]}")
+
+    parts = [p.strip() for p in line.split("|")]
+    if len(parts) < 6:
+        raise ValueError(f"Expected at least 6 pipe-separated sections, got {len(parts)}: {line}")
+
+    # Section 0: OVL check <PASS|FAIL>: segment <K> <MATCH|MISMATCH>[, segment <J> ...]
+    header = parts[0]
+    m_head = re.match(r"^OVL check\s+([A-Z]+):\s*(.+)$", header)
+    if not m_head:
+        raise ValueError(f"Cannot parse check status header: '{header}'")
+    overall_result = m_head.group(1)
+    seg_part = m_head.group(2)
+
+    segments = []
+    for item in seg_part.split(","):
+        item = item.strip()
+        m_seg = re.match(r"^segment\s+(\d+)\s+([A-Z]+)$", item)
+        if not m_seg:
+            raise ValueError(f"Cannot parse segment item: '{item}'")
+        segments.append((int(m_seg.group(1)), m_seg.group(2)))
+
+    # Section 1: anchor <MATCH|MISMATCH>[, <timestamp info>]
+    anchor_part = parts[1]
+    m_anchor = re.search(r"anchor\s+([A-Z]+)", anchor_part)
+    anchor_status = m_anchor.group(1) if m_anchor else "UNKNOWN"
+    ts_match = re.search(r"(timestamp\s+[A-Z]+|DigiCert\s+[A-Za-z0-9\s]+)", anchor_part)
+    timestamp_status = ts_match.group(0).strip() if ts_match else "UNKNOWN"
+
+    # Section 2: <GPU>, <Driver> (or <GPU>)
+    gpu_part = parts[2]
+    if "," in gpu_part:
+        gpu_name, driver = [x.strip() for x in gpu_part.split(",", 1)]
+    else:
+        gpu_name = gpu_part.strip()
+        driver = "unknown"
+
+    # Section 3: torch <version>
+    torch_part = parts[3]
+    m_torch = re.search(r"torch\s+(\S+)", torch_part)
+    torch_version = m_torch.group(1) if m_torch else torch_part.strip()
+
+    # Section 4: final state <prefix>
+    state_part = parts[4]
+    m_state = re.search(r"final state\s+([0-9a-fA-F]+)", state_part)
+    final_state = m_state.group(1).lower() if m_state else ""
+
+    # Section 5: release <commit>
+    release_part = parts[5]
+    m_rel = re.search(r"release\s+([0-9a-fA-F]+)", release_part)
+    release_commit = m_rel.group(1).lower() if m_rel else ""
+
+    # Section 6: date (if present)
+    date_str = parts[6].strip() if len(parts) > 6 else ""
+
+    return {
+        "result": overall_result,
+        "segments": segments,
+        "anchor_status": anchor_status,
+        "timestamp_status": timestamp_status,
+        "gpu": gpu_name,
+        "driver": driver,
+        "torch": torch_version,
+        "final_state": final_state,
+        "release": release_commit,
+        "date": date_str,
+    }
+
+
+def validate_check(parsed: dict, chain: list, anchor: dict = None) -> tuple[bool, str]:
+    """Validate parsed check line fields against the run's chain and anchor."""
+    if parsed["result"] != "PASS":
+        return False, f"Check reported non-PASS status: {parsed['result']}"
+
+    for seg_idx, outcome in parsed["segments"]:
+        if outcome != "MATCH":
+            return False, f"Segment {seg_idx} reported non-MATCH outcome: {outcome}"
+        total_segments = len(chain) - 1
+        if not (0 <= seg_idx < total_segments):
+            return False, f"Segment index {seg_idx} is out of bounds [0, {total_segments}) for chain"
+
+    head_state = str(chain[-1].get("state", "")).lower()
+    if parsed["final_state"] and not head_state.startswith(parsed["final_state"]):
+        return False, (
+            f"Final state prefix '{parsed['final_state']}' does not match chain head state "
+            f"'{head_state[:len(parsed['final_state'])]}'"
+        )
+
+    if anchor:
+        expected_entries = anchor.get("chain_entries")
+        if expected_entries is not None and len(chain) != expected_entries:
+            return False, f"Chain length {len(chain)} differs from anchor {expected_entries}"
+
+        expected_head = anchor.get("chain_head_sha256")
+        if expected_head:
+            head_bytes = json.dumps(chain[-1], sort_keys=True).encode()
+            actual_head = hashlib.sha256(head_bytes).hexdigest()
+            if actual_head != expected_head:
+                return False, f"Chain head digest {actual_head} differs from anchor {expected_head}"
+
+    return True, "OK"
+
+
+def to_canonical_record(parsed: dict, segment: int, checker: str) -> dict:
+    """Format into canonical verifications.jsonl record schema."""
+    code_str = f"ovl.py {parsed['release']}" if parsed["release"] else "ovl.py"
+    return {
+        "checker": checker,
+        "code": code_str,
+        "driver": parsed["driver"],
+        "gpu": parsed["gpu"],
+        "result": "MATCH",
+        "segment": segment,
+    }
+
+
+def detection_odds(m_checks: int, n_segments: int) -> float:
+    """Detection probability 1 - ((N - 1) / N) ^ M that M checks hit any forged segment."""
+    if n_segments <= 1 or m_checks <= 0:
+        return 1.0 if m_checks > 0 else 0.0
+    return 1.0 - ((n_segments - 1.0) / n_segments) ** m_checks
+
+
+def main():
+    p = argparse.ArgumentParser(description="Parse and validate independent verification check lines")
+    p.add_argument("--run", required=True, help="Run directory containing chain.jsonl and optionally anchor.json")
+    p.add_argument("--line", help="Single OVL check line to parse and validate")
+    p.add_argument("--file", help="Path to text file containing OVL check lines")
+    p.add_argument("--checker", help="Checker name to emit canonical verifications.jsonl record")
+    p.add_argument("--append", action="store_true", help="Append validated records to RUN/verifications.jsonl")
+    p.add_argument("--json", action="store_true", help="Output validated records as JSON")
+    a = p.parse_args()
+
+    run = Path(a.run)
+    chain = read_chain(run)
+    total_segments = len(chain) - 1
+
+    anchor = None
+    anchor_file = run / "anchor.json"
+    if anchor_file.is_file():
+        try:
+            anchor = json.loads(anchor_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    lines = []
+    if a.line:
+        lines.append(a.line.strip())
+    elif a.file:
+        file_path = Path(a.file)
+        if not file_path.is_file():
+            sys.exit(f"Report file {file_path} not found")
+        lines = [line.strip() for line in file_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    else:
+        if not sys.stdin.isatty():
+            lines = [line.strip() for line in sys.stdin if line.strip()]
+        else:
+            sys.exit("Provide --line, --file, or piped stdin")
+
+    records = []
+    validated_segments = set()
+    total_valid_checks = 0
+
+    for idx, raw_line in enumerate(lines, 1):
+        if not raw_line.startswith("OVL check "):
+            continue
+        try:
+            parsed = parse_check_line(raw_line)
+            valid, msg = validate_check(parsed, chain, anchor)
+            if not valid:
+                print(f"Line {idx} INVALID: {msg}", file=sys.stderr)
+                continue
+
+            checker_name = a.checker or "independent-checker"
+            for seg_idx, _ in parsed["segments"]:
+                rec = to_canonical_record(parsed, seg_idx, checker_name)
+                records.append(rec)
+                validated_segments.add(seg_idx)
+                total_valid_checks += 1
+                if not a.json:
+                    print(
+                        f"VALID: segment {seg_idx} MATCH | {rec['gpu']} ({rec['driver']}) "
+                        f"| release {parsed['release']} | date {parsed['date']}"
+                    )
+        except Exception as e:
+            print(f"Line {idx} ERROR: {e}", file=sys.stderr)
+
+    if a.append and records:
+        out_file = run / "verifications.jsonl"
+        with out_file.open("a", encoding="utf-8") as f:
+            for rec in records:
+                f.write(json.dumps(rec, sort_keys=True) + "\n")
+        print(f"Appended {len(records)} records to {out_file}", file=sys.stderr)
+
+    if a.json:
+        print(json.dumps(records, indent=2))
+
+    if total_segments > 0 and total_valid_checks > 0 and not a.json:
+        odds = detection_odds(total_valid_checks, total_segments)
+        print(
+            f"\nAudit summary: {total_valid_checks} independent checks; "
+            f"{len(validated_segments)}/{total_segments} unique segments; "
+            f"detection odds: {odds * 100:.2f}%"
+        )
+
+
+if __name__ == "__main__":
+    main()

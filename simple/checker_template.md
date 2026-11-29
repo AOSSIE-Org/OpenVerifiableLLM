@@ -26,5 +26,5 @@ First real run (21 Oct 2026, fresh RTX 5090, driver 595.91.07): segment 8 MATCH 
 Template start command:
 
 ```
-bash -c "(curl -fsSL https://raw.githubusercontent.com/AOSSIE-Org/OpenVerifiableLLM/<commit>/simple/checker_pod.sh | bash 2>&1 | tee /workspace/check.log) & exec /start.sh"
+bash -c "(curl -fsSL https://raw.githubusercontent.com/AOSSIE-Org/OpenVerifiableLLM/main/simple/checker_pod.sh | bash 2>&1 | tee /workspace/check.log) & exec /start.sh"
 ```

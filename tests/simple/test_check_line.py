@@ -1,0 +1,174 @@
+"""Unit tests for simple/check_line.py."""
+
+import hashlib
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "simple"))
+import check_line  # noqa: E402
+
+
+class CheckLineTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.run_dir = Path(self.tmp.name) / "run"
+        self.run_dir.mkdir(parents=True)
+
+        e0 = {"index": 0, "kind": "initial", "state": "1234567890abcdef" * 4, "model": "a" * 64, "previous": None}
+        h0 = hashlib.sha256(json.dumps(e0, sort_keys=True).encode()).hexdigest()
+        e1 = {"index": 1, "kind": "progress", "state": "2345678901abcdef" * 4, "model": "b" * 64, "previous": h0}
+        h1 = hashlib.sha256(json.dumps(e1, sort_keys=True).encode()).hexdigest()
+        e2 = {"index": 2, "kind": "final", "state": "934d681c99e50000" * 4, "model": "c" * 64, "previous": h1}
+        self.chain = [e0, e1, e2]
+        (self.run_dir / "chain.jsonl").write_text(
+            "\n".join(json.dumps(e, sort_keys=True) for e in self.chain) + "\n",
+            encoding="utf-8",
+        )
+
+        head_sha = hashlib.sha256(json.dumps(self.chain[-1], sort_keys=True).encode()).hexdigest()
+        self.anchor = {
+            "chain_entries": 3,
+            "chain_head_sha256": head_sha,
+            "revision": "96dc282a",
+        }
+        (self.run_dir / "anchor.json").write_text(
+            json.dumps(self.anchor, indent=2),
+            encoding="utf-8",
+        )
+
+        self.sample_line = (
+            "OVL check PASS: segment 1 MATCH | anchor MATCH, timestamp OK | "
+            "NVIDIA GeForce RTX 5090, 595.91.07 | torch 2.8.0+cu128 | "
+            "final state 934d681c99e5 | release 96dc282a | 2026-10-21"
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_parse_single_segment_line(self):
+        parsed = check_line.parse_check_line(self.sample_line)
+        self.assertEqual(parsed["result"], "PASS")
+        self.assertEqual(parsed["segments"], [(1, "MATCH")])
+        self.assertEqual(parsed["anchor_status"], "MATCH")
+        self.assertEqual(parsed["gpu"], "NVIDIA GeForce RTX 5090")
+        self.assertEqual(parsed["driver"], "595.91.07")
+        self.assertEqual(parsed["torch"], "2.8.0+cu128")
+        self.assertEqual(parsed["final_state"], "934d681c99e5")
+        self.assertEqual(parsed["release"], "96dc282a")
+        self.assertEqual(parsed["date"], "2026-10-21")
+
+    def test_parse_multi_segment_line(self):
+        line = (
+            "OVL check PASS: segment 0 MATCH, segment 1 MATCH | anchor MATCH, timestamp OK | "
+            "NVIDIA GeForce RTX 5090, 595.91.07 | torch 2.8.0+cu128 | "
+            "final state 934d681c99e5 | release 96dc282a | 2026-10-21"
+        )
+        parsed = check_line.parse_check_line(line)
+        self.assertEqual(parsed["segments"], [(0, "MATCH"), (1, "MATCH")])
+
+    def test_parse_invalid_line_prefix(self):
+        with self.assertRaises(ValueError):
+            check_line.parse_check_line("Invalid check output")
+
+    def test_parse_insufficient_sections(self):
+        with self.assertRaises(ValueError):
+            check_line.parse_check_line("OVL check PASS: segment 0 MATCH | anchor MATCH")
+
+    def test_validate_check_success(self):
+        parsed = check_line.parse_check_line(self.sample_line)
+        valid, msg = check_line.validate_check(parsed, self.chain, self.anchor)
+        self.assertTrue(valid)
+        self.assertEqual(msg, "OK")
+
+    def test_validate_check_fails_on_fail_result(self):
+        line = self.sample_line.replace("OVL check PASS", "OVL check FAIL")
+        parsed = check_line.parse_check_line(line)
+        valid, msg = check_line.validate_check(parsed, self.chain, self.anchor)
+        self.assertFalse(valid)
+        self.assertIn("non-PASS", msg)
+
+    def test_validate_check_fails_on_segment_mismatch(self):
+        line = self.sample_line.replace("segment 1 MATCH", "segment 1 MISMATCH")
+        parsed = check_line.parse_check_line(line)
+        valid, msg = check_line.validate_check(parsed, self.chain, self.anchor)
+        self.assertFalse(valid)
+        self.assertIn("non-MATCH", msg)
+
+    def test_validate_check_fails_on_out_of_bounds_segment(self):
+        line = self.sample_line.replace("segment 1 MATCH", "segment 99 MATCH")
+        parsed = check_line.parse_check_line(line)
+        valid, msg = check_line.validate_check(parsed, self.chain, self.anchor)
+        self.assertFalse(valid)
+        self.assertIn("out of bounds", msg)
+
+    def test_validate_check_fails_on_state_digest_mismatch(self):
+        line = self.sample_line.replace("final state 934d681c99e5", "final state 000000000000")
+        parsed = check_line.parse_check_line(line)
+        valid, msg = check_line.validate_check(parsed, self.chain, self.anchor)
+        self.assertFalse(valid)
+        self.assertIn("does not match chain head state", msg)
+
+    def test_validate_check_fails_on_anchor_mismatch(self):
+        bad_anchor = dict(self.anchor, chain_head_sha256="f" * 64)
+        parsed = check_line.parse_check_line(self.sample_line)
+        valid, msg = check_line.validate_check(parsed, self.chain, bad_anchor)
+        self.assertFalse(valid)
+        self.assertIn("differs from anchor", msg)
+
+    def test_to_canonical_record(self):
+        parsed = check_line.parse_check_line(self.sample_line)
+        rec = check_line.to_canonical_record(parsed, 1, "community-checker-1")
+        expected = {
+            "checker": "community-checker-1",
+            "code": "ovl.py 96dc282a",
+            "driver": "595.91.07",
+            "gpu": "NVIDIA GeForce RTX 5090",
+            "result": "MATCH",
+            "segment": 1,
+        }
+        self.assertEqual(rec, expected)
+
+    def test_detection_odds(self):
+        self.assertEqual(check_line.detection_odds(0, 37), 0.0)
+        self.assertAlmostEqual(check_line.detection_odds(1, 37), 1.0 / 37.0)
+        # 110 independent checks on 37 segments gives >= 95% detection odds
+        odds_110 = check_line.detection_odds(110, 37)
+        self.assertGreater(odds_110, 0.95)
+        # 169 independent checks gives >= 99%
+        odds_169 = check_line.detection_odds(169, 37)
+        self.assertGreater(odds_169, 0.99)
+
+    def test_cli_execution_with_json_and_append(self):
+        cmd = [
+            sys.executable,
+            str(ROOT / "simple" / "check_line.py"),
+            "--run",
+            str(self.run_dir),
+            "--line",
+            self.sample_line,
+            "--checker",
+            "audit-pod-1",
+            "--json",
+            "--append",
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        records = json.loads(res.stdout)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["checker"], "audit-pod-1")
+        self.assertEqual(records[0]["segment"], 1)
+
+        # Verify appended file
+        verif_file = self.run_dir / "verifications.jsonl"
+        self.assertTrue(verif_file.is_file())
+        appended_lines = [json.loads(line) for line in verif_file.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(appended_lines), 1)
+        self.assertEqual(appended_lines[0]["result"], "MATCH")
+
+
+if __name__ == "__main__":
+    unittest.main()
