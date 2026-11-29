@@ -15,6 +15,8 @@ see [verify](../docs/verify.md).
 | Do that in one click on a fresh pod | the RunPod template in [`checker_template.md`](checker_template.md), which runs [`checker_pod.sh`](checker_pod.sh) | RTX 5090 pod |
 | Chat with a trained model | `python simple/ovl.py chat --run RUN --tokenizer PREP/tokenizer/tokenizer.json "..."` | any CPU |
 | Check the release's timestamps | `python simple/stamp.py RUN --check` | `openssl` |
+| Prove whether an article was trained or excluded | `python simple/proof.py --data PREP --run RUN --article 12` | any CPU |
+| Validate independent check lines and audit odds | `python simple/check_line.py --run RUN --line "..."` | any CPU |
 | Train a model from scratch | `bash simple/run_full.sh` | RTX 5090 pod |
 | Rebuild the training data from the raw dump | `bash simple/rebuild_prep.sh` | CPU, ~150 GB disk, ~1 day |
 | Test whether another GPU reproduces the bits | `bash simple/hwmap_check.sh` | any GPU |
@@ -52,6 +54,8 @@ silently reduces the requested sample size.
 | [`loo_eval.py`](loo_eval.py) | Compares an original run with a fork that removed documents: loss on the removed text against control articles |
 | [`bench_sizes.py`](bench_sizes.py) | Times the deterministic training step for several model sizes and prints the cost of training plus a full check |
 | [`review_ckpt.py`](review_ckpt.py) | Inspects checkpoints before publication: exact hashes, zip members, restricted load, allowed strings |
+| [`proof.py`](proof.py) | Proves which training segment trained on a Wikipedia article by page ID, or proves that an exclusion fork never saw it, verified against the cryptographic chain |
+| [`check_line.py`](check_line.py) | Parses and validates independent check lines from `checker_pod.sh`, converts to canonical `verifications.jsonl` schema, and computes detection odds |
 | [`export_safetensors.py`](export_safetensors.py) | Exports a released model to safetensors with every weight unchanged; `verify --weights` accepts the result |
 | [`export_gguf.py`](export_gguf.py), [`Modelfile`](Modelfile) | Export a released model to GGUF for llama.cpp and Ollama, and the Ollama build file with the training chat format |
 
