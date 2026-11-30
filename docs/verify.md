@@ -165,6 +165,19 @@ nothing to that proof or its `verify_cmd`.
 
 **Current limits:** `proof.py` does not check whether an exclusion entry appeared after training had already passed that cursor (#365), and does not replay segments, so reporting `excluded` or `trained` depends on checking the run separately with `simple/ovl.py verify`.
 
+### Extract per-segment data slices
+
+To prepare or verify a segment without distributing or keeping the entire 22 GB prepared dataset,
+extract a standalone per-segment data slice using `simple/slice_prep.py`:
+
+```bash
+# Extract slice for segment 8 (tokens.u16, mask.u8, documents.jsonl, and manifest)
+python simple/slice_prep.py --data PREP --run RUN --segment 8 --out SLICES/
+
+# Verify an extracted slice against chain commitments
+python simple/slice_prep.py --verify SLICES/segment-08-09-manifest.json --run RUN
+```
+
 ## Check the timestamps by hand
 
 `verify` already does this. To do it yourself with `openssl`:
