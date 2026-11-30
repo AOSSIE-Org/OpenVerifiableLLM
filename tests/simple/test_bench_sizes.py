@@ -71,3 +71,28 @@ def test_bench_sizes_short_stream_exits_cleanly_without_crash(tmp_path):
         ovl.RECIPE["model"] = saved_model
 
     assert len(_prefetch_workers()) == baseline
+
+
+def test_bench_sizes_rejects_negative_seconds(tmp_path, capsys):
+    with mock.patch.object(sys, "argv", ["bench_sizes.py", "--data", str(tmp_path), "--seconds", "-1"]):
+        with pytest.raises(SystemExit) as exc:
+            bench_sizes.main()
+    assert exc.value.code == 2
+    assert "--seconds must be non-negative" in capsys.readouterr().err
+
+
+def test_bench_sizes_handles_zero_epoch_clock(tmp_path, capsys):
+    data_dir = _make_prep_data(tmp_path, batches=70)
+    saved_model = dict(ovl.RECIPE["model"])
+    ticks = iter([0.0, 1.0, 1.0])
+    try:
+        with mock.patch.object(bench_sizes, "SIZES", [(64, 1)]), \
+             mock.patch.object(bench_sizes.time, "time", side_effect=lambda: next(ticks, 2.0)), \
+             mock.patch.object(ovl, "step", side_effect=lambda m, o, b, c: (None, c["cursor"] + 1, 0)), \
+             mock.patch.object(sys, "argv", ["bench_sizes.py", "--data", str(data_dir), "--seconds", "1"]):
+            bench_sizes.main()
+    finally:
+        ovl.RECIPE["model"] = saved_model
+
+    row = json.loads(capsys.readouterr().out.strip())
+    assert row["ms_per_update"] == 1000.0

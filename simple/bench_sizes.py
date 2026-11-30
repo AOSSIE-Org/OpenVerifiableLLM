@@ -22,6 +22,8 @@ def main():
     p.add_argument("--data", required=True); p.add_argument("--seconds", type=int, default=120)
     p.add_argument("--price", type=float, default=1.19)
     a = p.parse_args()
+    if a.seconds < 0:
+        p.error("--seconds must be non-negative")
     updates = ovl.RECIPE["schedule"]["wikipedia_updates"]
     for dim, layers in SIZES:
         ovl.RECIPE["model"].update(embed_dim=dim, num_layers=layers, num_heads=dim // 64)
@@ -40,7 +42,7 @@ def main():
                     if ovl.DEV == "cuda":
                         torch.cuda.synchronize()
                     t0 = time.time()
-                elif t0 and time.time() - t0 >= a.seconds:
+                elif t0 is not None and time.time() - t0 >= a.seconds:
                     break
             if ovl.DEV == "cuda":
                 torch.cuda.synchronize()
