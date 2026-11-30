@@ -934,10 +934,16 @@ def cmd_verify(a):
         print(f"initialization: {'MATCH' if ok else 'MISMATCH'}", flush=True)
         report["checks"].append({"initialization": ok})
         own = range(first, n)  # the segments this folder has checkpoints for; all of them unless it is a fork
-        segments = own if a.all else list(a.segment or [])
+        # A set, so a segment named twice (`--segment 7 7`) is replayed once and counted once.
+        # Drawn from own, so a fork never opens a segment it has no checkpoints for.
+        segments = set(own) if a.all else set(a.segment or [])
+        if not a.all:
+            for k in sorted(segments):
+                if (times := (a.segment or []).count(k)) > 1:
+                    print(f"segment {k} given {times} times; checking it once", flush=True)
         if random_count:
             pool = [k for k in own if k not in segments]
-            segments = list(segments) + [pool.pop(secrets.randbelow(len(pool))) for _ in range(min(random_count, len(pool)))]
+            segments |= {pool.pop(secrets.randbelow(len(pool))) for _ in range(min(random_count, len(pool)))}
         for k in sorted(segments):
             report["checks"].append({"segment": [k, k + 1], "match": verify_segment(a.data, run, chain, k)})
     report["result"] = "PASS" if report["checks"] and all(c.get("match", c.get("initialization")) for c in report["checks"]) else "FAIL"
