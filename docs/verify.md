@@ -12,6 +12,7 @@ folder `release/simple-run/`. The terms (segment, boundary, chain entry, anchor)
 - [1. Consistency check, without a GPU](#1-consistency-check-without-a-gpu)
 - [2. One segment, one click](#2-one-segment-one-click)
 - [3. One segment, by hand](#3-one-segment-by-hand)
+- [4. Prove article membership or exclusion](#4-prove-article-membership-or-exclusion)
 - [Check the timestamps by hand](#check-the-timestamps-by-hand)
 - [What a check proves, and what it relies on](#what-a-check-proves-and-what-it-relies-on)
 
@@ -99,6 +100,35 @@ SEGMENTS="7 8" bash simple/verify_segment.sh   # chosen segments
 The script downloads the prepared data (hash-checked), the record and only the checkpoints it
 needs. It prints `segment k->k+1: MATCH` or `MISMATCH` for each segment, and appends the local
 result to `local-verifications.jsonl` (the published `verifications.jsonl` stays untouched).
+
+## 4. Prove article membership or exclusion
+
+You can prove which training segment included specific Wikipedia articles, or verify whether an
+exclusion fork bypassed them. Membership proofs tie article token ranges to boundary cursors and
+state digests recorded in the hash-linked chain.
+
+Generate proofs for one or more articles in a single pass:
+
+```bash
+# Single article
+python simple/proof.py --data PREP --run RUN --article 12 --out proof-12.json
+
+# Batch proving (comma-separated or repeated flags)
+python simple/proof.py --data PREP --run RUN --article 12,39 --out proofs.json
+```
+
+Verify a proof offline without downloading the prepared training dataset:
+
+```bash
+python simple/proof.py --verify proofs.json --run RUN
+```
+
+This cryptographically checks that:
+1. The genesis entry commits to the exact prepared dataset hash.
+2. The article token cursors fall within the recorded segment interval.
+3. The boundary states match the chain's recorded digests.
+4. For exclusion proofs, the chain records the document in its boundary exclusion control.
+5. If an anchor is present, the chain head and anchor commitments match.
 
 ## Check the timestamps by hand
 
