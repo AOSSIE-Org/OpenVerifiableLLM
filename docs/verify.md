@@ -12,7 +12,7 @@ folder `release/simple-run/`. The terms (segment, boundary, chain entry, anchor)
 - [1. Consistency check, without a GPU](#1-consistency-check-without-a-gpu)
 - [2. One segment, one click](#2-one-segment-one-click)
 - [3. One segment, by hand](#3-one-segment-by-hand)
-- [4. Map an article to chain segments](#4-map-an-article-to-chain-segments)
+- [4. Map and prove article membership](#4-map-and-prove-article-membership)
 - [Check the timestamps by hand](#check-the-timestamps-by-hand)
 - [What a check proves, and what it relies on](#what-a-check-proves-and-what-it-relies-on)
 
@@ -108,13 +108,15 @@ The script downloads the prepared data (hash-checked), the record and only the c
 needs. It prints `segment k->k+1: MATCH` or `MISMATCH` for each segment, and appends the local
 result to `local-verifications.jsonl` (the published `verifications.jsonl` stays untouched).
 
-## 4. Map an article to chain segments
+## 4. Map and prove article membership
 
-Given a Wikipedia article page ID, `simple/proof.py` maps the article's target interval in the
-prepared Wikipedia stream to the segments in the run's `chain.jsonl`. It runs on any CPU.
+Given Wikipedia article page IDs, `simple/proof.py` maps each article's target interval in the
+prepared Wikipedia stream to the segments in the run's `chain.jsonl` (or verifies saved proofs offline). It runs on any CPU.
 
 ```bash
 python simple/proof.py --data PREP --run RUN --article 12 > proof-12.json
+python simple/proof.py --data PREP --run RUN --article 12,39 --out proofs.json
+python simple/proof.py --verify proofs.json --run RUN
 # anchor RUN/anchor.json: chain head MATCH (38 entries)
 # anchor timestamp freetsa: OK (Oct 20 14:38:43 2026 GMT)
 # anchor timestamp digicert: OK (Oct 20 14:38:43 2026 GMT)
@@ -164,6 +166,7 @@ one that doesn't match. With no anchor there are no timestamps either, so `--no-
 nothing to that proof or its `verify_cmd`.
 
 **Current limits:** `proof.py` does not check whether an exclusion entry appeared after training had already passed that cursor (#365), and does not replay segments, so reporting `excluded` or `trained` depends on checking the run separately with `simple/ovl.py verify`.
+>>>>>>> a345456 (feat(simple): add offline proof verification and batch article proving in proof.py)
 
 ## Check the timestamps by hand
 
