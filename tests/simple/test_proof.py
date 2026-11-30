@@ -8,6 +8,7 @@ release/simple-run/chain.jsonl and published prepared Wikipedia streams.
 import hashlib
 import json
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -325,6 +326,122 @@ class TestMembershipProof(unittest.TestCase):
         proof = mp.build_membership_proof(doc, self.chain, True, self.stream_hash)
         self.assertEqual(proof["membership_status"], "unreached")
         self.assertEqual(proof["segments"], [])
+
+    def test_find_articles_batch(self):
+        found = mp.find_articles(self.data_dir, {"12", "39", "nonexistent"})
+        self.assertEqual(set(found.keys()), {"12", "39"})
+        self.assertEqual(found["12"]["identity"][1], "12")
+        self.assertEqual(found["39"]["identity"][1], "39")
+
+    def test_verify_proof_trained_success(self):
+        doc = mp.find_article(self.data_dir, "12")
+        proof = mp.build_membership_proof(doc, self.chain, True, self.stream_hash)
+        ok, msg = mp.verify_proof(proof, self.chain)
+        self.assertTrue(ok)
+        self.assertIn("verified", msg)
+
+    def test_verify_proof_with_anchor_success(self):
+        doc = mp.find_article(self.data_dir, "12")
+        proof = mp.build_membership_proof(doc, self.chain, True, self.stream_hash)
+        head_sha = hashlib.sha256(json.dumps(self.chain[-1], sort_keys=True).encode()).hexdigest()
+        anchor = {"chain_entries": len(self.chain), "chain_head_sha256": head_sha}
+        ok, msg = mp.verify_proof(proof, self.chain, anchor)
+        self.assertTrue(ok)
+        self.assertIn("verified", msg)
+
+    def test_verify_proof_fails_on_state_digest_mismatch(self):
+        doc = mp.find_article(self.data_dir, "12")
+        proof = mp.build_membership_proof(doc, self.chain, True, self.stream_hash)
+        proof["segment_details"][0]["boundary_start_state"] = "0" * 64
+        ok, msg = mp.verify_proof(proof, self.chain)
+        self.assertFalse(ok)
+        self.assertIn("start state differs", msg)
+
+    def test_verify_proof_fails_on_genesis_hash_mismatch(self):
+        doc = mp.find_article(self.data_dir, "12")
+        proof = mp.build_membership_proof(doc, self.chain, True, self.stream_hash)
+        proof["data_provenance"]["stream_genesis_hash"] = "0" * 64
+        ok, msg = mp.verify_proof(proof, self.chain)
+        self.assertFalse(ok)
+        self.assertIn("differs from chain genesis", msg)
+
+    def _get_fork_chain(self):
+        return [
+            self.chain[0],
+            {
+                "index": 1,
+                "kind": "fork",
+                "control": {
+                    "phase": "wikipedia",
+                    "cursor": 274560000,
+                    "exclude": {"wikipedia": [[274560000, 2000]]},
+                },
+                "state": "state_fork",
+                "previous": "prev_hash_1",
+            },
+            {
+                "index": 2,
+                "kind": "progress",
+                "control": {
+                    "phase": "wikipedia",
+                    "cursor": 547313827,
+                    "exclude": {"wikipedia": [[274560000, 2000]]},
+                },
+                "state": "state_progress",
+                "previous": "prev_hash_2",
+            },
+        ]
+
+    def test_verify_proof_excluded_success(self):
+        doc = mp.find_article(self.data_dir, "9999")
+        fork_chain = self._get_fork_chain()
+        proof = mp.build_membership_proof(doc, fork_chain, True, self.stream_hash)
+        self.assertEqual(proof["membership_status"], "excluded")
+        ok, msg = mp.verify_proof(proof, fork_chain)
+        self.assertTrue(ok)
+        self.assertIn("verified", msg)
+
+    def test_verify_proof_fails_on_exclusion_range_mismatch(self):
+        doc = mp.find_article(self.data_dir, "9999")
+        fork_chain = self._get_fork_chain()
+        proof = mp.build_membership_proof(doc, fork_chain, True, self.stream_hash)
+        proof["exclusion_proof"]["excluded_range"] = [0, 100]
+        ok, msg = mp.verify_proof(proof, fork_chain)
+        self.assertFalse(ok)
+        self.assertIn("not recorded in chain entry", msg)
+
+    def test_cli_batch_and_verify_offline(self):
+        proofs_path = self.run_dir / "proofs.json"
+        cmd_gen = [
+            sys.executable,
+            str(ROOT / "simple" / "proof.py"),
+            "--data",
+            str(self.data_dir),
+            "--run",
+            str(self.run_dir),
+            "--article",
+            "12,39",
+            "--out",
+            str(proofs_path),
+        ]
+        subprocess.run(cmd_gen, capture_output=True, text=True, check=True)
+        self.assertTrue(proofs_path.is_file())
+        proofs = json.loads(proofs_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(proofs), 2)
+        self.assertEqual(proofs[0]["article"]["page_id"], "12")
+        self.assertEqual(proofs[1]["article"]["page_id"], "39")
+
+        cmd_verify = [
+            sys.executable,
+            str(ROOT / "simple" / "proof.py"),
+            "--run",
+            str(self.run_dir),
+            "--verify",
+            str(proofs_path),
+        ]
+        res_v = subprocess.run(cmd_verify, capture_output=True, text=True, check=True)
+        self.assertIn("proof PASS: article 12 (trained) verified", res_v.stdout)
+        self.assertIn("proof PASS: article 39 (trained) verified", res_v.stdout)
 
 
 if __name__ == "__main__":
