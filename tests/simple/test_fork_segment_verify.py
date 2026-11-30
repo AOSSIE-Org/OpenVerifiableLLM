@@ -8,12 +8,13 @@ import sys
 import pytest
 import torch
 
-os.environ.setdefault("OVL_DEVICE", "cpu")
-os.environ.setdefault("OVL_TIMESTAMP", "0")
+os.environ["OVL_DEVICE"] = "cpu"
+os.environ["OVL_TIMESTAMP"] = "0"
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "simple"))
 import ovl  # noqa: E402
+ovl.DEV = "cpu"
 
 
 def _make_fork_chain(tmp_path, exclude_obj):
