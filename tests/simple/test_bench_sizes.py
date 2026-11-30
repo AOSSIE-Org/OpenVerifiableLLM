@@ -9,13 +9,14 @@ from unittest import mock
 import numpy as np
 import pytest
 
-os.environ.setdefault("OVL_DEVICE", "cpu")
-os.environ.setdefault("OVL_TIMESTAMP", "0")
+os.environ["OVL_DEVICE"] = "cpu"
+os.environ["OVL_TIMESTAMP"] = "0"
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "simple"))
 import bench_sizes  # noqa: E402
 import ovl  # noqa: E402
+ovl.DEV = "cpu"
 
 
 def _make_prep_data(tmp_path, batches):
