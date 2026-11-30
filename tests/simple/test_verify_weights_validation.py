@@ -8,8 +8,8 @@ import sys
 
 import torch
 
-os.environ.setdefault("OVL_DEVICE", "cpu")
-os.environ.setdefault("OVL_TIMESTAMP", "0")
+os.environ["OVL_DEVICE"] = "cpu"
+os.environ["OVL_TIMESTAMP"] = "0"
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -57,6 +57,7 @@ def test_verify_weights_accepts_valid_state_dict_and_rejects_tampered(tmp_path):
     """Valid state dict matching released final entry passes; tampered fails closed."""
     sys.path.insert(0, str(ROOT / "simple"))
     import ovl  # noqa: E402
+    ovl.DEV = "cpu"
 
     sd = {"w": torch.ones(2, 2)}
     digest = ovl.model_digest(sd)
@@ -89,3 +90,21 @@ def test_verify_weights_accepts_valid_state_dict_and_rejects_tampered(tmp_path):
     )
     assert res_bad.returncode != 0
     assert "NOT in the chain" in res_bad.stdout
+
+
+def test_verify_weights_rejects_non_dict_and_corrupt_files_cleanly(tmp_path):
+    _make_run(tmp_path)
+    list_pt = tmp_path / "list.pt"
+    torch.save([1, 2, 3], list_pt)
+    corrupt = tmp_path / "corrupt.pt"
+    corrupt.write_bytes(b"not valid torch bytes")
+    env = {**os.environ, "OVL_DEVICE": "cpu", "OVL_TIMESTAMP": "0"}
+    for bad, needle in ((list_pt, "is not a model state dict"), (corrupt, "is not a valid weights file")):
+        res = subprocess.run(
+            [sys.executable, str(ROOT / "simple" / "ovl.py"), "verify",
+             "--run", str(tmp_path), "--no-anchor", "--weights", str(bad)],
+            capture_output=True, text=True, env=env, timeout=30,
+        )
+        assert res.returncode != 0
+        assert needle in res.stderr
+        assert "Traceback" not in res.stderr
