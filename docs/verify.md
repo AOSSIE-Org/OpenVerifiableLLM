@@ -98,8 +98,10 @@ SEGMENTS="7 8" bash simple/verify_segment.sh   # chosen segments
 
 The script downloads the prepared data (hash-checked), the record and only the checkpoints it
 needs. It prints `segment k->k+1: MATCH` or `MISMATCH` for each segment, and appends the local
-result to `local-verifications.jsonl` (the published `verifications.jsonl` stays untouched). A
-segment named more than once (`SEGMENTS="7 7"`) is checked and counted once.
+result to `local-verifications.jsonl` (the published `verifications.jsonl` stays untouched). In
+a clone of this repository, a segment named more than once (`SEGMENTS="7 7"`) is checked and
+counted once. The release's `code/` folder is the pinned published code, which checks it each
+time it is named.
 
 ## Check the timestamps by hand
 
