@@ -1,6 +1,7 @@
 """CPU-only checks of simple/ovl.py using tiny fake chains (no prepared data, no GPU)."""
 import argparse
 import hashlib
+import io
 import importlib.util
 import json
 import os
@@ -274,6 +275,59 @@ class WeightsMatchTests(unittest.TestCase):
         report = json.loads((self.run / "local-verifications.jsonl").read_text().splitlines()[-1])
         self.assertEqual(report["result"], "FAIL")
         self.assertIsNone(report["checks"][0]["chain_entry"])
+
+
+class VerifySegmentSelectionTests(unittest.TestCase):
+    """A segment named more than once in `--segment` is replayed and counted once (#399)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.run = Path(self.tmp.name)
+        self.chain = fake_chain([(k, tiny_state(i)) for i, k in enumerate(("initial", "progress", "base", "final"))])
+        write_chain(self.run, self.chain)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def verify(self, segment, random=0, match=True):
+        """Run cmd_verify with the replay stubbed out; return (replayed segments, stdout, report)."""
+        a = argparse.Namespace(run=str(self.run), data=str(self.run / "data"), weights=None, segment=segment,
+                               random=random, all=False, anchor=None, no_anchor=True)
+        with mock.patch.object(ovl, "check_recipe_and_data"), \
+             mock.patch.object(ovl, "fresh", return_value=(None, None)), \
+             mock.patch.object(ovl, "state_digest", return_value=self.chain[0]["state"]), \
+             mock.patch.object(ovl, "verify_segment", return_value=match) as replay, \
+             mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            try:
+                ovl.cmd_verify(a)
+            except SystemExit:
+                pass
+        report = json.loads((self.run / "local-verifications.jsonl").read_text().splitlines()[-1])
+        return [c.args[3] for c in replay.call_args_list], out.getvalue(), report
+
+    def test_repeated_segment_is_replayed_and_counted_once(self):
+        replayed, out, report = self.verify([0, 0, 0])
+        self.assertEqual(replayed, [0])
+        self.assertIn("segment 0 given 3 times; checking it once", out)
+        self.assertIn("verify PASS: 2 checks; 1 of 3 segments", out)
+        self.assertEqual([c["segment"] for c in report["checks"] if "segment" in c], [[0, 1]])
+
+    def test_distinct_segments_are_replayed_once_each_in_order(self):
+        replayed, out, _ = self.verify([2, 0, 2])
+        self.assertEqual(replayed, [0, 2])
+        self.assertIn("2 of 3 segments", out)
+        self.assertNotIn("segment 0 given", out)
+
+    def test_random_picks_do_not_repeat_a_named_segment(self):
+        replayed, out, _ = self.verify([0, 0], random=2)
+        self.assertEqual(replayed, [0, 1, 2])
+        self.assertIn("3 of 3 segments", out)
+
+    def test_repeated_segment_that_mismatches_still_fails(self):
+        replayed, out, report = self.verify([1, 1], match=False)
+        self.assertEqual(replayed, [1])
+        self.assertIn("verify FAIL", out)
+        self.assertEqual(report["result"], "FAIL")
 
 
 class TrainResumeTests(unittest.TestCase):

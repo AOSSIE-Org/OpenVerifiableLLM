@@ -664,10 +664,15 @@ def cmd_verify(a):
         ok = state_digest(model, opt) == chain[0]["state"]
         print(f"initialization: {'MATCH' if ok else 'MISMATCH'}", flush=True)
         report["checks"].append({"initialization": ok})
-        segments = range(len(chain) - 1) if a.all else list(a.segment or [])
+        # A set, so a segment named twice (`--segment 7 7`) is replayed once and counted once.
+        segments = set(range(len(chain) - 1)) if a.all else set(a.segment or [])
+        if not a.all:
+            for k in sorted(segments):
+                if (n := (a.segment or []).count(k)) > 1:
+                    print(f"segment {k} given {n} times; checking it once", flush=True)
         if a.random:
             pool = [k for k in range(len(chain) - 1) if k not in segments]
-            segments = list(segments) + [pool.pop(secrets.randbelow(len(pool))) for _ in range(min(a.random, len(pool)))]
+            segments |= {pool.pop(secrets.randbelow(len(pool))) for _ in range(min(a.random, len(pool)))}
         for k in sorted(segments):
             report["checks"].append({"segment": [k, k + 1], "match": verify_segment(a.data, run, chain, k)})
     report["result"] = "PASS" if report["checks"] and all(c.get("match", c.get("initialization")) for c in report["checks"]) else "FAIL"
