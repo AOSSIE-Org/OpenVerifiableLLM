@@ -121,3 +121,14 @@ def test_export_reports_invalid_source_checkpoint(tmp_path):
     assert r.returncode != 0
     assert "source checkpoint" in r.stderr and "is invalid" in r.stderr
     assert "Traceback" not in r.stderr
+
+
+def test_export_reports_unwritable_destination(tmp_path):
+    make_run(tmp_path)
+    out = tmp_path / "missing" / "out.safetensors"
+    r = subprocess.run([sys.executable, str(ROOT / "simple" / "export_safetensors.py"), "--run", str(tmp_path),
+                        "--out", str(out)], capture_output=True, text=True)
+    assert r.returncode != 0
+    assert f"could not write {out}:" in r.stderr
+    assert "Traceback" not in r.stderr
+    assert not out.exists()
