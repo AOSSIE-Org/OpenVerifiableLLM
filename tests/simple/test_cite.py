@@ -26,14 +26,19 @@ def prep(tmp_path_factory):
     data_dir, run_dir = base / "data", base / "run"
     wiki = data_dir / "wikipedia"; wiki.mkdir(parents=True); run_dir.mkdir(parents=True)
     tok_bytes = struct.pack(f"<{TOTAL}H", *range(OFFSET, OFFSET + TOTAL))
+    mask_bytes = b"\x01" * TOTAL
     (wiki / "tokens.u16").write_bytes(tok_bytes)
-    (wiki / "mask.u8").write_bytes(b"\x01" * TOTAL)
+    (wiki / "mask.u8").write_bytes(mask_bytes)
     sha = hashlib.sha256(tok_bytes).hexdigest()
     docs = [{"identity": [sha, str(i + 1), f"rev{i + 1}"], "offset": off, "tokens": n, "target_start": off, "targets": n}
             for i, (off, n) in enumerate([(0, 100), (100, 50), (150, 30)])]
     docs_bytes = ("\n".join(json.dumps(d) for d in docs) + "\n").encode("utf-8")
     (wiki / "documents.jsonl").write_bytes(docs_bytes)
-    s_bytes = json.dumps({"files": [{"path": "documents.jsonl", "sha256": hashlib.sha256(docs_bytes).hexdigest()}]}).encode()
+    s_bytes = json.dumps({"files": [
+        {"path": "documents.jsonl", "sha256": hashlib.sha256(docs_bytes).hexdigest()},
+        {"path": "tokens.u16", "sha256": sha},
+        {"path": "mask.u8", "sha256": hashlib.sha256(mask_bytes).hexdigest()},
+    ]}).encode()
     (wiki / "stream.json").write_bytes(s_bytes)
     chain = [{"kind": "initial", "index": 0, "previous": None, "data": {"wikipedia": hashlib.sha256(s_bytes).hexdigest()}},
              {"index": 1, "previous": None, "control": {"phase": "wikipedia", "cursor": 0, "exclude": {"wikipedia": [[100, 50]]}}},
@@ -82,8 +87,9 @@ def test_cite_grounded_excluded_and_unsupported(prep):
     assert r1["status"] == "GROUNDED" and r1["citations"][0]["page_id"] == "1" and r1["citations"][0]["token_offset"] == 0
     _verify(prep, r1, "ok1.json")
     r2 = _cite(prep, CLAIM_2)
-    assert r2["status"] == "GROUNDED" and r2["citations"][0]["membership_status"] == "excluded" and "warning" in r2["citations"][0]
+    assert r2["status"] == "EXCLUDED" and r2["citations"][0]["membership_status"] == "excluded" and "warning" in r2["citations"][0]
     _verify(prep, r2, "ok2.json")
+    assert _cite(prep, CLAIM_1, threshold=1.0)["status"] == "GROUNDED"
     for bad_q in ("zzz yyy", "AND OR: / - *"):
         ru = _cite(prep, bad_q)
         assert ru["status"] == "UNSUPPORTED" and ru["citations"] == []
@@ -125,3 +131,51 @@ def test_cli_edge_errors_fail_cleanly(prep, tmp_path):
             cite.main(["cite", "--data", str(data_dir), "--run", str(run_dir), "--claim", "0"])
     finally:
         (data_dir / cite.INDEX_DB).unlink(missing_ok=True)
+
+
+def test_hardened_mask_verify_semantics_and_index_genesis(prep, tmp_path):
+    data_dir, run_dir = prep
+    # Index without --run still records stream_genesis_hash in meta
+    idx = tmp_path / "idx"
+    cite.main(["index", "--data", str(data_dir), "--out-dir", str(idx)])
+    with closing(sqlite3.connect(str(idx / cite.INDEX_DB))) as con:
+        assert con.execute("SELECT stream_genesis_hash FROM meta").fetchone()[0] is not None
+
+    rec = _cite(prep, "0 1")
+    # Tampered claim_text, threshold, or similarity_score fails verify
+    for field, val in (("claim_text", "unrelated mars text"), ("threshold", 0.99)):
+        bad = {**rec, field: val}
+        with pytest.raises(SystemExit):
+            _verify(prep, bad, "bad_rec.json")
+    bad_sim = {**rec, "citations": [{**rec["citations"][0], "similarity_score": 0.99}]}
+    with pytest.raises(SystemExit):
+        _verify(prep, bad_sim, "bad_sim.json")
+    # GROUNDED status with only excluded citations fails verify
+    excl_rec = _cite(prep, CLAIM_2)
+    with pytest.raises(SystemExit):
+        _verify(prep, {**excl_rec, "status": "GROUNDED"}, "bad_grounded.json")
+    # Mask == 0 spans cannot be cited as trained
+    import shutil
+    m_data = tmp_path / "mdata"
+    m_run = tmp_path / "mrun"
+    shutil.copytree(data_dir, m_data)
+    shutil.copytree(run_dir, m_run)
+    (m_data / cite.INDEX_DB).unlink(missing_ok=True)
+    m_path = m_data / "wikipedia" / "mask.u8"
+    s_path = m_data / "wikipedia" / "stream.json"
+    masked = b"\x00" * 100 + m_path.read_bytes()[100:]
+    m_path.write_bytes(masked)
+    sm = json.loads(s_path.read_bytes())
+    for f in sm["files"]:
+        if f["path"] == "mask.u8":
+            f["sha256"] = hashlib.sha256(masked).hexdigest()
+    new_sb = json.dumps(sm).encode()
+    s_path.write_bytes(new_sb)
+    ch_path = m_run / "chain.jsonl"
+    ch = [json.loads(l) for l in ch_path.read_text(encoding="utf-8").splitlines()]
+    ch[0]["data"]["wikipedia"] = hashlib.sha256(new_sb).hexdigest()
+    for i in range(1, len(ch)):
+        ch[i]["previous"] = hashlib.sha256(json.dumps(ch[i - 1], sort_keys=True).encode()).hexdigest()
+    ch_path.write_text("\n".join(json.dumps(e) for e in ch) + "\n", encoding="utf-8")
+    res_m = _cite((m_data, m_run), CLAIM_1)
+    assert res_m["citations"] == [] and res_m["status"] == "UNSUPPORTED"
