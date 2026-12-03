@@ -517,10 +517,13 @@ def cmd_fork(a):
             if str(d["identity"][1]) in pages:
                 if d["target_start"] < start["cursor"]:
                     sys.exit(f"page {d['identity'][1]} was already trained before boundary {k}")
-                ranges.append([d["target_start"], d["targets"]])
+                if d["targets"] > 0:
+                    ranges.append([d["target_start"], d["targets"]])
                 docs.append(d["identity"])
     if len(docs) != len(pages):
         sys.exit("not every requested page is in the Wikipedia stream")
+    if not ranges:
+        sys.exit(f"excluded page(s) {', '.join(str(x[1]) for x in docs)} have no training targets")
     out.mkdir(parents=True, exist_ok=False)
     (out / "recipe.json").write_bytes((src / "recipe.json").read_bytes())
     lines = (src / "chain.jsonl").read_text(encoding="utf-8").splitlines()[:k + 1]
@@ -545,9 +548,15 @@ def verify_segment(data, run, chain, k):
         model, _ = fresh()
         load_checkpoint(run, want, model)
         added = {key: v for key, v in want["control"].items() if key != "exclude"}
+        excl = want["control"].get("exclude")
+        phase = want["control"].get("phase")
+        raw_ranges = excl.get("wikipedia") if isinstance(excl, dict) else None
         ok = (want["state"] == chain[k]["state"] and want["model"] == chain[k]["model"] and
               added == chain[k]["control"] and "exclude" not in chain[k]["control"] and
-              all(s >= chain[k]["control"]["cursor"] for s, _ in excluded(want["control"])))
+              phase == "wikipedia" and isinstance(excl, dict) and set(excl) == {"wikipedia"} and
+              isinstance(raw_ranges, list) and bool(raw_ranges) and
+              all(isinstance(r, (list, tuple)) and len(r) == 2 and type(r[0]) is int and type(r[1]) is int and
+                  r[0] >= chain[k]["control"]["cursor"] and r[1] > 0 for r in raw_ranges))
         print(f"segment {k}->{k + 1} (fork): {'MATCH' if ok else 'MISMATCH'}", flush=True)
         return ok
     model, _ = fresh()
