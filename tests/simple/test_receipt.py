@@ -608,3 +608,13 @@ def test_sign_rejects_bool_or_non_int_segments(tmp_path):
                 key, MAIN_ANCHOR, SAMPLE_ROUND, SAMPLE_SIG,
                 segments=bad, outcome="MATCH",
             )
+
+
+def test_verify_normalizes_drand_signature_case(tmp_path):
+    receipt.keygen(tmp_path / "k.key", allow_in_repo=True)
+    key = receipt.load_key(tmp_path / "k.key")
+    env = receipt.sign_receipt(key, MAIN_ANCHOR, SAMPLE_ROUND, SAMPLE_SIG.upper(), outcome="MATCH")
+    res = receipt.verify_receipt(env, MAIN_ANCHOR, rounds={str(SAMPLE_ROUND): SAMPLE_SIG.lower()})
+    assert res["verdict"] == "VALID"
+    with pytest.raises(receipt.Invalid, match="not verified"):
+        receipt.verify_receipt(env, MAIN_ANCHOR, rounds={})

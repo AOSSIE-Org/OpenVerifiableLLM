@@ -392,7 +392,7 @@ def sign_receipt(key, anchor_path, round_num, signature_hex, segments=None, outc
     challenge = {
         "beacon_chain_hash": BEACON_CHAIN_HASH,
         "round": int(round_num),
-        "signature": signature_hex.strip(),
+        "signature": bytes.fromhex(signature_hex.strip()).hex(),
         "selection": SELECTION,
         "j": int(j),
         "m": int(m),
@@ -420,7 +420,7 @@ def load_rounds(rounds_path):
     for k, v in data.items():
         sig = v.get("signature") if isinstance(v, dict) else v
         if isinstance(sig, str):
-            out[str(k)] = sig.strip()
+            out[str(k)] = sig.strip().lower()
     return out
 
 
@@ -490,12 +490,17 @@ def verify_receipt(envelope, anchor_path, rounds=None, allow_unverified_beacon=F
         raise Invalid(f"challenge parameters out of range: k={k} (1..{n}), m={m} (1..{MAX_M}), j={j} (1..{m})")
 
     rand_bytes = parse_randomness(ch["signature"])
+    sig_norm = bytes.fromhex(ch["signature"].strip()).hex()
     beacon_verified = False
-    if rounds is not None and str(rnd) in rounds:
-        if rounds[str(rnd)] != ch["signature"]:
-            raise Invalid(f"drand signature for round {rnd} does not match verified beacon")
-        beacon_verified = True
-    elif not allow_unverified_beacon:
+    if rounds is not None:
+        if not isinstance(rounds, dict):
+            raise Invalid("rounds must be a mapping of round -> signature hex")
+        if str(rnd) in rounds:
+            expected_sig = rounds[str(rnd)]
+            if not isinstance(expected_sig, str) or expected_sig.strip().lower() != sig_norm:
+                raise Invalid(f"drand signature for round {rnd} does not match verified beacon")
+            beacon_verified = True
+    if not beacon_verified and not allow_unverified_beacon:
         raise Invalid(f"beacon round {rnd} is not verified (supply --rounds or --allow-unverified-beacon)")
 
     expected_segments = select(seed_for(rand_bytes, release["chain_head_sha256"], key_fp, j), n, k)
