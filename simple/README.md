@@ -34,6 +34,11 @@ Out-of-range indices are rejected before creating the fork output directory.
 control-document pool. Invalid counts fail before model loading; evaluation never
 silently reduces the requested sample size.
 
+`loo_eval.py` also checks provenance before evaluating: it reads both the original and fork chains,
+verifies the recipe and prepared-data hashes, proves that the fork extends the original chain at its
+recorded boundary, and compares the model files with the hashes in the chains. Any mismatch stops the
+comparison before the first loss is computed.
+
 ## Files
 
 | File | What it does |
@@ -49,7 +54,7 @@ silently reduces the requested sample size.
 | [`fetch.sh`](fetch.sh) | Parallel ranged downloads from the release dataset; sourced by the other scripts |
 | [`rebuild_prep.sh`](rebuild_prep.sh) | Rebuilds the prepared token streams from the raw Wikipedia dump and compares them with the published `preparation.json` |
 | [`hwmap_check.sh`](hwmap_check.sh) | Recomputes one short published segment (32→33) on whatever GPU it runs on and reports MATCH or MISMATCH |
-| [`loo_eval.py`](loo_eval.py) | Compares an original run with a fork that removed documents: loss on the removed text against control articles |
+| [`loo_eval.py`](loo_eval.py) | Compares an original run with a fork that removed documents: loss on the removed text against control articles, after checking both chains, the recipe and prepared data, the fork's inherited prefix, and the model hashes |
 | [`bench_sizes.py`](bench_sizes.py) | Times the deterministic training step for several model sizes and prints the cost of training plus a full check |
 | [`review_ckpt.py`](review_ckpt.py) | Inspects checkpoints before publication: exact hashes, zip members, restricted load, allowed strings |
 | [`export_safetensors.py`](export_safetensors.py) | Exports a released model to safetensors with every weight unchanged; `verify --weights` accepts the result |
