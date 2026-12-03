@@ -1,4 +1,5 @@
 """Small CPU fixtures for evaluation input validation, not released-model replay."""
+import argparse
 import hashlib
 import importlib.util
 import json
@@ -21,10 +22,32 @@ loo = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(loo)
 
 
+def link(entry):
+    return hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
+
+
+def read_entries(run):
+    return [json.loads(line) for line in (Path(run) / "chain.jsonl").read_text(encoding="utf-8").splitlines()]
+
+
+def write_chain(run, chain):
+    (Path(run) / "chain.jsonl").write_text("".join(json.dumps(e, sort_keys=True) + "\n" for e in chain))
+
+
+def rewrite_chain(run, mutate):
+    chain = read_entries(run)
+    mutate(chain)
+    for i, entry in enumerate(chain):
+        entry["index"] = i
+        entry["previous"] = link(chain[i - 1]) if i else None
+    write_chain(run, chain)
+    return chain
+
+
 @pytest.fixture
 def evaluation(tmp_path, monkeypatch):
     prep, fork, original = (tmp_path / n for n in ("prep", "fork", "original"))
-    for p in (prep / "wikipedia", prep / "tokenizer", fork, original):
+    for p in (prep / "wikipedia", prep / "conversation", prep / "tokenizer", original):
         p.mkdir(parents=True)
     Tokenizer(WordLevel({"[UNK]": 0, "a": 1}, unk_token="[UNK]")).save(str(prep / "tokenizer/tokenizer.json"))
     docs = [{"identity": ["wikipedia", str(i)], "tokens": 3000, "offset": i * 3000,
@@ -32,14 +55,57 @@ def evaluation(tmp_path, monkeypatch):
     (prep / "wikipedia/documents.jsonl").write_text("".join(json.dumps(d) + "\n" for d in docs))
     np.full(9000, 5, dtype="<u2").tofile(prep / "wikipedia/tokens.u16")
     np.ones(9000, dtype="u1").tofile(prep / "wikipedia/mask.u8")
-    first = {"index": 0, "previous": None, "kind": "fork",
-             "control": {"cursor": 0, "exclude": {"wikipedia": [[0, 3000]]}}}
-    last = {"index": 1, "previous": hashlib.sha256(json.dumps(first, sort_keys=True).encode()).hexdigest(),
-            "kind": "base", "control": {"cursor": 9000}}
-    (fork / "chain.jsonl").write_text(json.dumps(first) + "\n" + json.dumps(last) + "\n")
+    stream = {"wikipedia": b"wikipedia stream", "conversation": b"conversation stream"}
+    for phase, payload in stream.items():
+        (prep / phase / "stream.json").write_bytes(payload)
+    recipe = {**loo.ovl.RECIPE, "context": 64,
+              "model": {"vocab_size": 16, "embed_dim": 8, "num_heads": 2, "num_layers": 1,
+                        "max_seq_len": 64, "dropout": 0, "attn_impl": "manual"}}
+    monkeypatch.setattr(loo.ovl, "RECIPE", recipe)
+    data = {phase: hashlib.sha256((prep / phase / "stream.json").read_bytes()).hexdigest()
+            for phase in ("wikipedia", "conversation")}
+    recipe_digest = hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest()
+    model = loo.ovl.TinyGPT(**recipe["model"])
+    state = model.state_dict()
+    digest = loo.ovl.model_digest(state)
+    initial = {"index": 0, "previous": None, "kind": "initial", "control": loo.ovl.initial_control(),
+               "state": "0" * 64, "model": digest, "time": 0, "data": data, "recipe": recipe_digest}
+    base = {"index": 1, "previous": link(initial), "kind": "base",
+            "control": {**loo.ovl.initial_control(), "cursor": 9000},
+            "state": "1" * 64, "model": digest, "time": 0}
+    write_chain(original, [initial, base])
+    (original / "recipe.json").write_text("{}")
+    torch.save({"control": initial["control"]}, original / "ckpt-00000.pt")
+    loo.ovl.cmd_fork(argparse.Namespace(run=str(original), out=str(fork), at=0, data=str(prep), exclude_page=["0"]))
+    fork_chain = read_entries(fork)
+    fork_entry = fork_chain[-1]
+    fork_base = {"index": len(fork_chain), "previous": link(fork_entry), "kind": "base",
+                 "control": {**fork_entry["control"], "phase": "wikipedia", "cursor": 9000},
+                 "state": "2" * 64, "model": digest, "time": 0}
+    write_chain(fork, fork_chain + [fork_base])
+    for run in (original, fork):
+        torch.save(state, run / "base-model.pt")
     args = ["loo_eval.py", "--data", str(prep), "--original", str(original), "--fork", str(fork), "--prompt"]
     monkeypatch.setattr(sys, "argv", args)
     return prep, fork, original, args
+
+
+@pytest.fixture
+def no_loss(monkeypatch):
+    calls = []
+
+    def observe(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("doc_loss was called")
+
+    monkeypatch.setattr(loo, "doc_loss", observe)
+    return calls
+
+
+def expect_failure(monkeypatch, args, match, controls=1):
+    monkeypatch.setattr(sys, "argv", args + ["--controls", str(controls)])
+    with pytest.raises(SystemExit, match=match):
+        loo.main()
 
 
 @pytest.mark.parametrize("count", [0, -1, -100])
@@ -55,7 +121,9 @@ def test_nonpositive_counts_fail_before_reading_inputs(tmp_path, monkeypatch, ca
 
 @pytest.mark.parametrize("count", [3, 50])
 def test_insufficient_pool_reports_requested_and_available_before_model_load(evaluation, monkeypatch, capsys, count):
-    _, _, _, args = evaluation
+    _, fork, original, args = evaluation
+    for run in (original, fork):
+        (run / "base-model.pt").unlink()
     monkeypatch.setattr(sys, "argv", args + ["--controls", str(count)])
     with pytest.raises(SystemExit) as error:
         loo.main()
@@ -64,8 +132,10 @@ def test_insufficient_pool_reports_requested_and_available_before_model_load(eva
 
 
 def test_empty_pool_is_reported_before_model_load(evaluation, monkeypatch, capsys):
-    prep, _, _, args = evaluation
+    prep, fork, original, args = evaluation
     (prep / "wikipedia/documents.jsonl").write_text("")
+    for run in (original, fork):
+        (run / "base-model.pt").unlink()
     monkeypatch.setattr(sys, "argv", args + ["--controls", "1"])
     with pytest.raises(SystemExit) as error:
         loo.main()
@@ -73,16 +143,19 @@ def test_empty_pool_is_reported_before_model_load(evaluation, monkeypatch, capsy
     assert "--controls requested 1, but only 0 eligible" in capsys.readouterr().err
 
 
+def test_valid_original_and_fork_pair(evaluation, monkeypatch, capsys):
+    _, _, _, args = evaluation
+    monkeypatch.setattr(sys, "argv", args + ["--controls", "2"])
+    loo.main()
+    result = json.loads(capsys.readouterr().out)
+    assert result["removed_documents"] == [["wikipedia", "0"]]
+    assert result["base_weight_relative_distance"] == 0
+    assert "original_base" in result and "fork_base" in result
+
+
 @pytest.mark.parametrize("count", [1, 2])
 def test_valid_count_keeps_seeded_sampling_and_produces_evaluation(evaluation, monkeypatch, capsys, count):
-    _, fork, original, args = evaluation
-    recipe = {**loo.ovl.RECIPE, "context": 64,
-              "model": {"vocab_size": 16, "embed_dim": 8, "num_heads": 2, "num_layers": 1,
-                        "max_seq_len": 64, "dropout": 0, "attn_impl": "manual"}}
-    monkeypatch.setattr(loo.ovl, "RECIPE", recipe)
-    model = loo.ovl.TinyGPT(**recipe["model"])
-    for run in (original, fork):
-        torch.save(model.state_dict(), run / "base-model.pt")
+    _, _, _, args = evaluation
     calls = []
     real_loss = loo.doc_loss
 
@@ -98,3 +171,243 @@ def test_valid_count_keeps_seeded_sampling_and_produces_evaluation(evaluation, m
     assert result["base_weight_relative_distance"] == 0
     expected = loo.random.Random(1234).sample(["1", "2"], count)
     assert calls == (["0"] + expected) * 2
+
+
+@pytest.mark.parametrize("label", ["original", "fork"])
+def test_dataset_mismatch_names_the_run(evaluation, no_loss, monkeypatch, label):
+    _, fork, original, args = evaluation
+    run = original if label == "original" else fork
+    rewrite_chain(run, lambda chain: chain[0]["data"].__setitem__("wikipedia", "0" * 64))
+    expect_failure(monkeypatch, args, f"{label} run: prepared data differs")
+    assert not no_loss
+
+
+def test_changed_stream_file_on_disk_is_rejected(evaluation, no_loss, monkeypatch):
+    prep, _, _, args = evaluation
+    (prep / "wikipedia/stream.json").write_bytes(b"changed")
+    expect_failure(monkeypatch, args, "original run: prepared data differs")
+    assert not no_loss
+
+
+@pytest.mark.parametrize("label", ["original", "fork"])
+def test_recipe_mismatch_names_the_run(evaluation, no_loss, monkeypatch, label):
+    _, fork, original, args = evaluation
+    run = original if label == "original" else fork
+    rewrite_chain(run, lambda chain: chain[0].__setitem__("recipe", "0" * 64))
+    expect_failure(monkeypatch, args, f"{label} run: this ovl.py's RECIPE differs")
+    assert not no_loss
+
+
+def test_wrong_original_differs_inside_inherited_prefix(evaluation, no_loss, monkeypatch):
+    _, _, original, args = evaluation
+    rewrite_chain(original, lambda chain: chain[0].__setitem__("time", 123))
+    expect_failure(monkeypatch, args, "original run: chain differs from the fork")
+    assert not no_loss
+
+
+def test_unrelated_original_is_rejected(evaluation, no_loss, monkeypatch):
+    _, _, original, args = evaluation
+
+    def mutate(chain):
+        chain[0]["control"] = {**chain[0]["control"], "global_step": 999}
+        chain[0]["state"] = "f" * 64
+
+    rewrite_chain(original, mutate)
+    expect_failure(monkeypatch, args, "original run: chain differs from the fork")
+    assert not no_loss
+
+
+def test_original_shorter_than_fork_prefix_is_rejected(evaluation, no_loss):
+    with pytest.raises(SystemExit, match="original run: chain has 0 entries, fewer than the 2 entries"):
+        loo.check_origin([], [{"index": 0}, {"index": 1}], 1)
+    assert not no_loss
+
+
+def test_modified_inherited_entry_is_caught_by_origin_comparison(evaluation, no_loss, monkeypatch):
+    _, fork, _, args = evaluation
+    rewrite_chain(fork, lambda chain: chain[0].__setitem__("time", 123))
+    expect_failure(monkeypatch, args, "original run: chain differs from the fork")
+    assert not no_loss
+
+
+@pytest.mark.parametrize("field", ["state", "model"])
+def test_tampered_fork_entry_state_or_model(evaluation, no_loss, monkeypatch, field):
+    _, fork, _, args = evaluation
+
+    def mutate(chain):
+        next(e for e in chain if e["kind"] == "fork")[field] = "f" * 64
+
+    rewrite_chain(fork, mutate)
+    expect_failure(monkeypatch, args, f"fork run: fork entry 1 {field} differs from entry 0")
+    assert not no_loss
+
+
+def test_fork_excluded_start_before_cursor(evaluation, no_loss, monkeypatch):
+    _, fork, _, args = evaluation
+
+    def mutate(chain):
+        next(e for e in chain if e["kind"] == "fork")["control"]["exclude"]["wikipedia"] = [[-1, 3000]]
+
+    rewrite_chain(fork, mutate)
+    expect_failure(monkeypatch, args, "fork run: fork entry 1 excludes a document at -1, before the cursor 0")
+    assert not no_loss
+
+
+def test_two_fork_entries(evaluation, no_loss, monkeypatch):
+    _, fork, _, args = evaluation
+
+    def mutate(chain):
+        next(e for e in chain if e["kind"] == "base")["kind"] = "fork"
+
+    rewrite_chain(fork, mutate)
+    expect_failure(monkeypatch, args, r'fork run: chain must have exactly one kind "fork" entry, found 2')
+    assert not no_loss
+
+
+@pytest.mark.parametrize("label", ["original", "fork"])
+def test_wrong_base_model_hash(evaluation, no_loss, monkeypatch, label):
+    _, fork, original, args = evaluation
+    run = original if label == "original" else fork
+    state = torch.load(run / "base-model.pt", map_location="cpu", weights_only=True)
+    first = next(iter(state))
+    state[first] = state[first] + 1
+    torch.save(state, run / "base-model.pt")
+    expect_failure(monkeypatch, args, f"{label} run: .*base-model.pt weights differ from the chain's base entry model")
+    assert not no_loss
+
+
+@pytest.mark.parametrize("label", ["original", "fork"])
+def test_missing_base_model(evaluation, no_loss, monkeypatch, label):
+    _, fork, original, args = evaluation
+    run = original if label == "original" else fork
+    (run / "base-model.pt").unlink()
+    expect_failure(monkeypatch, args, f"{label} run: .*base-model.pt not found")
+    assert not no_loss
+
+
+def test_corrupt_base_model_file(evaluation, no_loss, monkeypatch):
+    _, _, original, args = evaluation
+    (original / "base-model.pt").write_bytes(b"not a checkpoint")
+    expect_failure(monkeypatch, args, "original run: cannot read")
+    assert not no_loss
+
+
+def test_conversation_model_present_with_wrong_hash(evaluation, no_loss, monkeypatch):
+    _, _, original, args = evaluation
+
+    def mutate(chain):
+        chain.append({"index": len(chain), "previous": None, "kind": "final",
+                      "control": {**chain[-1]["control"], "phase": "conversation", "cursor": 10},
+                      "state": "f" * 64, "model": "0" * 64, "time": 0})
+
+    rewrite_chain(original, mutate)
+    state = torch.load(original / "base-model.pt", map_location="cpu", weights_only=True)
+    torch.save(state, original / "conversation-model.pt")
+    expect_failure(monkeypatch, args, "original run: .*conversation-model.pt weights differ from the chain's final entry model")
+    assert not no_loss
+
+
+def test_conversation_model_present_without_final_entry(evaluation, no_loss, monkeypatch):
+    _, _, original, args = evaluation
+    state = torch.load(original / "base-model.pt", map_location="cpu", weights_only=True)
+    torch.save(state, original / "conversation-model.pt")
+    expect_failure(monkeypatch, args, "original run: .*conversation-model.pt exists but the chain has no final entry")
+    assert not no_loss
+
+
+@pytest.mark.parametrize("label", ["original", "fork"])
+def test_missing_chain(evaluation, no_loss, monkeypatch, label):
+    _, fork, original, args = evaluation
+    run = original if label == "original" else fork
+    (run / "chain.jsonl").unlink()
+    expect_failure(monkeypatch, args, f"{label} run: .*not found")
+    assert not no_loss
+
+
+def test_invalid_json_line(evaluation, no_loss, monkeypatch):
+    _, _, original, args = evaluation
+    with (original / "chain.jsonl").open("a", encoding="utf-8") as f:
+        f.write("{not json\n")
+    expect_failure(monkeypatch, args, r"original run: .*not valid JSON")
+    assert not no_loss
+
+
+@pytest.mark.parametrize("field", ["index", "previous"])
+def test_entry_missing_index_or_previous(evaluation, no_loss, monkeypatch, field):
+    _, _, original, args = evaluation
+    chain = read_entries(original)
+    del chain[0][field]
+    write_chain(original, chain)
+    expect_failure(monkeypatch, args, r"original run: chain.jsonl has an invalid entry")
+    assert not no_loss
+
+
+def test_no_fork_entry(evaluation, no_loss, monkeypatch):
+    _, fork, _, args = evaluation
+
+    def mutate(chain):
+        next(e for e in chain if e["kind"] == "fork")["kind"] = "progress"
+
+    rewrite_chain(fork, mutate)
+    expect_failure(monkeypatch, args, r'fork run: chain must have exactly one kind "fork" entry, found 0')
+    assert not no_loss
+
+
+@pytest.mark.parametrize("label", ["original", "fork"])
+def test_no_base_entry(evaluation, no_loss, monkeypatch, label):
+    _, fork, original, args = evaluation
+    run = original if label == "original" else fork
+    rewrite_chain(run, lambda chain: chain.__setitem__(slice(None), [e for e in chain if e["kind"] != "base"]))
+    expect_failure(monkeypatch, args, f'{label} run: chain must have exactly one kind "base" entry, found 0')
+    assert not no_loss
+
+
+def test_fork_missing_from_entry(evaluation, no_loss, monkeypatch):
+    _, fork, _, args = evaluation
+
+    def mutate(chain):
+        next(e for e in chain if e["kind"] == "fork")["fork"].pop("from_entry")
+
+    rewrite_chain(fork, mutate)
+    expect_failure(monkeypatch, args, "fork run: fork entry 1 is missing fork.from_entry")
+    assert not no_loss
+
+
+@pytest.mark.parametrize("value,message", [("0", "must be an integer"), (99, "out of range"), (-1, "out of range")])
+def test_fork_invalid_from_entry(evaluation, no_loss, monkeypatch, value, message):
+    _, fork, _, args = evaluation
+
+    def mutate(chain):
+        next(e for e in chain if e["kind"] == "fork")["fork"]["from_entry"] = value
+
+    rewrite_chain(fork, mutate)
+    expect_failure(monkeypatch, args, f"fork run: .*{message}")
+    assert not no_loss
+
+
+def test_fork_control_missing_exclude(evaluation, no_loss, monkeypatch):
+    _, fork, _, args = evaluation
+
+    def mutate(chain):
+        next(e for e in chain if e["kind"] == "fork")["control"].pop("exclude")
+
+    rewrite_chain(fork, mutate)
+    expect_failure(monkeypatch, args, "fork run: fork entry 1 control is missing exclude")
+    assert not no_loss
+
+
+@pytest.mark.parametrize("label", ["original", "fork"])
+def test_entry_0_missing_data(evaluation, no_loss, monkeypatch, label):
+    _, fork, original, args = evaluation
+    run = original if label == "original" else fork
+    rewrite_chain(run, lambda chain: chain[0].pop("data"))
+    expect_failure(monkeypatch, args, f"{label} run: chain entry 0 is missing its data mapping")
+    assert not no_loss
+
+
+@pytest.mark.parametrize("phase", ["wikipedia", "conversation"])
+def test_missing_stream_file(evaluation, no_loss, monkeypatch, phase):
+    prep, _, _, args = evaluation
+    (prep / phase / "stream.json").unlink()
+    expect_failure(monkeypatch, args, r"original run: .*stream.json not found")
+    assert not no_loss
