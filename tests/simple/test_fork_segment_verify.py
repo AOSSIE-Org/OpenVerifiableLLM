@@ -17,15 +17,14 @@ import ovl  # noqa: E402
 ovl.DEV = "cpu"
 
 
-def _make_fork_chain(tmp_path, exclude_obj):
+def _make_fork_chain(tmp_path, exclude_obj, phase="wikipedia"):
     model, opt = ovl.fresh()
     sd = model.state_dict()
     opt_sd = opt.state_dict()
     m_dig = ovl.model_digest(sd)
     s_dig = ovl.state_digest(model, opt)
 
-    ctl0 = ovl.initial_control()
-    ctl0["cursor"] = 100
+    ctl0 = {**ovl.initial_control(), "phase": phase, "cursor": 100}
     e0 = {
         "index": 0,
         "kind": "initial",
@@ -71,4 +70,10 @@ def test_verify_segment_fork_accepts_valid_exclusion(tmp_path):
 ])
 def test_verify_segment_fork_rejects_invalid_exclusion(tmp_path, bad_exclude):
     chain = _make_fork_chain(tmp_path, bad_exclude)
+    assert ovl.verify_segment(None, tmp_path, chain, 0) is False
+
+
+@pytest.mark.parametrize("bad_phase", ["conversation", "", None])
+def test_verify_segment_fork_rejects_non_wikipedia_phase(tmp_path, bad_phase):
+    chain = _make_fork_chain(tmp_path, {bad_phase: [[150, 25]]}, phase=bad_phase)
     assert ovl.verify_segment(None, tmp_path, chain, 0) is False
