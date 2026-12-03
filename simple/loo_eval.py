@@ -61,6 +61,9 @@ def check_data(label, chain, data):
             fail(label, f"{path} not found")
     if not isinstance(chain[0].get("data"), dict):
         fail(label, "chain entry 0 is missing its data mapping")
+    recipe = chain[0].get("recipe")
+    if not isinstance(recipe, str) or not recipe:
+        fail(label, "chain entry 0 is missing its recipe digest")
     try:
         ovl.check_recipe_and_data(chain, data)
     except SystemExit as err:

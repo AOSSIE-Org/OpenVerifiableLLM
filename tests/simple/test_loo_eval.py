@@ -405,6 +405,18 @@ def test_entry_0_missing_data(evaluation, no_loss, monkeypatch, label):
     assert not no_loss
 
 
+@pytest.mark.parametrize("label", ["original", "fork"])
+@pytest.mark.parametrize("mutate", [lambda chain: chain[0].pop("recipe"),
+                                    lambda chain: chain[0].__setitem__("recipe", None)],
+                         ids=["missing", "none"])
+def test_entry_0_missing_or_invalid_recipe(evaluation, no_loss, monkeypatch, label, mutate):
+    _, fork, original, args = evaluation
+    run = original if label == "original" else fork
+    rewrite_chain(run, mutate)
+    expect_failure(monkeypatch, args, f"{label} run: chain entry 0 is missing its recipe digest")
+    assert not no_loss
+
+
 @pytest.mark.parametrize("phase", ["wikipedia", "conversation"])
 def test_missing_stream_file(evaluation, no_loss, monkeypatch, phase):
     prep, _, _, args = evaluation
