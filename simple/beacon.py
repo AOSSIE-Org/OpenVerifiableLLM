@@ -49,7 +49,7 @@ def next_round(t):
 
 def round_time(r):
     """Return unix start time of round r."""
-    if type(r) is not int or r < 1:
+    if type(r) is not int or not 1 <= r < 2**64:
         raise ValueError(f"bad round {r!r}")
     return GENESIS + (r - 1) * PERIOD
 
@@ -74,7 +74,7 @@ def verify_round(r, signature_hex, require_bls=False):
     Returns (randomness_bytes, bls_verified). Raises ValueError on bad signature/round, or
     RuntimeError if require_bls=True and py_ecc is not installed.
     """
-    if type(r) is not int or r < 1:
+    if type(r) is not int or not 1 <= r < 2**64:
         raise ValueError(f"bad round {r!r}")
     sig, rand = parse_signature(signature_hex)
     try:
@@ -105,13 +105,13 @@ def _fetch_one(relay, r, timeout):
         body = json.loads(f.read())
     if not isinstance(body, dict):
         raise ValueError("relay response is not a JSON object")
-    if body.get("round") != r:
+    if type(body.get("round")) is not int or body["round"] != r:
         raise ValueError(f"relay answered round {body.get('round')!r}, expected {r}")
     sig = body.get("signature", "")
-    _, rand = parse_signature(sig)
+    raw_sig, rand = parse_signature(sig)
     if "randomness" in body and body["randomness"] != rand.hex():
         raise ValueError("relay randomness does not equal SHA-256(signature)")
-    return sig.strip().lower(), rand.hex()
+    return raw_sig.hex(), rand.hex()
 
 
 def fetch_round(r, relays=RELAYS, timeout=20, require_agreement=False):
@@ -120,10 +120,10 @@ def fetch_round(r, relays=RELAYS, timeout=20, require_agreement=False):
     With require_agreement=False, returns the first valid answer.
     With require_agreement=True, requires at least two relays to return identical signatures.
     """
-    if type(r) is not int or r < 1:
+    if type(r) is not int or not 1 <= r < 2**64:
         raise ValueError(f"bad round {r!r}")
     errors, seen = [], []
-    for relay in relays:
+    for relay in dict.fromkeys(relays):
         try:
             sig, rand_hex = _fetch_one(relay, r, timeout)
             if not require_agreement:

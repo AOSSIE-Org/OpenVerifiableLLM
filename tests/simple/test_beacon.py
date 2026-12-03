@@ -107,5 +107,27 @@ def test_cli_at_and_fetch(capsys):
         with pytest.raises(ValueError, match="bad unix timestamp"):
             beacon.round_at(bad)
     assert beacon.main(["--at", "nan"]) == 1
-    with pytest.raises(ValueError, match="bad round"):
-        beacon.round_time(0)
+    for bad_r in (0, 2**64):
+        with pytest.raises(ValueError, match="bad round"):
+            beacon.round_time(bad_r)
+        with pytest.raises(ValueError, match="bad round"):
+            beacon.verify_round(bad_r, FIXTURES_ROUNDS["33803213"]["signature"])
+
+
+def test_fetch_round_rejects_bool_round_dup_relay_and_normalizes_hex():
+    sig = FIXTURES_ROUNDS["33803213"]["signature"]
+    spaced = " ".join(sig[i:i + 2].upper() for i in range(0, len(sig), 2))
+    r_bool = io.BytesIO(json.dumps({"round": True, "signature": sig}).encode())
+    r_bool.__enter__ = lambda s: s
+    r_bool.__exit__ = lambda s, *a: None
+    with mock.patch("urllib.request.urlopen", return_value=r_bool):
+        with pytest.raises(OSError, match="expected 1"):
+            beacon.fetch_round(1)
+    r_sp = io.BytesIO(json.dumps({"round": 1, "signature": spaced}).encode())
+    r_sp.__enter__ = lambda s: s
+    r_sp.__exit__ = lambda s, *a: None
+    with mock.patch("urllib.request.urlopen", return_value=r_sp):
+        got = beacon.fetch_round(1, relays=("https://a", "https://b"))
+        assert got["signature"] == sig
+        with pytest.raises(OSError, match="need >= 2 agreeing relays"):
+            beacon.fetch_round(1, relays=("https://a", "https://a"), require_agreement=True)
