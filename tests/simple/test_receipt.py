@@ -618,3 +618,44 @@ def test_verify_normalizes_drand_signature_case(tmp_path):
     assert res["verdict"] == "VALID"
     with pytest.raises(receipt.Invalid, match="not verified"):
         receipt.verify_receipt(env, MAIN_ANCHOR, rounds={})
+
+
+def test_hardened_report_beacon_round_and_keygen(tmp_path):
+    info = receipt.keygen(tmp_path / "k.key", allow_in_repo=True)
+    key = receipt.load_key(tmp_path / "k.key")
+    rel = receipt.release_of(MAIN_ANCHOR)
+    n = rel["chain_entries"] - 1
+    seg = receipt.select(receipt.seed_for(receipt.parse_randomness(SAMPLE_SIG), rel["chain_head_sha256"], info["key_fp"], 1), n, 1)[0]
+
+    # Fail closed on FAIL report or failed non-segment checks when signing MATCH
+    for bad in (
+        {"chain_head": rel["chain_head_sha256"], "checks": [{"initialization": False}, {"segment": [seg, seg + 1], "match": True}], "result": "FAIL"},
+        {"chain_head": rel["chain_head_sha256"], "checks": [{"segment": [seg, seg + 1], "match": True}], "result": "FAIL"},
+        {"chain_head": rel["chain_head_sha256"], "checks": [{"segment": [seg, seg + 1], "match": None}], "result": "FAIL"},
+    ):
+        p = tmp_path / "bad_rep.jsonl"
+        p.write_text(json.dumps(bad) + "\n", encoding="utf-8")
+        with pytest.raises(receipt.Invalid):
+            receipt.sign_receipt(key, MAIN_ANCHOR, SAMPLE_ROUND, SAMPLE_SIG, report_path=p)
+
+    # Genuine MISMATCH report still signs MISMATCH cleanly
+    mis_p = tmp_path / "mis.jsonl"
+    mis_p.write_text(json.dumps({"chain_head": rel["chain_head_sha256"], "checks": [{"segment": [seg, seg + 1], "match": False}], "result": "FAIL"}) + "\n", encoding="utf-8")
+    env_mis = receipt.sign_receipt(key, MAIN_ANCHOR, SAMPLE_ROUND, SAMPLE_SIG, report_path=mis_p)
+    assert receipt.verify_receipt(env_mis, MAIN_ANCHOR, rounds=ROUNDS_MAP)["results"][0]["outcome"] == "MISMATCH"
+
+    # Single-round beacon.py format and spaced hex in rounds.json work
+    spaced = " ".join(SAMPLE_SIG[i:i + 2] for i in range(0, len(SAMPLE_SIG), 2))
+    b_file = tmp_path / "beacon_round.json"
+    b_file.write_text(json.dumps({"round": SAMPLE_ROUND, "signature": spaced}), encoding="utf-8")
+    env_ok = receipt.sign_receipt(key, MAIN_ANCHOR, SAMPLE_ROUND, SAMPLE_SIG, outcome="MATCH")
+    assert receipt.verify_receipt(env_ok, MAIN_ANCHOR, rounds=receipt.load_rounds(b_file))["verdict"] == "VALID"
+
+    # derive rejects round <= 0 cleanly via exit 1
+    assert receipt.main(["derive", "--anchor", str(MAIN_ANCHOR), "--key-fp", info["key_fp"], "--round", "0", "--signature", SAMPLE_SIG]) == 1
+
+    # keygen refuses if .pub already exists
+    (tmp_path / "k2.key.pub").write_bytes(b"existing")
+    with pytest.raises(receipt.Invalid, match="already exists"):
+        receipt.keygen(tmp_path / "k2.key", allow_in_repo=True)
+    assert not (tmp_path / "k2.key").exists()

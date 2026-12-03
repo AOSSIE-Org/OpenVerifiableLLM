@@ -85,7 +85,15 @@ def public_hex(key):
 
 def fingerprint(public_key_hex):
     """Fingerprint key_fp is SHA-256 of the raw public key bytes."""
-    return hashlib.sha256(bytes.fromhex(public_key_hex)).hexdigest()
+    if not isinstance(public_key_hex, str):
+        raise Invalid("public_key must be hex")
+    try:
+        raw = bytes.fromhex(public_key_hex)
+    except ValueError:
+        raise Invalid("public_key must be valid hex") from None
+    if len(raw) != 32:
+        raise Invalid("public_key must be 32 bytes")
+    return hashlib.sha256(raw).hexdigest()
 
 
 def seal(key, payload_type, body):
@@ -260,10 +268,17 @@ def make_statement(release, challenge, results, checker_info, extra=None):
 def _expected_report_heads(anchor_path, release):
     """Return valid chain_head digests accepted from a local-verifications.jsonl line."""
     heads = {release["chain_head_sha256"]}
-    data = json.loads(Path(anchor_path).read_bytes())
+    ap = Path(anchor_path)
+    data = json.loads(ap.read_bytes())
     final_state = data.get("final_state")
     if isinstance(final_state, str) and re.fullmatch(r"[0-9a-f]{64}", final_state):
         heads.add(final_state)
+    elif (ap.parent / "chain.jsonl").is_file():
+        lines = [l for l in (ap.parent / "chain.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+        if lines and hashlib.sha256(json.dumps(json.loads(lines[-1]), sort_keys=True).encode()).hexdigest() == release["chain_head_sha256"]:
+            st = json.loads(lines[-1]).get("state")
+            if isinstance(st, str) and re.fullmatch(r"[0-9a-f]{64}", st):
+                heads.add(st)
     return heads
 
 
@@ -281,25 +296,37 @@ def results_from_report(report_line, segments, outcome_override=None, expected_c
         if not isinstance(head, str) or head not in expected_chain_heads:
             raise Invalid("report chain_head is missing or does not match release anchor")
 
+    rep_result = report.get("result")
+    if rep_result not in (None, "PASS", "FAIL"):
+        raise Invalid(f"invalid report result {rep_result!r}")
+
     checks = report.get("checks", [])
     if not isinstance(checks, list):
         raise Invalid("report checks field must be a list")
     got = {}
     for c in checks:
-        if isinstance(c, dict) and "segment" in c:
+        if not isinstance(c, dict):
+            raise Invalid("malformed check entry in report")
+        if "segment" in c:
             seg = c["segment"]
             if not (isinstance(seg, list) and len(seg) == 2 and type(seg[0]) is int and type(seg[1]) is int):
                 raise Invalid(f"malformed report segment entry {seg!r}")
-            got[(seg[0], seg[1])] = c.get("match")
+            m = c.get("match")
+            if type(m) is not bool:
+                raise Invalid(f"report segment {seg} must have boolean match, got {m!r}")
+            got[(seg[0], seg[1])] = m
+        elif c.get("match", c.get("initialization", True)) is not True:
+            raise Invalid(f"report has failing check: {c}")
     want = {(s, s + 1) for s in segments}
     if set(got) != want:
         raise Invalid(f"report checked segments {sorted(s for s, _ in got)}, but drawn segments are {segments}")
 
     results = []
     for s in segments:
-        m = got[(s, s + 1)]
-        res_outcome = outcome_override or ("MATCH" if m is True else "MISMATCH")
+        res_outcome = outcome_override or ("MATCH" if got[(s, s + 1)] else "MISMATCH")
         results.append({"segment": [s, s + 1], "outcome": res_outcome})
+    if rep_result == "FAIL" and all(r["outcome"] == "MATCH" for r in results):
+        raise Invalid("cannot sign MATCH outcome from a report with result='FAIL'")
 
     return results, report
 
@@ -311,8 +338,9 @@ def keygen(out_path, allow_in_repo=False):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
     out = Path(out_path).expanduser()
-    if out.exists():
-        raise Invalid(f"{out} already exists; refusing to overwrite")
+    pub = out.with_name(out.name + ".pub")
+    if out.exists() or pub.exists():
+        raise Invalid(f"{out if out.exists() else pub} already exists; refusing to overwrite")
     if not allow_in_repo:
         cur = out.resolve().parent
         while cur != cur.parent:
@@ -326,11 +354,14 @@ def keygen(out_path, allow_in_repo=False):
     raw_public = key.public_key().public_bytes_raw()
 
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    mode = 0o600
-    fd = os.open(str(out), flags, mode)
-    with os.fdopen(fd, "wb") as f:
-        f.write(raw_private)
-    out.with_name(out.name + ".pub").write_bytes(raw_public)
+    fd = os.open(str(out), flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw_private)
+        pub.write_bytes(raw_public)
+    except OSError as e:
+        out.unlink(missing_ok=True)
+        raise Invalid(f"failed writing keypair: {e}") from None
 
     pk_hex = raw_public.hex()
     return {"key_fp": fingerprint(pk_hex), "public_key": pk_hex}
@@ -343,7 +374,7 @@ def sign_receipt(key, anchor_path, round_num, signature_hex, segments=None, outc
     n = release["chain_entries"] - 1
     if not (type(j) is int and type(m) is int and type(k) is int and type(round_num) is int):
         raise Invalid("round, j, m, k must be integers")
-    if round_num < 1:
+    if not 1 <= round_num < 2**64:
         raise Invalid(f"invalid round {round_num!r}")
     if not (1 <= k <= n and 1 <= m <= MAX_M and 1 <= j <= m):
         raise Invalid(f"invalid bounds: k={k} (1..{n}), m={m} (1..{MAX_M}), j={j} (1..{m})")
@@ -374,7 +405,10 @@ def sign_receipt(key, anchor_path, round_num, signature_hex, segments=None, outc
 
     if report_path:
         p = Path(report_path)
-        lines = p.read_text(encoding="utf-8").splitlines()
+        try:
+            lines = [l for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
+        except (OSError, UnicodeDecodeError) as e:
+            raise Invalid(f"cannot read report {report_path}: {e}") from None
         if not lines:
             raise Invalid(f"report {report_path} is empty")
         results, report = results_from_report(
@@ -383,7 +417,13 @@ def sign_receipt(key, anchor_path, round_num, signature_hex, segments=None, outc
         )
         extra["stack"] = report.get("environment", extra["stack"])
         extra["local_report_sha256"] = hashlib.sha256(lines[-1].encode("utf-8")).hexdigest()
-        extra["started"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(report.get("time", time.time())))
+        t = report.get("time", time.time())
+        if isinstance(t, bool) or not isinstance(t, (int, float)):
+            raise Invalid(f"invalid report timestamp {t!r}")
+        try:
+            extra["started"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+        except (TypeError, ValueError, OSError):
+            raise Invalid(f"invalid report timestamp {t!r}") from None
     elif outcome is not None:
         results = [{"segment": [s, s + 1], "outcome": outcome} for s in segments]
     else:
@@ -406,12 +446,16 @@ def sign_receipt(key, anchor_path, round_num, signature_hex, segments=None, outc
 
 
 def load_rounds(rounds_path):
-    """Load a verified {round: signature_hex} mapping from a JSON file."""
+    """Load a verified {round: signature_hex} mapping from JSON (supports beacon.py output)."""
     p = Path(rounds_path)
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         raise Invalid(f"cannot read rounds file {rounds_path}: {e}") from None
+    if isinstance(data, dict) and "round" in data and "signature" in data and "rounds" not in data:
+        data = [data]
+    if isinstance(data, list):
+        data = {str(x["round"]): x["signature"] for x in data if isinstance(x, dict) and "round" in x and "signature" in x}
     if isinstance(data, dict) and isinstance(data.get("rounds"), dict):
         data = data["rounds"]
     if not isinstance(data, dict):
@@ -420,7 +464,7 @@ def load_rounds(rounds_path):
     for k, v in data.items():
         sig = v.get("signature") if isinstance(v, dict) else v
         if isinstance(sig, str):
-            out[str(k)] = sig.strip().lower()
+            out[str(k)] = "".join(sig.split()).lower()
     return out
 
 
@@ -484,8 +528,8 @@ def verify_receipt(envelope, anchor_path, rounds=None, allow_unverified_beacon=F
     j, m, k, rnd = ch.get("j"), ch.get("m"), ch.get("k"), ch.get("round")
     if not (type(j) is int and type(m) is int and type(k) is int and type(rnd) is int):
         raise Invalid("challenge round, j, m, k must be integers")
-    if rnd < 1:
-        raise Invalid(f"challenge round {rnd!r} must be >= 1")
+    if rnd < 1 or rnd >= 2**64:
+        raise Invalid(f"challenge round {rnd!r} must be in 1..2^64-1")
     if not (1 <= k <= n and 1 <= m <= MAX_M and 1 <= j <= m):
         raise Invalid(f"challenge parameters out of range: k={k} (1..{n}), m={m} (1..{MAX_M}), j={j} (1..{m})")
 
@@ -497,7 +541,7 @@ def verify_receipt(envelope, anchor_path, rounds=None, allow_unverified_beacon=F
             raise Invalid("rounds must be a mapping of round -> signature hex")
         if str(rnd) in rounds:
             expected_sig = rounds[str(rnd)]
-            if not isinstance(expected_sig, str) or expected_sig.strip().lower() != sig_norm:
+            if not isinstance(expected_sig, str) or "".join(expected_sig.split()).lower() != sig_norm:
                 raise Invalid(f"drand signature for round {rnd} does not match verified beacon")
             beacon_verified = True
     if not beacon_verified and not allow_unverified_beacon:
@@ -570,8 +614,8 @@ def build_parser():
     s.add_argument("--anchor", required=True, help="Release anchor.json")
     s.add_argument("--round", required=True, type=int, help="drand round number")
     s.add_argument("--signature", required=True, help="drand signature hex or randomness hex")
-    s.add_argument("--segment", type=int, help="Checked segment start (optional; derived if omitted)")
-    s.add_argument("--outcome", choices=OUTCOMES, default=None, help="Check outcome (default: MATCH, or from --report)")
+    s.add_argument("--segment", type=int, nargs="+", help="Checked segment(s) (optional; derived if omitted)")
+    s.add_argument("--outcome", choices=OUTCOMES, default=None, help="Check outcome (or inferred from --report)")
     s.add_argument("--report", help="Path to local-verifications.jsonl line to extract outcome & stack")
     s.add_argument("--j", type=int, default=1, help="Check index")
     s.add_argument("--m", type=int, default=1, help="Total planned checks")
@@ -601,6 +645,8 @@ def main(argv=None):
             return 0
 
         if args.cmd == "derive":
+            if not 1 <= args.round < 2**64:
+                raise Invalid(f"invalid round {args.round!r}")
             rel = release_of(args.anchor)
             n = rel["chain_entries"] - 1
             rand_bytes = parse_randomness(args.signature)
@@ -628,7 +674,10 @@ def main(argv=None):
             )
             data = json.dumps(env, indent=2)
             if args.out:
-                Path(args.out).write_text(data, encoding="utf-8")
+                try:
+                    Path(args.out).write_text(data, encoding="utf-8")
+                except OSError as e:
+                    raise Invalid(f"cannot write receipt {args.out}: {e}") from None
             else:
                 print(data)
             return 0
