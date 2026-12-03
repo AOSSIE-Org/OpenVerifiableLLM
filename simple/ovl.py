@@ -517,10 +517,13 @@ def cmd_fork(a):
             if str(d["identity"][1]) in pages:
                 if d["target_start"] < start["cursor"]:
                     sys.exit(f"page {d['identity'][1]} was already trained before boundary {k}")
-                ranges.append([d["target_start"], d["targets"]])
+                if d["targets"] > 0:
+                    ranges.append([d["target_start"], d["targets"]])
                 docs.append(d["identity"])
     if len(docs) != len(pages):
         sys.exit("not every requested page is in the Wikipedia stream")
+    if not ranges:
+        sys.exit(f"excluded page(s) {', '.join(str(x[1]) for x in docs)} have no training targets")
     out.mkdir(parents=True, exist_ok=False)
     (out / "recipe.json").write_bytes((src / "recipe.json").read_bytes())
     lines = (src / "chain.jsonl").read_text(encoding="utf-8").splitlines()[:k + 1]
