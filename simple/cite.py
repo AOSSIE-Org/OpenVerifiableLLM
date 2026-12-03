@@ -33,7 +33,7 @@ CHUNK_TOKENS, CHUNK_STRIDE, DEFAULT_THRESHOLD, DEFAULT_K = 128, 32, 0.5, 5
 
 def decode_token_ids(token_ids, tokenizer=None, mask_vals=None):
     if mask_vals is not None:
-        token_ids = [t for t, m in zip(token_ids, mask_vals) if m]
+        token_ids = [t for t, m in zip(token_ids, mask_vals, strict=True) if m]
     ids = [int(t) - OFFSET for t in token_ids if int(t) >= OFFSET]
     return "" if not ids else (tokenizer.decode(ids) if tokenizer is not None else " ".join(str(i) for i in ids))
 
