@@ -106,11 +106,11 @@ To prepare or verify a segment without distributing or keeping the entire 22 GB 
 extract a standalone per-segment data slice using `simple/slice_prep.py`:
 
 ```bash
-# Extract slice for segment 8 (tokens.u16, mask.u8, documents.jsonl, and manifest)
+# Extract slice for segment 8 (tokens.u16, mask.u8, documents.jsonl, manifest, and shared run/stream metadata)
 python simple/slice_prep.py --data PREP --run RUN --segment 8 --out SLICES/
 
 # Verify an extracted slice against chain commitments
-python simple/slice_prep.py --verify SLICES/segment-08-09-manifest.json --run RUN
+python simple/slice_prep.py --verify SLICES/segment-8-9-manifest.json --run RUN
 ```
 
 ## Check the timestamps by hand

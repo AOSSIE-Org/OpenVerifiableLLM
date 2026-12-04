@@ -107,6 +107,12 @@ class TestSlicePrep(unittest.TestCase):
         chain_file = self.run_dir / "chain.jsonl"
         chain_file.write_text("".join(json.dumps(e) + "\n" for e in self.chain), encoding="utf-8")
 
+        head_sha = hashlib.sha256(json.dumps(self.chain[-1], sort_keys=True).encode()).hexdigest()
+        anchor = {"chain_entries": len(self.chain), "chain_head_sha256": head_sha}
+        (self.run_dir / "anchor.json").write_text(json.dumps(anchor), encoding="utf-8")
+        (self.run_dir / "anchor.digicert.tsr").write_bytes(b"digicert-tsr-stub")
+        (self.run_dir / "anchor.freetsa.tsr").write_bytes(b"freetsa-tsr-stub")
+
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
@@ -127,10 +133,10 @@ class TestSlicePrep(unittest.TestCase):
         self.assertEqual(manifest["token_count"], 1000)
         self.assertEqual(manifest["doc_byte_range"], [0, self.doc1_len])
 
-        doc_slice = self.out_dir / "segment-00-01-documents.jsonl"
-        tok_slice = self.out_dir / "segment-00-01-tokens.u16"
-        mask_slice = self.out_dir / "segment-00-01-mask.u8"
-        manifest_file = self.out_dir / "segment-00-01-manifest.json"
+        doc_slice = self.out_dir / "segment-0-1-documents.jsonl"
+        tok_slice = self.out_dir / "segment-0-1-tokens.u16"
+        mask_slice = self.out_dir / "segment-0-1-mask.u8"
+        manifest_file = self.out_dir / "segment-0-1-manifest.json"
 
         self.assertTrue(doc_slice.is_file())
         self.assertTrue(tok_slice.is_file())
@@ -154,7 +160,7 @@ class TestSlicePrep(unittest.TestCase):
     def test_verify_slice_manifest_detects_token_tampering(self):
         paths = sp.resolve_data_paths(self.data_dir)
         manifest = sp.extract_segment_slice(paths, self.chain, 0, self.out_dir)
-        tok_slice = self.out_dir / "segment-00-01-tokens.u16"
+        tok_slice = self.out_dir / "segment-0-1-tokens.u16"
         data = bytearray(tok_slice.read_bytes())
         data[0] ^= 0xFF
         tok_slice.write_bytes(data)
@@ -178,7 +184,7 @@ class TestSlicePrep(unittest.TestCase):
             sp.extract_segment_slice(paths, self.chain, 2, self.out_dir)
 
     def test_cli_extract_and_verify(self):
-        manifest_path = self.out_dir / "segment-01-02-manifest.json"
+        manifest_path = self.out_dir / "segment-1-2-manifest.json"
         cmd_extract = [
             sys.executable,
             str(ROOT / "simple" / "slice_prep.py"),
@@ -193,6 +199,16 @@ class TestSlicePrep(unittest.TestCase):
         ]
         subprocess.run(cmd_extract, capture_output=True, text=True, check=True)
         self.assertTrue(manifest_path.is_file())
+        self.assertTrue((self.out_dir / "segment-1-2-documents.jsonl").is_file())
+        self.assertTrue((self.out_dir / "segment-1-2-tokens.u16").is_file())
+        self.assertTrue((self.out_dir / "segment-1-2-mask.u8").is_file())
+        self.assertTrue((self.out_dir / "chain.jsonl").is_file())
+        stream_copy = self.out_dir / "source" / "wikipedia-stream.json"
+        self.assertTrue(stream_copy.is_file())
+        self.assertEqual(hashlib.sha256(stream_copy.read_bytes()).hexdigest(), self.stream_hash)
+        self.assertTrue((self.out_dir / "release" / "simple-run" / "anchor.json").is_file())
+        self.assertTrue((self.out_dir / "release" / "simple-run" / "anchor.digicert.tsr").is_file())
+        self.assertTrue((self.out_dir / "release" / "simple-run" / "anchor.freetsa.tsr").is_file())
 
         cmd_verify = [
             sys.executable,
