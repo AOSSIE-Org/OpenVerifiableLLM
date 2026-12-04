@@ -3,12 +3,13 @@
 Usage:
     python simple/slice_prep.py --data PREP --run RUN --segment 0 --out SLICES/
     python simple/slice_prep.py --data PREP --run RUN --all --out SLICES/
-    python simple/slice_prep.py --verify SLICES/segment-00-01-manifest.json --run RUN
+    python simple/slice_prep.py --verify SLICES/segment-0-1-manifest.json --run RUN
 """
 
 import argparse
 import hashlib
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -89,7 +90,7 @@ def extract_segment_slice(data_paths, chain, k, out_dir):
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 
-    prefix = f"segment-{k:02d}-{k + 1:02d}"
+    prefix = f"segment-{k}-{k + 1}"
     doc_file = out_path / f"{prefix}-documents.jsonl"
     tok_file = out_path / f"{prefix}-tokens.u16"
     mask_file = out_path / f"{prefix}-mask.u8"
@@ -160,6 +161,28 @@ def extract_segment_slice(data_paths, chain, k, out_dir):
         encoding="utf-8",
     )
     return manifest
+
+
+def _copy_if_different(src_path, dst_path):
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    if src_path.resolve() != dst_path.resolve():
+        shutil.copy2(src_path, dst_path)
+
+
+def stage_shared_files(data_paths, run_dir, out_dir):
+    """Copy chain.jsonl, stream manifest, and anchor proofs once into the slice root."""
+    out_path = Path(out_dir)
+    run_path = Path(run_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+
+    _copy_if_different(run_path / "chain.jsonl", out_path / "chain.jsonl")
+    _copy_if_different(data_paths["stream"], out_path / "source" / "wikipedia-stream.json")
+
+    anchor_files = ("anchor.json", "anchor.digicert.tsr", "anchor.freetsa.tsr")
+    for fname in anchor_files:
+        src = run_path / fname
+        if src.is_file():
+            _copy_if_different(src, out_path / "release" / "simple-run" / fname)
 
 
 def verify_slice_manifest(manifest, slice_dir, chain):
@@ -260,6 +283,8 @@ def main():
         segments = [int(s.strip()) for s in a.segment.split(",") if s.strip()]
     else:
         sys.exit("Provide --segment <k> or --all to specify which segments to slice")
+
+    stage_shared_files(data_paths, a.run, a.out)
 
     for k in segments:
         manifest = extract_segment_slice(data_paths, chain, k, a.out)
