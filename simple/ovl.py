@@ -662,6 +662,10 @@ def cmd_verify(a):
     if a.data:
         model, opt = fresh()  # regenerate the seeded initialization
         ok = state_digest(model, opt) == chain[0]["state"]
+        if not ok:  # Windows builds of torch round normal_ differently; see portable_init.py
+            import portable_init
+            model, opt = portable_init.fresh()
+            ok = state_digest(model, opt) == chain[0]["state"]
         print(f"initialization: {'MATCH' if ok else 'MISMATCH'}", flush=True)
         report["checks"].append({"initialization": ok})
         segments = range(len(chain) - 1) if a.all else list(a.segment or [])
