@@ -165,6 +165,19 @@ nothing to that proof or its `verify_cmd`.
 
 **Current limits:** `proof.py` does not check whether an exclusion entry appeared after training had already passed that cursor (#365), and does not replay segments, so reporting `excluded` or `trained` depends on checking the run separately with `simple/ovl.py verify`.
 
+### Hardware reproducibility probe
+
+To test whether a local GPU or CPU reproduces a published segment and record structured telemetry
+compatible with `hardware-map.jsonl`, run `simple/hwmap.py`:
+
+```bash
+# Probe segment 32 on the active device and append to hardware-map.jsonl
+python simple/hwmap.py --data PREP --run RUN --segment 32 --out hardware-map.jsonl
+
+# Validate an existing hardware-map.jsonl file
+python simple/hwmap.py --check hardware-map.jsonl
+```
+
 ## Check the timestamps by hand
 
 `verify` already does this. To do it yourself with `openssl`:
