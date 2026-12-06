@@ -578,15 +578,11 @@ def weights_verdict(chain, hit, ok):
 
 def load_weights(path):
     """A released model as a state dict, from a .pt file or a .safetensors file (see export_safetensors.py)."""
-    try:
-        if str(path).endswith(".safetensors"):
-            from safetensors.torch import load_file
-            sd = load_file(path)
-        else:
-            sd = torch.load(path, map_location="cpu", weights_only=True)
-    except Exception as exc:
-        sys.exit(f"{path} is not a valid weights file: {exc}")
-    if not isinstance(sd, dict) or not sd or not all(isinstance(k, str) and torch.is_tensor(v) for k, v in sd.items()):
+    if str(path).endswith(".safetensors"):
+        from safetensors.torch import load_file
+        return load_file(path)
+    sd = torch.load(path, map_location="cpu", weights_only=True)
+    if not isinstance(sd, dict) or not sd or not all(torch.is_tensor(v) for v in sd.values()):
         sys.exit(f"{path} is not a model state dict")
     return sd
 

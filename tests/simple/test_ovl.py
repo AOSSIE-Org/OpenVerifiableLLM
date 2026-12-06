@@ -275,6 +275,11 @@ class WeightsMatchTests(unittest.TestCase):
         self.assertEqual(report["result"], "FAIL")
         self.assertIsNone(report["checks"][0]["chain_entry"])
 
+    def test_training_checkpoint_or_empty_dict_is_not_a_state_dict(self):
+        for obj in ({"control": {}, "model": self.states[3], "opt": {}}, {}):
+            with self.assertRaisesRegex(SystemExit, "is not a model state dict"):
+                self.verify(obj)
+
 
 class TrainResumeTests(unittest.TestCase):
     """Resuming `train` must use the recipe and prepared data that entry 0 recorded."""
