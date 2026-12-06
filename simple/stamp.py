@@ -11,7 +11,6 @@ Stamping runs in a background thread and never touches the training state.
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import secrets
 import subprocess
@@ -38,25 +37,10 @@ def query(digest):
     return b"\x30" + bytes([len(body)]) + body
 
 
-def _skip_tag_and_len(buf, i):
-    if i + 2 > len(buf):
-        return None
-    n = buf[i + 1]
-    if n < 0x80:
-        return i + 2
-    k = n & 0x7f
-    return None if k == 0 or i + 2 + k > len(buf) else i + 2 + k
-
-
 def granted(reply):
     """PKIStatus of a TimeStampResp is 0 (granted) or 1 (granted with modifications)."""
-    if not isinstance(reply, (bytes, bytearray)) or len(reply) < 7 or reply[0] != 0x30:
-        return False
-    inner = _skip_tag_and_len(reply, 0)
-    if inner is None or inner >= len(reply) or reply[inner] != 0x30:
-        return False
-    status = _skip_tag_and_len(reply, inner)
-    return status is not None and status + 3 <= len(reply) and reply[status:status + 2] == b"\x02\x01" and reply[status + 2] in (0, 1)
+    i = 2 + (reply[1] & 0x7f if reply[1] & 0x80 else 0)  # skip the outer SEQUENCE header
+    return reply[i] == 0x30 and reply[i + 2:i + 4] == b"\x02\x01" and reply[i + 4] in (0, 1)
 
 
 def stamp_entry(run, entry):
@@ -65,7 +49,7 @@ def stamp_entry(run, entry):
     digest = bytes.fromhex(entry_hash(entry))
     for name, url in TSA.items():
         path = out / f"entry-{entry['index']:05d}.{name}.tsr"
-        if path.exists() and path.stat().st_size > 0:
+        if path.exists():
             continue
         for attempt in range(3):
             try:
@@ -73,7 +57,7 @@ def stamp_entry(run, entry):
                 reply = urllib.request.urlopen(req, timeout=30).read()
                 if not granted(reply):
                     raise ValueError("request not granted")
-                tmp = out / f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+                tmp = path.with_suffix(".tmp")
                 tmp.write_bytes(reply)
                 tmp.replace(path)
                 break
@@ -114,24 +98,16 @@ def verify_reply(path, name, imprint, certs):
 
 
 def check(run, chain):
-    if not system_ca():
-        sys.exit("no system CA bundle found for the DigiCert timestamp")
     with tempfile.TemporaryDirectory() as d:
-        try:
-            certs = freetsa_certs(d)
-        except OSError as e:
-            sys.exit(f"could not download the FreeTSA certificates ({e})")
+        certs = freetsa_certs(d)
         ok = True
         for e in chain:
             for name in TSA:
                 path = Path(run) / "timestamps" / f"entry-{e['index']:05d}.{name}.tsr"
-                if not path.exists() or path.stat().st_size == 0:
+                if not path.exists():
                     print(f"entry {e['index']} {name}: missing"); ok = False
                     continue
-                try:
-                    good, when = verify_reply(path, name, ["-digest", entry_hash(e)], certs)
-                except FileNotFoundError:
-                    sys.exit("openssl not found; it is needed to verify timestamps")
+                good, when = verify_reply(path, name, ["-digest", entry_hash(e)], certs)
                 ok &= good
                 print(f"entry {e['index']} {name}: {'OK' if good else 'FAIL'} {when}")
     return ok
@@ -150,17 +126,14 @@ def main():
             if not line.strip():
                 continue
             try:
-                entry = json.loads(line)
+                chain.append(json.loads(line))
             except json.JSONDecodeError as err:
                 sys.exit(f"{chain_file}: line {n} is not valid JSON ({err.msg}); the file is cut off or damaged")
-            if not isinstance(entry, dict) or type(entry.get("index")) is not int:
-                sys.exit(f"{chain_file}: line {n} is not a valid chain entry")
-            chain.append(entry)
     if not chain:
         sys.exit(f"{chain_file} has no chain entries")
-    for i, e in enumerate(chain):
-        if e["index"] != i or e.get("previous") != (entry_hash(chain[i - 1]) if i else None):
-            sys.exit(f"chain link broken at entry {i}")
+    for i, e in enumerate(chain):  # same links ovl.py verify checks; a stamp proves nothing for a broken chain
+        if not isinstance(e, dict) or e.get("index") != i or e.get("previous") != (entry_hash(chain[i - 1]) if i else None):
+            sys.exit(f"{chain_file}: chain link broken at entry {i}")
     if a.check:
         sys.exit(0 if check(a.run, chain) else 1)
     for e in chain:

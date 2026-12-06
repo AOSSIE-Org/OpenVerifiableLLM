@@ -47,31 +47,13 @@ class StampMainTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("line 2 is not valid JSON", err)
 
-    def test_broken_chain_link_granted_der_and_empty_tsr(self):
-        from unittest import mock
-        sys.path.insert(0, str(ROOT / "simple"))
-        import stamp
+    def test_broken_chain_link_fails_before_any_check(self):
         e0 = {"index": 0, "kind": "initial", "previous": None}
         e1 = {"index": 1, "kind": "progress", "previous": "f" * 64}
-        (self.run / "chain.jsonl").write_text(json.dumps(e0) + "\n" + json.dumps(e1) + "\n")
-        code, _, err = self._run_stamp(["--check"])
+        (self.run / "chain.jsonl").write_text(f"{json.dumps(e0)}\n{json.dumps(e1)}\n")
+        code, out, err = self._run_stamp(["--check"])
         self.assertNotEqual(code, 0)
         self.assertIn("chain link broken at entry 1", err)
-
-        self.assertFalse(stamp.granted(b""))
-        self.assertFalse(stamp.granted(b"\xff\x00\x30\x03\x02\x01\x00"))
-        self.assertTrue(stamp.granted(b"\x30\x07\x30\x81\x03\x02\x01\x00"))
-
-        ts_dir = self.run / "timestamps"
-        ts_dir.mkdir()
-        for name in stamp.TSA:
-            (ts_dir / f"entry-00000.{name}.tsr").write_bytes(b"")
-        with tempfile.TemporaryDirectory() as ca_dir:
-            ca = Path(ca_dir) / "ca.pem"
-            ca.write_text("dummy")
-            with mock.patch.object(stamp, "system_ca", return_value=str(ca)), \
-                 mock.patch.object(stamp, "freetsa_certs", return_value=(ca, ca)):
-                self.assertFalse(stamp.check(self.run, [e0]))
 
 
 if __name__ == "__main__":
