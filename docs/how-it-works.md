@@ -79,7 +79,7 @@ step is caught by a cheap independent check.
 | Training | 560,177 Wikipedia + 441 conversation updates (batch 32 × 512 tokens) |
 | Segments recomputed by the project on a second RTX 5090 | **37 / 37 MATCH** |
 | Recomputed from public files only, on fresh machines | segments 8 and 21 MATCH |
-| Starting weights regenerated from the seed | MATCH on every device tested, including CPU. Windows builds of torch round 0.9% of them one bit differently; `verify` then recomputes them as the Linux build does ([`portable_init.py`](../simple/portable_init.py)) |
+| Starting weights regenerated from the seed | MATCH on every device tested, including CPU. Windows builds of torch, and CPUs without AVX2, round some of them one bit differently; `verify` then recomputes them as the Linux AVX2 build does ([`portable_init.py`](../simple/portable_init.py)) |
 | Release anchor timestamped | FreeTSA and DigiCert, 2026-10-20 14:38:43 UTC |
 | Rebuild of the training data from the raw dump | byte-identical `preparation.json` (sha256 `8de1d600…ba68`) |
 

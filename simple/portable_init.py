@@ -8,7 +8,9 @@ one float32 ULP, and `verify`'s initialization check fails on Windows.
 
 `fresh()` here runs `ovl.fresh()` with `normal_` replaced by that kernel redone in numpy, with the
 fusions GCC makes. The uniform draws still come from torch's generator, which is the same on every
-OS. Checked on Windows 11 with torch 2.8.0: it gives chain entry 0's model and state digests.
+OS. Checked with torch 2.8.0 on Windows 11 and on Linux, with AVX2 and with
+ATEN_CPU_CAPABILITY=default (where torch's own scalar path gives different weights on both): it
+gives chain entry 0's model and state digests each time.
 """
 import numpy as np
 import torch

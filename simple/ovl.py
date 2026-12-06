@@ -662,7 +662,7 @@ def cmd_verify(a):
     if a.data:
         model, opt = fresh()  # regenerate the seeded initialization
         ok = state_digest(model, opt) == chain[0]["state"]
-        if not ok:  # Windows builds of torch round normal_ differently; see portable_init.py
+        if not ok:  # torch's normal_ rounds differently on Windows and without AVX2; see portable_init.py
             import portable_init
             model, opt = portable_init.fresh()
             ok = state_digest(model, opt) == chain[0]["state"]
