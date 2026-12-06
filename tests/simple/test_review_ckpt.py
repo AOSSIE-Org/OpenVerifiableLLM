@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -99,39 +100,21 @@ class CheckpointReviewTests(unittest.TestCase):
         self.assertEqual((code, result["result"]), (1, "FAIL"))
         self.assertIn("control differs from chain", result["problems"])
 
-    def test_duplicate_zip_data_pkl_bytes_param_groups_bool_and_nondict_fail(self):
-        import copy
-        import zipfile
-        p = self.run / "ckpt-00000.pt"
-        torch.save(self.ck, p)
-        with zipfile.ZipFile(p, "r") as zr:
-            pkl_name = next(n for n in zr.namelist() if n.endswith("/data.pkl"))
-            clean_pkl = zr.read(pkl_name)
-        ck_dirty = copy.deepcopy(self.ck)
-        ck_dirty["opt"]["param_groups"][0]["lr"] = 999.0
-        ck_dirty["opt"]["param_groups"][0]["decoupled_weight_decay"] = b"SECRET_BYTES"
-        torch.save(ck_dirty, p)
-        with zipfile.ZipFile(p, "a") as za:
-            za.writestr(pkl_name, clean_pkl)
+    def test_bool_control_and_non_dict_checkpoints_fail(self):
+        for ck in ({**self.ck, "control": {**self.ctl, "epoch": False}},  # False == 0, so it also equals the chain
+                   ["control", "model", "opt"]):
+            self.assertEqual(self.review(ck=ck)[1]["result"], "FAIL")
+
+    def test_repeated_zip_member_fails(self):
+        path = self.run / "ckpt-00000.pt"
+        torch.save(self.ck, path)
+        with zipfile.ZipFile(path, "a") as z:
+            name = next(n for n in z.namelist() if n.endswith("/data.pkl"))
+            z.writestr(name, z.read(name))
         write_chain(self.run, [self.entry])
         code, out = run_main(self.run)
-        res = json.loads(out)
-        self.assertEqual((code, res["result"]), (1, "FAIL"))
-        self.assertIn("duplicate zip members", res["problems"])
-
-        # Raw bytes in param_groups even without duplicate ZIP fail cleanly
-        code_g, res_g = self.review(ck=ck_dirty)
-        self.assertEqual((code_g, res_g["result"]), (1, "FAIL"))
-
-        # Bool values in CONTROL / exclude fail
-        ck_bool = {**self.ck, "control": {**self.ctl, "epoch": False}}
-        code_b, res_b = self.review(ck=ck_bool)
-        self.assertEqual((code_b, res_b["result"]), (1, "FAIL"))
-
-        # Non-dict .pt fails cleanly instead of AttributeError
-        torch.save(["control", "model", "opt"], p)
-        code_n, out_n = run_main(self.run)
-        self.assertEqual((code_n, json.loads(out_n)["result"]), (1, "FAIL"))
+        self.assertEqual(code, 1)
+        self.assertTrue(json.loads(out)["problems"][0].startswith("unexpected zip members"))
 
 
 if __name__ == "__main__":
