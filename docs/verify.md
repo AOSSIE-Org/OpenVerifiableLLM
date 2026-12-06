@@ -100,6 +100,19 @@ The script downloads the prepared data (hash-checked), the record and only the c
 needs. It prints `segment k->k+1: MATCH` or `MISMATCH` for each segment, and appends the local
 result to `local-verifications.jsonl` (the published `verifications.jsonl` stays untouched).
 
+### Hardware reproducibility probe
+
+To test whether a local GPU or CPU reproduces a published segment and record structured telemetry
+compatible with `hardware-map.jsonl`, run `simple/hwmap.py`:
+
+```bash
+# Probe segment 32 on the active device and append to hardware-map.jsonl
+python simple/hwmap.py --data PREP --run RUN --segment 32 --out hardware-map.jsonl
+
+# Validate an existing hardware-map.jsonl file
+python simple/hwmap.py --check hardware-map.jsonl
+```
+
 ## Check the timestamps by hand
 
 `verify` already does this. To do it yourself with `openssl`:
