@@ -388,7 +388,9 @@ class ForkSegmentTests(unittest.TestCase):
         ctl = {**ovl.initial_control(), "cursor": 100}
         parent = {"index": 0, "kind": "progress", "control": ctl, "state": "s", "model": "m"}
         for exclude, match in (({"wikipedia": [[100, 5]]}, True), ({}, False), ({"wikipedia": []}, False),
-                               ({"conversation": [[100, 5]]}, False), ({"wikipedia": [[100, 0]]}, False)):
+                               ({"conversation": [[100, 5]]}, False), ({"wikipedia": [[100, 0]]}, False),
+                               ([], False), ({"wikipedia": [[99, 5]]}, False), ({"wikipedia": [[100, True]]}, False),
+                               ({"wikipedia": [[100.5, 5]]}, False), ({"wikipedia": [[100, 5, 7]]}, False)):
             fork = {**parent, "index": 1, "kind": "fork", "control": {**ctl, "exclude": exclude}}
             with mock.patch.object(ovl, "fresh", return_value=(None, None)), mock.patch.object(ovl, "load_checkpoint"):
                 self.assertEqual(ovl.verify_segment(None, None, [parent, fork], 0), match, exclude)
