@@ -1,13 +1,12 @@
-"""Public randomness from the drand quicknet beacon (optional BLS verification via py_ecc).
+"""Public randomness from the drand quicknet beacon. A round's randomness is the SHA-256 of its BLS
+signature, which can be checked offline against the network's public key (needs py_ecc).
 
-  python simple/beacon.py ROUND [--agree] [--require-bls]
-  python simple/beacon.py --at UNIX_T
+  python simple/beacon.py ROUND [--require-bls]
+  python simple/beacon.py --at UNIX_TIME
 """
 import argparse
-import functools
 import hashlib
 import json
-import math
 import sys
 import urllib.request
 
@@ -22,124 +21,89 @@ DST = b"BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_"
 RELAYS = ("https://api.drand.sh", "https://api2.drand.sh", "https://api3.drand.sh", "https://drand.cloudflare.com")
 
 
-def _check_round(r):
-    if type(r) is not int or not 1 <= r < 2**64:
-        raise ValueError(f"bad round {r!r}")
-
-
 def round_at(t):
-    """Return the quicknet round active at unix time t (0 before genesis)."""
-    if isinstance(t, bool) or not isinstance(t, (int, float)) or not math.isfinite(t):
-        raise ValueError(f"bad unix timestamp {t!r}")
+    """The round current at unix time t (0 before genesis)."""
     return 0 if t < GENESIS else int((t - GENESIS) // PERIOD) + 1
 
 
 def next_round(t):
-    """Return the first quicknet round starting strictly after unix time t."""
+    """The first round that starts after unix time t."""
     return round_at(t) + 1
 
 
 def round_time(r):
-    """Return unix start time of round r."""
-    _check_round(r)
+    """Unix time at which round r starts."""
+    if not 1 <= r < 2**64:
+        raise ValueError(f"bad round {r!r}")
     return GENESIS + (r - 1) * PERIOD
 
 
-def parse_signature(signature_hex):
-    """Validate 48-byte compressed G1 signature hex and return (sig_bytes, sha256_randomness)."""
-    if not isinstance(signature_hex, str):
-        raise ValueError("signature must be a hex string")
-    try:
-        sig = bytes.fromhex(signature_hex.strip())
-    except ValueError:
-        raise ValueError("signature is not valid hex") from None
-    if len(sig) != 48:
-        raise ValueError(f"signature is {len(sig)} bytes, expected 48-byte compressed G1 point")
-    return sig, hashlib.sha256(sig).digest()
-
-
-@functools.lru_cache(maxsize=256)
 def verify_round(r, signature_hex, require_bls=False):
-    """Verify round r signature if py_ecc is available; returns (randomness_bytes, bls_verified)."""
-    _check_round(r)
-    sig, rand = parse_signature(signature_hex)
+    """(randomness, bls_verified) for round r. Without py_ecc the signature can't be checked:
+    bls_verified is False, or RuntimeError if require_bls is set."""
+    round_time(r)
+    sig = bytes.fromhex(signature_hex)
+    if len(sig) != 48:
+        raise ValueError(f"signature is {len(sig)} bytes, expected a 48-byte compressed G1 point")
+    rand = hashlib.sha256(sig).digest()
     try:
         from py_ecc.bls.hash_to_curve import hash_to_G1
         from py_ecc.bls.point_compression import decompress_G1, decompress_G2
-        from py_ecc.optimized_bls12_381 import G2, is_inf, pairing
-    except ImportError as e:
+        from py_ecc.optimized_bls12_381 import G2, curve_order, is_inf, multiply, pairing
+    except ImportError:
         if require_bls:
-            raise RuntimeError("py_ecc is required for offline BLS pairing verification") from e
+            raise RuntimeError("py_ecc is needed to check the BLS signature") from None
         return rand, False
-
-    pk = bytes.fromhex(PUBLIC_KEY)
     try:
         s = decompress_G1(int.from_bytes(sig, "big"))
-        p = decompress_G2((int.from_bytes(pk[:48], "big"), int.from_bytes(pk[48:], "big")))
     except Exception as e:
-        raise ValueError(f"signature is not a valid G1 point: {e}") from None
-    if is_inf(s):
-        raise ValueError("signature is the point at infinity")
+        raise ValueError(f"signature is not a G1 point: {e}") from None
+    # decompress_G1 also accepts points outside the prime-order subgroup. Adding one of those to a
+    # real signature still passes the pairing check but gives different randomness.
+    if is_inf(s) or not is_inf(multiply(s, curve_order)):
+        raise ValueError("signature is not in the G1 prime-order subgroup")
+    pk = bytes.fromhex(PUBLIC_KEY)
+    p = decompress_G2((int.from_bytes(pk[:48], "big"), int.from_bytes(pk[48:], "big")))
     h = hash_to_G1(hashlib.sha256(r.to_bytes(8, "big")).digest(), DST, hashlib.sha256)
     if pairing(G2, s) != pairing(p, h):
         raise ValueError(f"BLS signature does not verify for round {r}")
     return rand, True
 
 
-def fetch_round(r, relays=RELAYS, timeout=20, require_agreement=False):
-    """Fetch round r from quicknet relays, optionally requiring >= 2 agreeing relays."""
-    _check_round(r)
-    errors, seen = [], []
-    for relay in dict.fromkeys(relays):
+def fetch_round(r, relays=RELAYS, timeout=20):
+    """Round r from the first relay that answers it. The signature still needs verify_round."""
+    errors = []
+    for relay in relays:
         try:
             with urllib.request.urlopen(f"{relay}/{CHAIN_HASH}/public/{r}", timeout=timeout) as f:
                 body = json.loads(f.read())
-            if not isinstance(body, dict):
-                raise ValueError("relay response is not a JSON object")
-            if type(body.get("round")) is not int or body["round"] != r:
-                raise ValueError(f"relay answered round {body.get('round')!r}, expected {r}")
-            raw_sig, rand = parse_signature(body.get("signature", ""))
-            if "randomness" in body and body["randomness"] != rand.hex():
-                raise ValueError("relay randomness does not equal SHA-256(signature)")
-            sig, rand_hex = raw_sig.hex(), rand.hex()
-            if not require_agreement:
-                return {"round": r, "signature": sig, "randomness": rand_hex}
-            seen.append((relay, sig, rand_hex))
+            if body.get("round") != r:
+                raise ValueError(f"answered round {body.get('round')!r}")
+            sig = bytes.fromhex(body["signature"])
+            return {"round": r, "signature": sig.hex(), "randomness": hashlib.sha256(sig).hexdigest()}
         except Exception as e:
             errors.append(f"{relay}: {e}")
-
-    if not require_agreement:
-        raise OSError(f"could not fetch drand round {r}: " + "; ".join(errors))
-    if len(seen) < 2:
-        raise OSError(f"need >= 2 agreeing relays for round {r}, got {len(seen)}: " + "; ".join(errors))
-    if len({sig for _, sig, _ in seen}) != 1:
-        raise ValueError(f"drand relays disagreed on round {r}: {[relay for relay, _, _ in seen]}")
-    _, sig, rand_hex = seen[0]
-    return {"round": r, "signature": sig, "randomness": rand_hex}
+    raise OSError(f"could not fetch drand round {r}: " + "; ".join(errors))
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("round", nargs="?", type=int)
-    p.add_argument("--at", type=float, help="unix timestamp")
-    p.add_argument("--agree", action="store_true", help="require agreement across >= 2 relays")
-    p.add_argument("--require-bls", action="store_true", help="require py_ecc BLS pairing check")
+    p.add_argument("--at", type=float, help="print the round current at this unix time instead")
+    p.add_argument("--require-bls", action="store_true", help="fail unless the BLS signature was checked")
     a = p.parse_args(argv)
     if a.at is not None:
-        try:
-            r = round_at(a.at)
-            print(json.dumps({"round_at": r, "next_round": r + 1, "next_round_time": round_time(r + 1)}))
-            return 0
-        except ValueError as e:
-            print(f"INVALID ({e})", file=sys.stderr); return 1
+        print(json.dumps({"round_at": round_at(a.at), "next_round": next_round(a.at)}))
+        return 0
     if a.round is None:
         p.error("give a ROUND or --at")
     try:
-        got = fetch_round(a.round, require_agreement=a.agree)
-        rand, bls_ok = verify_round(a.round, got["signature"], require_bls=a.require_bls)
+        sig = fetch_round(a.round)["signature"]
+        rand, bls_ok = verify_round(a.round, sig, require_bls=a.require_bls)
     except (ValueError, OSError, RuntimeError) as e:
-        print(f"round {a.round}: INVALID ({e})", file=sys.stderr); return 1
-    print(json.dumps({"round": a.round, "signature": got["signature"], "randomness": rand.hex(), "bls_verified": bls_ok}))
+        print(f"round {a.round}: INVALID ({e})", file=sys.stderr)
+        return 1
+    print(json.dumps({"round": a.round, "signature": sig, "randomness": rand.hex(), "bls_verified": bls_ok}))
     return 0
 
 
