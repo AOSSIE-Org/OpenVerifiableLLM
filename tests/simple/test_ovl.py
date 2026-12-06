@@ -450,5 +450,73 @@ class ForkBoundaryTests(unittest.TestCase):
         self.assertFalse(Path(self.args(0).out).exists())
 
 
+class AtomicSaveAndHardeningTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.run = self.root / "run"
+        self.run.mkdir()
+        self.chain = fake_chain([("initial", tiny_state(0)), ("final", tiny_state(1))])
+        self.chain[0]["recipe"] = hashlib.sha256(
+            json.dumps(ovl.RECIPE, sort_keys=True).encode()
+        ).hexdigest()
+        self.chain[0]["data"] = {
+            p: hashlib.sha256(b"{}").hexdigest() for p in ("wikipedia", "conversation")
+        }
+        for i in range(1, len(self.chain)):
+            self.chain[i]["previous"] = link(self.chain[i - 1])
+        write_chain(self.run, self.chain)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_atomic_torch_save_preserves_target_and_cleans_tmp_on_error(self):
+        target = self.run / "conversation-model.pt"
+        target.write_bytes(b"intact")
+        tmp = target.with_name("conversation-model.pt.tmp")
+        with mock.patch.object(ovl.torch, "save", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                ovl._atomic_torch_save({"a": 1}, target)
+        self.assertEqual(target.read_bytes(), b"intact")
+        self.assertFalse(tmp.exists())
+
+    def test_verify_rejects_tampered_or_invalid_run_recipe_json(self):
+        (self.run / "recipe.json").write_text(
+            json.dumps({**ovl.RECIPE, "seed": 9999}), encoding="utf-8"
+        )
+        a = argparse.Namespace(
+            run=str(self.run),
+            data=None,
+            weights=None,
+            segment=None,
+            random=0,
+            all=False,
+            anchor=None,
+            no_anchor=True,
+        )
+        with self.assertRaisesRegex(SystemExit, "recipe.json differs"):
+            ovl.cmd_verify(a)
+
+        (self.run / "recipe.json").write_text("{bad json", encoding="utf-8")
+        with self.assertRaisesRegex(SystemExit, "not valid JSON"):
+            ovl.cmd_verify(a)
+
+    def test_missing_stream_json_exits_cleanly(self):
+        data_dir = self.root / "incomplete-data"
+        (data_dir / "wikipedia").mkdir(parents=True)
+        with self.assertRaisesRegex(SystemExit, "missing prepared data manifest"):
+            ovl.check_recipe_and_data(self.chain, data_dir)
+
+    def test_load_checkpoint_rejects_missing_or_malformed_file(self):
+        model = TinyGPT(vocab_size=16, embed_dim=8, num_heads=2, num_layers=1, max_seq_len=4)
+        with self.assertRaisesRegex(SystemExit, "checkpoint .* not found"):
+            ovl.load_checkpoint(self.run, self.chain[0], model)
+
+        bad_ckpt = self.run / "ckpt-00000.pt"
+        torch.save(["not", "a", "dict"], bad_ckpt)
+        with self.assertRaisesRegex(SystemExit, "malformed"):
+            ovl.load_checkpoint(self.run, self.chain[0], model)
+
+
 if __name__ == "__main__":
     unittest.main()

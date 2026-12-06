@@ -414,19 +414,67 @@ def read_chain(run):
     return chain
 
 
+def _atomic_write_text(path, text):
+    tmp = path.with_name(f"{path.name}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _atomic_torch_save(obj, path, tmp_name=None):
+    tmp = path.with_name(tmp_name or f"{path.name}.tmp")
+    try:
+        torch.save(obj, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def check_run_recipe(run, chain):
+    """If RUN/recipe.json exists, verify it matches RECIPE and entry 0's recorded hash."""
+    recipe_file = Path(run) / "recipe.json"
+    if not recipe_file.is_file():
+        return
+    try:
+        disk_recipe = json.loads(recipe_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as err:
+        sys.exit(f"{recipe_file} is not valid JSON: {err}")
+    disk_hash = hashlib.sha256(json.dumps(disk_recipe, sort_keys=True).encode()).hexdigest()
+    code_hash = hashlib.sha256(json.dumps(RECIPE, sort_keys=True).encode()).hexdigest()
+    if disk_hash != code_hash or chain[0].get("recipe") not in (None, disk_hash):
+        sys.exit(f"{recipe_file} differs from the chain's RECIPE")
+
+
 def check_recipe_and_data(chain, data):
     """Stop unless this ovl.py's RECIPE and the prepared data are the ones entry 0 recorded."""
     recipe = hashlib.sha256(json.dumps(RECIPE, sort_keys=True).encode()).hexdigest()
     if chain[0].get("recipe") not in (None, recipe):
         sys.exit("this ovl.py's RECIPE differs from the one the chain was trained with; use ovl.py from the release's tag")
-    if chain[0]["data"] != {p: hashlib.sha256((Path(data) / p / "stream.json").read_bytes()).hexdigest()
-                            for p in ("wikipedia", "conversation")}:
+    stream_hashes = {}
+    for p in ("wikipedia", "conversation"):
+        stream_path = Path(data) / p / "stream.json"
+        if not stream_path.is_file():
+            sys.exit(f"missing prepared data manifest: {stream_path}")
+        stream_hashes[p] = hashlib.sha256(stream_path.read_bytes()).hexdigest()
+    if chain[0]["data"] != stream_hashes:
         sys.exit("prepared data differs from the data the chain trained on (the stream.json hashes in entry 0)")
 
 
 def load_checkpoint(run, entry, model):
     """Load boundary checkpoint `entry` and prove it is the state the chain committed to."""
-    ck = torch.load(Path(run) / f"ckpt-{entry['index']:05d}.pt", map_location=DEV, weights_only=True)
+    ckpt_path = Path(run) / f"ckpt-{entry['index']:05d}.pt"
+    if not ckpt_path.is_file():
+        sys.exit(f"checkpoint {ckpt_path} not found")
+    try:
+        ck = torch.load(ckpt_path, map_location=DEV, weights_only=True)
+    except Exception as err:
+        sys.exit(f"checkpoint {ckpt_path} could not be loaded: {err}")
+    if not isinstance(ck, dict) or not {"control", "model", "opt"} <= ck.keys():
+        sys.exit(f"checkpoint {ckpt_path} is malformed: missing control, model, or opt")
     if ck["control"] != entry["control"]:
         sys.exit(f"checkpoint {entry['index']} control differs from the chain")
     if model_digest(ck["model"]) != entry["model"]:
@@ -453,12 +501,13 @@ def cmd_train(a):
     if chain:
         if chain[-1]["kind"] == "final":
             sys.exit("run already complete")
+        check_run_recipe(out, chain)
         check_recipe_and_data(chain, a.data)  # resuming on other data or another recipe would break the chain
         opt = load_checkpoint(out, chain[-1], model)
         start = chain[-1]["control"]
         print(f"resuming at {start['phase']} epoch {start['epoch']} step {start['phase_step']}", flush=True)
     else:
-        (out / "recipe.json").write_text(json.dumps(RECIPE, sort_keys=True, indent=1), encoding="utf-8")
+        _atomic_write_text(out / "recipe.json", json.dumps(RECIPE, sort_keys=True, indent=1))
     stamping = []
 
     def boundary(kind, ctl, o):
@@ -473,11 +522,16 @@ def cmd_train(a):
                              for p in ("wikipedia", "conversation")}
         # Every boundary checkpoint is kept: each one is the start of a verifiable segment.
         # Checkpoint first, then the chain entry, so a crash between them is harmless.
-        tmp = out / "ckpt.tmp"
-        torch.save({"control": ctl, "model": model.state_dict(), "opt": o.state_dict()}, tmp)
-        os.replace(tmp, out / f"ckpt-{entry['index']:05d}.pt")
+        _atomic_torch_save(
+            {"control": ctl, "model": model.state_dict(), "opt": o.state_dict()},
+            out / f"ckpt-{entry['index']:05d}.pt",
+            tmp_name="ckpt.tmp",
+        )
         if kind in ("base", "final"):
-            torch.save(model.state_dict(), out / f"{'base' if kind == 'base' else 'conversation'}-model.pt")
+            _atomic_torch_save(
+                model.state_dict(),
+                out / f"{'base' if kind == 'base' else 'conversation'}-model.pt",
+            )
         chain.append(entry)
         with (out / "chain.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(entry, sort_keys=True) + "\n")
@@ -646,6 +700,7 @@ def cmd_verify(a):
                  "; pass --no-anchor only to check a run that has no anchor yet"))
     else:
         print("WARNING: --no-anchor: the chain is not compared with a timestamped anchor", flush=True)
+    check_run_recipe(run, chain)
     report = {"time": time.time(), "environment": environment(), "chain_head": chain[-1]["state"], "checks": checks}
     if a.data:
         check_recipe_and_data(chain, a.data)  # fail before any GPU time is spent
