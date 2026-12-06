@@ -58,7 +58,7 @@ def review(path, entry, model_keys):
     ck = ck if isinstance(ck, dict) else {f"<{type(ck).__name__}>": None}
     if set(ck) != {"control", "model", "opt"}:
         problems.append(f"top-level keys {sorted(ck)}")
-    ctl = ck.get("control", {})
+    ctl, model, opt = (v if isinstance(v, dict) else {} for v in (ck.get("control"), ck.get("model"), ck.get("opt")))
     excl = ctl.get("exclude")  # recorded by a fork: {phase: [[target_start, count], ...]}
     if excl is not None and not (isinstance(excl, dict) and set(excl) <= {"wikipedia", "conversation"} and all(
             isinstance(r, list) and len(r) == 2 and all(type(v) is int for v in r) for rs in excl.values() for r in rs)):
@@ -68,12 +68,13 @@ def review(path, entry, model_keys):
     elif ctl["phase"] not in ("wikipedia", "conversation") or not HEX64.match(ctl["batches"]) \
             or len(ctl["pos"]) != 2 or not all(type(v) is int for v in ctl["pos"]):
         problems.append("control values")
-    model = ck.get("model", {})
     if sorted(model) != sorted(model_keys) or not all(torch.is_tensor(v) for v in model.values()):
         problems.append("model state names/types")
-    opt = ck.get("opt", {})
-    if set(opt) != {"state", "param_groups"}:
+    if set(opt) != {"state", "param_groups"} or not isinstance(opt["state"], dict) \
+            or not isinstance(opt["param_groups"], list) \
+            or not all(isinstance(x, dict) for x in [*opt["state"].values(), *opt["param_groups"]]):
         problems.append("optimizer keys")
+        opt = {}
     else:
         for s in opt["state"].values():
             if set(s) != ADAM_STATE or not all(torch.is_tensor(v) for v in s.values()):
@@ -102,7 +103,7 @@ def review(path, entry, model_keys):
     # Binding to the committed chain entry (same checks the verifier makes).
     if ctl != entry["control"]:
         problems.append("control differs from chain")
-    else:
+    elif not problems:  # loading needs a well-formed checkpoint; any problem already means FAIL
         m, _ = ovl.fresh()
         opt_obj = ovl.load_checkpoint(path.parent, entry, m)  # exits on a state-digest mismatch
         del opt_obj

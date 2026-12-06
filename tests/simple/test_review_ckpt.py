@@ -102,7 +102,9 @@ class CheckpointReviewTests(unittest.TestCase):
 
     def test_bool_control_and_non_dict_checkpoints_fail(self):
         for ck in ({**self.ck, "control": {**self.ctl, "epoch": False}},  # False == 0, so it also equals the chain
-                   ["control", "model", "opt"]):
+                   ["control", "model", "opt"], {**self.ck, "control": []}, {**self.ck, "model": []},
+                   {**self.ck, "opt": []}, {**self.ck, "opt": {"state": [], "param_groups": []}},
+                   {**self.ck, "opt": {**self.ck["opt"], "param_groups": [1]}}):
             self.assertEqual(self.review(ck=ck)[1]["result"], "FAIL")
 
     def test_repeated_zip_member_fails(self):
