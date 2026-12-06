@@ -275,6 +275,14 @@ class WeightsMatchTests(unittest.TestCase):
         self.assertEqual(report["result"], "FAIL")
         self.assertIsNone(report["checks"][0]["chain_entry"])
 
+    def test_bad_segment_or_random_fails_before_any_check(self):
+        # The chain has 4 entries, so segments 0..2.
+        for segment, random in (([3], 0), ([-1], 0), ([0], -1)):
+            a = argparse.Namespace(run=str(self.run), data=str(self.run / "no-data"), weights=None, segment=segment,
+                                   random=random, all=False, anchor=None, no_anchor=True)
+            with self.assertRaisesRegex(SystemExit, "--segment out of range|--random must not"):
+                ovl.cmd_verify(a)
+
 
 class TrainResumeTests(unittest.TestCase):
     """Resuming `train` must use the recipe and prepared data that entry 0 recorded."""
