@@ -123,7 +123,8 @@ without some data. The release folder for this is `unlearning-3i-atlas`.
 This proves that the fork never trained on the article. It is exact retraining without a range
 that training hadn't reached. It is not unlearning in the research sense: it doesn't remove
 something a model already learned. Exclusion is by document: other articles that mention 3I/ATLAS
-stayed in, and how much of its content they carry hasn't been measured. The 50 controls were matched
+stayed in, and how much of its content they carry hasn't been measured. `fork --exclude-ranges` can
+also remove windows inside other documents, for a topic exclusion; the release hasn't used it. The 50 controls were matched
 for length, not rarity. Both are on the [roadmap](roadmap.md).
 
 ## What "verified" means
