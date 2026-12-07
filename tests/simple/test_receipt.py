@@ -125,3 +125,28 @@ def test_cli_keygen_derive_sign_verify(tmp_path, capsys):
     assert receipt.main(["verify", str(out), "--anchor", str(ANCHOR), "--rounds", str(rounds)]) == 0
     assert json.loads(capsys.readouterr().out)["verdict"] == "VALID"
     assert receipt.main(["keygen", "--out", str(tmp_path / "checker.key")]) == 1
+
+
+def test_campaign_positions_cover_every_segment_once():
+    rand = hashlib.sha256(bytes.fromhex(SIG)).digest()
+    head = receipt.release_of(ANCHOR)["chain_head_sha256"]
+    one = [receipt.campaign_segments(rand, head, 37, p, 1)[0] for p in range(37)]
+    assert sorted(one) == list(range(37))
+    assert receipt.campaign_segments(rand, head, 37, 37, 1) == receipt.campaign_segments(rand, head, 37, 0, 1)
+    assert len({s for p in range(0, 36, 3) for s in receipt.campaign_segments(rand, head, 37, p, 3)}) == 36
+
+
+def test_campaign_receipt_names_its_position(key, tmp_path):
+    rand = hashlib.sha256(bytes.fromhex(SIG)).digest()
+    head = receipt.release_of(ANCHOR)["chain_head_sha256"]
+    segs = receipt.campaign_segments(rand, head, 37, 5, 1)
+    env = receipt.sign_receipt(key, ANCHOR, ROUND, SIG, report(tmp_path, segs), position=5)
+    got = receipt.verify_receipt(env, ANCHOR, rounds=ROUNDS)
+    assert (got["verdict"], got["selection"], got["position"]) == ("VALID", receipt.CAMPAIGN, 5)
+    with pytest.raises(receipt.Invalid, match="but the round drew"):
+        receipt.sign_receipt(key, ANCHOR, ROUND, SIG, report(tmp_path, segs), position=6)
+    body = statement(env)
+    body["predicate"]["challenge"]["position"] = 6
+    env["payload"] = base64.b64encode(receipt.canonical(body)).decode()
+    with pytest.raises(receipt.Invalid, match="signature verification failed"):
+        receipt.verify_receipt(env, ANCHOR, rounds=ROUNDS)

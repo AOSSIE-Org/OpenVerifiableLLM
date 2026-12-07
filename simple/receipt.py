@@ -7,6 +7,9 @@ checker's key and j.
   python simple/receipt.py sign --key KEY --anchor RUN/anchor.json --round R --signature SIG_HEX --report REPORT.jsonl
   python simple/receipt.py verify RECEIPT.json --anchor RUN/anchor.json --rounds ROUNDS.json
 
+In a campaign (checkers.py), every registered check draws from one permutation instead, and a
+receipt names its position in it: `--position P` with derive and sign.
+
 Limits of this first version:
 - VALID means the round's signature equals the one in ROUNDS.json ({"round": "signature hex"}).
   verify does not check that file against drand.
@@ -26,6 +29,7 @@ STATEMENT_TYPE = "application/vnd.in-toto+json"
 RECEIPT_SCHEMA = "ovllm.check-receipt/v0"
 PREDICATE_TYPE = "https://github.com/AOSSIE-Org/OpenVerifiableLLM/check-receipt/v0"
 SELECTION = "ovllm-select-v0"
+CAMPAIGN = "ovllm-campaign-v0"
 BEACON_CHAIN_HASH = "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971"  # drand quicknet
 OUTCOMES = ("MATCH", "MISMATCH")
 HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -129,8 +133,9 @@ def seed_for(randomness, chain_head_hex, key_fp_hex, j):
                           bytes.fromhex(key_fp_hex) + j.to_bytes(8, "big")).digest()
 
 
-def select(seed, n, k):
-    """k distinct segments out of n: a Fisher-Yates draw with rejection sampling, so no modulo bias."""
+def _draw(seed, n, k):
+    """k distinct segments out of n, in draw order: a Fisher-Yates draw with rejection sampling, so no
+    modulo bias."""
     pool, ctr, out = list(range(n)), 0, []
     for _ in range(k):
         limit = (1 << 64) - ((1 << 64) % len(pool))
@@ -140,12 +145,34 @@ def select(seed, n, k):
             if x < limit:
                 out.append(pool.pop(x % len(pool)))
                 break
-    return sorted(out)
+    return out
 
 
-def _check_bounds(rnd, j, k, n):
+def select(seed, n, k):
+    """k distinct segments out of n for one checker's check."""
+    return sorted(_draw(seed, n, k))
+
+
+def campaign_segments(randomness, chain_head_hex, n, position, k):
+    """Entries position .. position+k-1 (mod n) of a campaign's permutation of all n segments. Checks
+    at different positions get different segments until all n are drawn."""
+    seed = hashlib.sha256(b"OVLLM-campaign-v0" + randomness + bytes.fromhex(chain_head_hex)).digest()
+    order = _draw(seed, n, n)
+    return sorted(order[(position + t) % n] for t in range(k))
+
+
+def drawn(randomness, chain_head_hex, key_fp_hex, n, j, k, position=None):
+    """The segments a check draws: its own draw, or its campaign position's."""
+    if position is None:
+        return select(seed_for(randomness, chain_head_hex, key_fp_hex, j), n, k)
+    return campaign_segments(randomness, chain_head_hex, n, position, k)
+
+
+def _check_bounds(rnd, j, k, n, position=None):
     if not all(type(x) is int for x in (rnd, j, k)) or not 1 <= rnd < 2**64 or not 1 <= j < 2**64 or not 1 <= k <= n:
         raise Invalid(f"bad round {rnd!r}, j={j!r} or k={k!r} (k must be 1..{n})")
+    if position is not None and (type(position) is not int or not 0 <= position < 2**32):
+        raise Invalid(f"bad campaign position {position!r}")
 
 
 def release_of(anchor_path):
@@ -208,19 +235,22 @@ def keygen(out_path):
     return {"key_fp": fingerprint(public_hex(key)), "public_key": public_hex(key)}
 
 
-def sign_receipt(key, anchor_path, round_num, signature_hex, report_path, j=1, k=1):
-    """Derive this key's segments for the round, take their outcomes from the report, and sign."""
+def sign_receipt(key, anchor_path, round_num, signature_hex, report_path, j=1, k=1, position=None):
+    """Derive this key's segments for the round (or its campaign position), take their outcomes
+    from the report, and sign."""
     release = release_of(anchor_path)
     n = release["chain_entries"] - 1
-    _check_bounds(round_num, j, k, n)
+    _check_bounds(round_num, j, k, n, position)
     pk_hex = public_hex(key)
     key_fp = fingerprint(pk_hex)
     sig_hex, rand = sig_randomness(signature_hex)
-    segments = select(seed_for(rand, release["chain_head_sha256"], key_fp, j), n, k)
+    segments = drawn(rand, release["chain_head_sha256"], key_fp, n, j, k, position)
     results, line = results_from_report(anchor_path, report_path, segments)
-    predicate = {"schema": RECEIPT_SCHEMA, "release": release, "results": results,
-                 "challenge": {"beacon_chain_hash": BEACON_CHAIN_HASH, "round": round_num, "signature": sig_hex,
-                               "selection": SELECTION, "j": j, "k": k},
+    challenge = {"beacon_chain_hash": BEACON_CHAIN_HASH, "round": round_num, "signature": sig_hex,
+                 "selection": SELECTION if position is None else CAMPAIGN, "j": j, "k": k}
+    if position is not None:
+        challenge["position"] = position
+    predicate = {"schema": RECEIPT_SCHEMA, "release": release, "results": results, "challenge": challenge,
                  "checker": {"key_fp": key_fp, "public_key": pk_hex},
                  "stack": json.loads(line).get("environment", {}),
                  "local_report_sha256": hashlib.sha256(line.encode("utf-8")).hexdigest()}
@@ -252,24 +282,25 @@ def verify_receipt(envelope, anchor_path, rounds=None, allow_unverified_beacon=F
                 ("https://in-toto.io/Statement/v1", PREDICATE_TYPE, subjects(release), RECEIPT_SCHEMA, release):
             raise Invalid("the receipt is not a check receipt for this anchor")
         ch, results = pred["challenge"], pred["results"]
-        if pred["checker"]["key_fp"] != key_fp or (ch["beacon_chain_hash"], ch["selection"]) != (BEACON_CHAIN_HASH, SELECTION):
+        if pred["checker"]["key_fp"] != key_fp or ch["beacon_chain_hash"] != BEACON_CHAIN_HASH or \
+                (ch["selection"], "position" in ch) not in ((SELECTION, False), (CAMPAIGN, True)):
             raise Invalid("unknown key fingerprint, beacon or selection")
-        rnd, j, k = ch["round"], ch["j"], ch["k"]
-        _check_bounds(rnd, j, k, n)
+        rnd, j, k, position = ch["round"], ch["j"], ch["k"], ch.get("position")
+        _check_bounds(rnd, j, k, n, position)
         sig_hex, rand = sig_randomness(ch["signature"])
         reported = [r["segment"][0] for r in results if r["segment"] == [r["segment"][0], r["segment"][0] + 1]
                     and all(type(x) is int for x in r["segment"]) and r["outcome"] in OUTCOMES]
     except (KeyError, TypeError, IndexError):
         raise Invalid("malformed receipt") from None
-    if len(reported) != len(results) or reported != select(seed_for(rand, release["chain_head_sha256"], key_fp, j), n, k):
-        raise Invalid(f"the results are not MATCH or MISMATCH for the segments round {rnd} draws for this key")
+    if len(reported) != len(results) or reported != drawn(rand, release["chain_head_sha256"], key_fp, n, j, k, position):
+        raise Invalid(f"the results are not MATCH or MISMATCH for the segments round {rnd} draws for this check")
     known = rounds is not None and str(rnd) in rounds
     if known and sig_randomness(rounds[str(rnd)])[0] != sig_hex:
         raise Invalid(f"the signature for round {rnd} differs from the rounds file")
     if not known and not allow_unverified_beacon:
         raise Invalid(f"round {rnd} is not in the rounds file (pass --rounds, or --allow-unverified-beacon)")
     return {"verdict": "VALID" if known else "WELL_FORMED", "checker_key_fp": key_fp, "round": rnd, "j": j,
-            "results": results, "envelope_id": hashlib.sha256(canonical(envelope)).hexdigest()}
+            "selection": ch["selection"], "position": position, "results": results, "envelope_id": hashlib.sha256(canonical(envelope)).hexdigest()}
 
 
 def main(argv=None):
@@ -281,6 +312,7 @@ def main(argv=None):
         s.add_argument("--anchor", required=True); s.add_argument("--round", type=int, required=True)
         s.add_argument("--signature", required=True); s.add_argument("--j", type=int, default=1)
         s.add_argument("--k", type=int, default=1); s.add_argument("--key-fp" if cmd == "derive" else "--key", required=True)
+        s.add_argument("--position", type=int, help="the check's position in a campaign (checkers.py ledger lists it)")
         if cmd == "sign":
             s.add_argument("--report", required=True); s.add_argument("--out")
     v = sub.add_parser("verify")
@@ -292,13 +324,13 @@ def main(argv=None):
             out = keygen(a.out)
         elif a.cmd == "derive":
             release = release_of(a.anchor)
-            _check_bounds(a.round, a.j, a.k, release["chain_entries"] - 1)
+            _check_bounds(a.round, a.j, a.k, release["chain_entries"] - 1, a.position)
             if not _is_hex64(a.key_fp):
                 raise Invalid("--key-fp must be 64 lowercase hex digits")
-            seed = seed_for(sig_randomness(a.signature)[1], release["chain_head_sha256"], a.key_fp, a.j)
-            out = {"round": a.round, "j": a.j, "segments": select(seed, release["chain_entries"] - 1, a.k)}
+            out = {"round": a.round, "j": a.j, "segments": drawn(sig_randomness(a.signature)[1], release["chain_head_sha256"],
+                                                                a.key_fp, release["chain_entries"] - 1, a.j, a.k, a.position)}
         elif a.cmd == "sign":
-            out = sign_receipt(load_key(a.key), a.anchor, a.round, a.signature, a.report, a.j, a.k)
+            out = sign_receipt(load_key(a.key), a.anchor, a.round, a.signature, a.report, a.j, a.k, a.position)
             if a.out:
                 Path(a.out).write_text(json.dumps(out, indent=2), encoding="utf-8")
                 return 0

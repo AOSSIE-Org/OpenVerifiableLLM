@@ -36,15 +36,16 @@ def reg(key, m=1, merged_at=MERGED):
             "envelope": checkers.register(key, ANCHOR, 1, m)}
 
 
-def signed(key, tmp_path, j=1, rnd=ROUND, sig=SIG, match=True):
+def signed(key, tmp_path, j=1, rnd=ROUND, sig=SIG, match=True, position=None):
     """(name, bytes) of key's receipt for check j, signed from a verify report with that outcome."""
     head = receipt.release_of(ANCHOR)["chain_head_sha256"]
-    segments = receipt.select(receipt.seed_for(hashlib.sha256(bytes.fromhex(sig)).digest(), head, fp_of(key), j), 37, 1)
+    segments = receipt.drawn(hashlib.sha256(bytes.fromhex(sig)).digest(), head, fp_of(key), 37, j, 1, position)
     line = {"result": "PASS" if match else "FAIL", "chain_head": json.loads(ANCHOR.read_text())["final_state"],
             "checks": [{"segment": [s, s + 1], "match": match} for s in segments]}
     report = tmp_path / "local-verifications.jsonl"
     report.write_text(json.dumps(line) + "\n")
-    return f"{fp_of(key)[:8]}-{j}-{rnd}", json.dumps(receipt.sign_receipt(key, ANCHOR, rnd, sig, report, j)).encode()
+    env = receipt.sign_receipt(key, ANCHOR, rnd, sig, report, j, position=position)
+    return f"{fp_of(key)[:8]}-{j}-{rnd}-{position}", json.dumps(env).encode()
 
 
 def git_repo(path):
@@ -71,6 +72,17 @@ def git_repo(path):
 
 def reg_file(key):
     return f"checkers/{fp_of(key)}.json", json.dumps(checkers.register(key, ANCHOR, 1, 1))
+
+
+def campaign_file(close=MERGED):
+    """checkers/campaigns/ANCHOR_SHA256.json with this close time; its round is then ROUND."""
+    release = receipt.release_of(ANCHOR)
+    return (f"checkers/campaigns/{release['anchor_sha256']}.json",
+            json.dumps({"schema": checkers.CAMPAIGN_SCHEMA, "release": release, "close": close}))
+
+
+def campaign(close=MERGED, merged_at=MERGED - DAY):
+    return {"commit": "d" * 40, "pr": 2, "merged_at": merged_at, "body": json.loads(campaign_file(close)[1])}
 
 
 @pytest.fixture
@@ -105,14 +117,17 @@ def test_registry_takes_each_keys_first_merged_registration(tmp_path, key):
     again = commit(reg_file(key))
     mixed = commit(reg_file(b), ("simple/x.py", ""))
     direct = commit(reg_file(c))
-    merges = {first: (7, MERGED), again: (8, MERGED + DAY), mixed: (9, MERGED)}
+    camp = commit(campaign_file())
+    merges = {first: (7, MERGED), again: (8, MERGED + DAY), mixed: (9, MERGED), camp: (10, MERGED - DAY)}
 
     def merge(sha):
         if sha not in merges:
             raise receipt.Invalid("not the merge of a pull request")
         return merges[sha]
-    regs, rejected = checkers.registry(tmp_path / "repo", "main", merge)
+    regs, rejected, campaigns = checkers.registry(tmp_path / "repo", "main", merge)
     assert [(r["key_fp"], r["commit"], r["pr"]) for r in regs] == [(fp_of(key), first, 7)]
+    anchor_sha = receipt.release_of(ANCHOR)["anchor_sha256"]
+    assert (campaigns[anchor_sha]["pr"], campaigns[anchor_sha]["body"]["close"]) == (10, MERGED)
     assert [(x["commit"], x["reason"][:25]) for x in rejected] == [
         (mixed, "the commit that added it "), (direct, "not the merge of a pull r")]
 
@@ -175,3 +190,48 @@ def test_cli_register_then_ledger(tmp_path, monkeypatch, capsys):
                           "--repo", str(tmp_path / "repo"), "--now", str(MERGED + 15 * DAY)]) == 0
     out = json.loads(capsys.readouterr().out)
     assert (out["keys"][0]["pr"], out["keys"][0]["checks"][0]["status"]) == (5, "MISSING")
+
+
+def test_campaign_checks_draw_distinct_segments_from_one_round(tmp_path):
+    keys = [Ed25519PrivateKey.generate() for _ in range(3)]
+    early = [reg(keys[0], m=2, merged_at=MERGED - 50), reg(keys[1], merged_at=MERGED - 90)]
+    late = reg(keys[2], merged_at=MERGED + 3)  # after the close: it draws ROUND + 1 on its own
+    fps = {fp_of(k) for k in keys}
+    out = checkers.ledger(ANCHOR, early + [late], [], ROUNDS, MERGED, fps, campaign=campaign())
+    by = {k["key_fp"]: k for k in out["keys"]}
+    assert (out["campaign"]["round"], out["campaign"]["positions"]) == (ROUND, 3)
+    assert [c["position"] for c in by[fp_of(keys[1])]["checks"] + by[fp_of(keys[0])]["checks"]] == [0, 1, 2]
+    assert by[fp_of(keys[2])]["round"] == ROUND + 1 and by[fp_of(keys[2])]["checks"][0]["position"] is None
+    drawn = [c["segments"][0] for k in (keys[1], keys[0]) for c in by[fp_of(k)]["checks"]]
+    assert len(set(drawn)) == 3
+
+    receipts = [signed(keys[1], tmp_path, position=0), signed(keys[0], tmp_path, j=1, position=1),
+                signed(keys[0], tmp_path, j=2, position=2),
+                signed(keys[2], tmp_path, rnd=ROUND + 1, sig=SIG_NEXT_ROUND)]
+    wrong = [signed(keys[0], tmp_path, j=1, position=0), signed(keys[0], tmp_path, j=1),
+             signed(keys[2], tmp_path, rnd=ROUND, position=3)]
+    out = checkers.ledger(ANCHOR, early + [late], receipts + wrong, ROUNDS, MERGED + DAY, fps, campaign=campaign())
+    assert [c["status"] for k in out["keys"] for c in k["checks"]] == ["MATCH"] * 4
+    assert [x["reason"][:28] for x in out["rejected"]] == ["its campaign position is not"] * 2 + ["its registration assigns rou"]
+    assert (out["verdict"], out["bound"]["campaign_segments_covered"], out["bound"]["independent_match_checks"]) == ("CLEAN", 3, 4)
+    assert out["bound"]["max_forged_segments"] == checkers.max_forged(37, [3, 1])
+
+
+def test_a_campaign_merged_after_its_close_is_ignored(tmp_path, key):
+    out = checkers.ledger(ANCHOR, [reg(key)], [signed(key, tmp_path)], ROUNDS, MERGED, {fp_of(key)},
+                          campaign=campaign(merged_at=MERGED))
+    assert out["campaign"] is None and out["rejected"][0]["reason"] == "the campaign file was merged after its close time"
+    assert out["keys"][0]["checks"][0]["status"] == "MATCH"
+
+
+def test_checks_needed_for_the_release():
+    assert [checkers.checks_needed(37, f) for f in (1, 3, 5, 10)] == [(110, 36), (36, 23), (21, 16), (10, 9)]
+    assert checkers.checks_needed(37, 1, k=3) == (36, 12)
+    with pytest.raises(receipt.Invalid):
+        checkers.checks_needed(37, 0)
+
+
+def test_cli_plan(capsys):
+    assert checkers.main(["plan", "--segments", "37", "--forged", "1"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert (out["independent_checks"], out["campaign_checks"]) == (110, 36)

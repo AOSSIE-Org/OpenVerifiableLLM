@@ -7,9 +7,10 @@ reported or not.
   # open a pull request that adds only checkers/KEY_FP.json; once it is merged:
   python simple/checkers.py ledger --anchor RUN/anchor.json --rounds ROUNDS.json --receipts DIR \\
         [--independent KEY_FP ...]
+  python simple/checkers.py plan --segments 37 --forged 1      # how many checks a bound needs
 
 The ledger prints each key's round R and, once R is in ROUNDS.json, the segments of each check j.
-Sign check j with `receipt.py sign --round R --j J --k K`.
+Sign check j with `receipt.py sign --round R --j J --k K` (and `--position P` in a campaign).
 
 Rules:
 - Time: GitHub's merged_at for the pull request merged as the commit that first added
@@ -21,6 +22,16 @@ Rules:
   MISSING after it, listed with its segments.
 - A receipt counts only if `receipt.py verify` finds it VALID, its key is registered for this
   release, and its round, j and k are the registered ones.
+
+Campaign (optional, one per release): a maintainer merges checkers/campaigns/ANCHOR_SHA256.json,
+{"schema", "release", "close": UNIX_TIME}, before that close time. Every registration merged before
+the close joins it, so independent checkers stop drawing the same segments:
+- Round: R is the first drand round after close + 60 s, for every check in the campaign.
+- Positions: the campaign's checks are listed by (merged_at, key_fp, j), and each takes the next k
+  entries of one permutation of all segments that R seeds (receipt.campaign_segments). Positions are
+  fixed at the close, before R exists, so nobody can steer which segments honest checkers get.
+- Deadline: 14 days after the close.
+- Registrations merged after the close draw on their own, as above.
 """
 import argparse
 import base64
@@ -47,6 +58,8 @@ MARGIN = 60            # seconds from merged_at to the earliest time the drawn r
 DEADLINE = 14 * 86400  # seconds from merged_at until a check without a receipt is MISSING
 MAX_M = 100
 REG_PATH = re.compile(r"checkers/([0-9a-f]{64})\.json")
+CAMPAIGN_PATH = re.compile(r"checkers/campaigns/([0-9a-f]{64})\.json")
+CAMPAIGN_SCHEMA = "ovllm.checker-campaign/v0"
 
 
 def _check_km(body, release):
@@ -101,32 +114,47 @@ def github_merge(sha, repo=GITHUB_REPO):
 
 
 def registry(repo=".", ref="main", merge=github_merge):
-    """(registrations, rejected): the first commit on ref's first-parent history that added each
-    checkers/KEY_FP.json, with its pull request's merge time. Network errors are raised, never
-    skipped, so a registration can't drop out of the ledger."""
+    """(registrations, rejected, campaigns): the first commit on ref's first-parent history that
+    added each checkers/KEY_FP.json, or campaigns/ANCHOR_SHA256.json, with its pull request's merge
+    time. Network errors are raised, never skipped, so a registration can't drop out of the ledger."""
     log = _git(repo, "log", "--first-parent", "--reverse", "--diff-filter=A", "--name-only",
                "--format=%x00%H", ref, "--", "checkers/").decode()
-    regs, rejected, seen = [], [], set()
+    regs, rejected, campaigns, seen = [], [], {}, set()
     for block in log.split("\0")[1:]:
         sha, *paths = block.split()
         for path in paths:
-            fp = REG_PATH.fullmatch(path)
-            if not fp or fp[1] in seen:
+            fp, camp = REG_PATH.fullmatch(path), CAMPAIGN_PATH.fullmatch(path)
+            if not (fp or camp) or path in seen:
                 continue
-            seen.add(fp[1])
+            seen.add(path)
             try:
                 if _git(repo, "diff", "--name-only", f"{sha}^1", sha).decode().split() != [path]:
                     raise Invalid("the commit that added it also changes other files")
                 pr, merged_at = merge(sha)
-                regs.append({"key_fp": fp[1], "commit": sha, "pr": pr, "merged_at": merged_at,
-                             "envelope": json.loads(_git(repo, "show", f"{sha}:{path}"))})
+                record = {"commit": sha, "pr": pr, "merged_at": merged_at}
+                body = json.loads(_git(repo, "show", f"{sha}:{path}"))
+                if fp:
+                    regs.append({"key_fp": fp[1], **record, "envelope": body})
+                else:
+                    campaigns[camp[1]] = {**record, "body": body}
             except (Invalid, ValueError) as e:
                 rejected.append({"registration": path, "commit": sha, "reason": str(e)})
-    return regs, rejected
+    return regs, rejected, campaigns
 
 
 def round_for(merged_at):
     return beacon.next_round(merged_at + MARGIN)
+
+
+def read_campaign(campaign, release):
+    """The campaign's close time, or Invalid unless its file names this release and was merged first."""
+    body = campaign["body"]
+    if not isinstance(body, dict) or set(body) != {"schema", "release", "close"} or body["schema"] != CAMPAIGN_SCHEMA \
+            or body["release"] != release or type(body["close"]) is not int:
+        raise Invalid("not a campaign file for this release")
+    if campaign["merged_at"] >= body["close"]:
+        raise Invalid("the campaign file was merged after its close time")
+    return body["close"]
 
 
 def max_forged(n, ks, alpha=0.05):
@@ -144,12 +172,31 @@ def max_forged(n, ks, alpha=0.05):
     return max(f for f in range(n + 1) if miss(f) > alpha)
 
 
-def ledger(anchor_path, regs, receipts, rounds, now, independent=(), alpha=0.05, require_bls=False):
+def checks_needed(n, forged, alpha=0.05, k=1):
+    """The fewest checks of k segments each that catch one of `forged` forged segments out of n with
+    probability at least 1 - alpha: (drawing independently, drawing from one campaign)."""
+    alpha = Fraction(str(alpha))
+    if not 1 <= forged <= n or not 1 <= k <= n or not 0 < alpha < 1:
+        raise Invalid(f"need 1 <= forged <= {n}, 1 <= k <= {n} and 0 < alpha < 1")
+    per_check, miss, independent = Fraction(comb(n - forged, k), comb(n, k)), Fraction(1), 0
+    while miss > alpha:
+        miss, independent = miss * per_check, independent + 1
+    campaign = next(d for d in range(n + 1) if Fraction(comb(n - forged, min(d * k, n)), comb(n, min(d * k, n))) <= alpha)
+    return independent, campaign
+
+
+def ledger(anchor_path, regs, receipts, rounds, now, independent=(), alpha=0.05, require_bls=False, campaign=None):
     """Every registered check of this release with its status, a verdict, and the bound from the
-    MATCH checks of the keys you count as independent. receipts: (name, JSON bytes) pairs."""
+    MATCH checks of the keys you count as independent. receipts: (name, JSON bytes) pairs. campaign:
+    this release's entry from registry()'s campaigns, if any."""
     release = receipt.release_of(anchor_path)
     n, head = release["chain_entries"] - 1, release["chain_head_sha256"]
-    keys, rejected, needed, bls = {}, [], set(), []
+    keys, rejected, needed, bls, close, rands = {}, [], set(), [], None, {}
+    if campaign:
+        try:
+            close = read_campaign(campaign, release)
+        except Invalid as e:
+            rejected.append({"campaign": campaign["commit"], "reason": str(e)})
     for reg in regs:
         try:
             body = read_registration(reg["envelope"], reg["key_fp"], release)
@@ -158,13 +205,21 @@ def ledger(anchor_path, regs, receipts, rounds, now, independent=(), alpha=0.05,
             continue
         if body is None:
             continue
-        r, rand = round_for(reg["merged_at"]), None
-        if str(r) in rounds:
-            rand, ok = beacon.verify_round(r, rounds[str(r)], require_bls)
-            bls.append(ok)
-        else:
-            needed.add(r)
-        keys[reg["key_fp"]] = {**reg, "k": body["k"], "m": body["m"], "round": r, "rand": rand, "got": {}}
+        joined = close is not None and reg["merged_at"] < close
+        r = round_for(close if joined else reg["merged_at"])
+        if r not in rands:
+            rands[r] = None
+            if str(r) in rounds:
+                rands[r], ok = beacon.verify_round(r, rounds[str(r)], require_bls)
+                bls.append(ok)
+            else:
+                needed.add(r)
+        keys[reg["key_fp"]] = {**reg, "k": body["k"], "m": body["m"], "round": r, "rand": rands[r], "got": {},
+                               "campaign": joined, "start": close if joined else reg["merged_at"]}
+    slot = 0  # campaign positions, in (merged_at, key_fp, j) order
+    for _, key in sorted(((fp, key) for fp, key in keys.items() if key["campaign"]), key=lambda x: (x[1]["merged_at"], x[0])):
+        key["positions"] = {j: slot + (j - 1) * key["k"] for j in range(1, key["m"] + 1)}
+        slot += key["m"] * key["k"]
 
     for name, data in receipts:
         try:
@@ -174,11 +229,14 @@ def ledger(anchor_path, regs, receipts, rounds, now, independent=(), alpha=0.05,
                 raise Invalid("its key has no registration for this release")
             if v["round"] != key["round"] or len(v["results"]) != key["k"] or v["j"] > key["m"]:
                 raise Invalid(f"its registration assigns round {key['round']}, k={key['k']} and j up to {key['m']}")
+            if v["position"] != (key["positions"][v["j"]] if key["campaign"] else None):
+                raise Invalid("its campaign position is not the one the ledger assigns" if key["campaign"]
+                              else "its key isn't in the campaign")
             key["got"].setdefault(v["j"], set()).add(tuple(x["outcome"] for x in v["results"]))
         except (Invalid, ValueError) as e:
             rejected.append({"receipt": name, "reason": str(e)})
 
-    out, draws, open_independent, disputed = [], [], 0, False
+    out, draws, covered, matched, open_independent, disputed = [], [], set(), 0, 0, False
     for fp, key in keys.items():
         checks = []
         for j in range(1, key["m"] + 1):
@@ -188,20 +246,30 @@ def ledger(anchor_path, regs, receipts, rounds, now, independent=(), alpha=0.05,
             elif got:
                 status = "MISMATCH" if "MISMATCH" in next(iter(got)) else "MATCH"
             else:
-                status = "PENDING" if now < key["merged_at"] + DEADLINE else "MISSING"
-            segments = receipt.select(receipt.seed_for(key["rand"], head, fp, j), n, key["k"]) if key["rand"] else None
-            checks.append({"j": j, "segments": segments, "status": status})
+                status = "PENDING" if now < key["start"] + DEADLINE else "MISSING"
+            position = key["positions"][j] if key["campaign"] else None
+            segments = receipt.drawn(key["rand"], head, fp, n, j, key["k"], position) if key["rand"] else None
+            checks.append({"j": j, "position": position, "segments": segments, "status": status})
             disputed |= status in ("MISMATCH", "CONFLICT")
             if fp in independent and status == "MATCH":
-                draws.append(key["k"])
+                matched += 1
+                if key["campaign"]:  # one permutation: what counts is how many distinct segments they cover
+                    covered.update(segments)
+                else:  # each check drawn on its own is a separate draw
+                    draws.append(key["k"])
             elif fp in independent and status in ("PENDING", "MISSING"):
                 open_independent += 1
         out.append({"key_fp": fp, "pr": key["pr"], "commit": key["commit"], "merged_at": key["merged_at"],
-                    "round": key["round"], "k": key["k"], "m": key["m"], "independent": fp in independent,
-                    "checks": checks})
+                    "campaign": key["campaign"], "round": key["round"], "k": key["k"], "m": key["m"],
+                    "independent": fp in independent, "checks": checks})
+    if covered:
+        draws.append(len(covered))
     verdict = "DISPUTED" if disputed else "INCOMPLETE" if open_independent or needed or not draws else "CLEAN"
     return {"release": release, "segments": n, "now": now, "verdict": verdict,
-            "bound": {"alpha": alpha, "independent_match_checks": len(draws),
+            "campaign": None if close is None else {"close": close, "round": round_for(close), "pr": campaign["pr"],
+                                                    "positions": slot},
+            "bound": {"alpha": alpha, "independent_match_checks": matched,
+                      "campaign_segments_covered": len(covered),
                       "open_independent_checks": open_independent, "max_forged_segments": max_forged(n, draws, alpha)},
             "beacon_bls_verified": bool(bls) and all(bls), "rounds_needed": sorted(needed),
             "keys": out, "rejected": rejected}
@@ -223,8 +291,16 @@ def main(argv=None):
     g.add_argument("--independent", nargs="*", default=[], metavar="KEY_FP", help="keys you count for the bound")
     g.add_argument("--alpha", type=float, default=0.05); g.add_argument("--now", type=float)
     g.add_argument("--require-bls", action="store_true", help="fail unless every round's BLS signature is checked")
+    pl = sub.add_parser("plan", help="checks needed to catch forged segments, drawn independently or in a campaign")
+    pl.add_argument("--segments", type=int, required=True); pl.add_argument("--forged", type=int, default=1)
+    pl.add_argument("--k", type=int, default=1); pl.add_argument("--alpha", type=float, default=0.05)
     a = p.parse_args(argv)
     try:
+        if a.cmd == "plan":
+            ind, camp = checks_needed(a.segments, a.forged, a.alpha, a.k)
+            print(json.dumps({"segments": a.segments, "forged": a.forged, "k": a.k, "alpha": a.alpha,
+                              "independent_checks": ind, "campaign_checks": camp}))
+            return 0
         if a.cmd == "register":
             env = register(receipt.load_key(a.key), a.anchor, a.k, a.m)
             path = Path(a.dir) / f"{env['signatures'][0]['keyid']}.json"
@@ -233,10 +309,11 @@ def main(argv=None):
                 f.write(json.dumps(env, indent=2) + "\n")
             print(f"wrote {path}; open a pull request that adds only this file")
             return 0
-        regs, rejected = registry(a.repo, a.ref, lambda sha: github_merge(sha, a.github))
+        regs, rejected, campaigns = registry(a.repo, a.ref, lambda sha: github_merge(sha, a.github))
         receipts = [(f.name, f.read_bytes()) for f in sorted(Path(a.receipts).glob("*.json"))] if a.receipts else []
         out = ledger(a.anchor, regs, receipts, receipt.load_rounds(a.rounds) if a.rounds else {},
-                     time.time() if a.now is None else a.now, set(a.independent), a.alpha, a.require_bls)
+                     time.time() if a.now is None else a.now, set(a.independent), a.alpha, a.require_bls,
+                     campaigns.get(receipt.release_of(a.anchor)["anchor_sha256"]))
         out["rejected"] = rejected + out["rejected"]
         print(json.dumps(out, indent=1))
         return 0
