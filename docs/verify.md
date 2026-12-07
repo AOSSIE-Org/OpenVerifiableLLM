@@ -100,6 +100,28 @@ The script downloads the prepared data (hash-checked), the record and only the c
 needs. It prints `segment k->k+1: MATCH` or `MISMATCH` for each segment, and appends the local
 result to `local-verifications.jsonl` (the published `verifications.jsonl` stays untouched).
 
+### Without the full 22 GB of data
+
+A segment reads about 1/37 of the prepared data. [`segment_data.py`](../simple/segment_data.py)
+downloads only those bytes. It checks every 16 MiB chunk against a manifest of chunk hashes, and
+`verify` runs unchanged on the result:
+
+```bash
+HF=https://huggingface.co/datasets/AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence/resolve/REV
+python simple/segment_data.py fetch --run RUN --manifest MANIFEST.json --segment 8 \
+    --source $HF/prepared/8de1d60065b1e8e084c31c202e47367f28c8b89f11b4e895873f775bc0f7ba68 --out SLICE
+python simple/ovl.py verify --data SLICE --run RUN --segment 8
+```
+
+The release doesn't publish a manifest yet. Anyone with the full data builds one with
+`python simple/segment_data.py manifest --data PREP --out MANIFEST.json` (about 100 KB).
+
+`fetch` refuses a manifest unless both `stream.json` files hash to the values in chain entry 0 and the
+manifest's file sizes and hashes are the ones `stream.json` lists. What the manifest can't show is that
+its chunk hashes come from those files, because that needs the full files. Anyone with the full data
+checks it on a CPU with `python simple/segment_data.py manifest --data PREP --check MANIFEST.json`. One
+such check, by you or by someone you trust, covers every segment check that uses the manifest.
+
 ## Check the timestamps by hand
 
 `verify` already does this. To do it yourself with `openssl`:
