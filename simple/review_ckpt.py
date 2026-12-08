@@ -7,6 +7,7 @@ state digest equal the committed entry). Prints one JSON line per file; exit 1 o
 finding, or when there was nothing to review.
     OVL_DEVICE=cpu python simple/review_ckpt.py RUN
 """
+from collections import Counter
 import hashlib
 import json
 import pickletools
@@ -50,7 +51,8 @@ def review(path, entry, model_keys):
     with zipfile.ZipFile(path) as z:
         names = z.namelist()
     # A repeated name is also unexpected: this review and torch.load could read different copies.
-    bad_members = [n for n in names if not MEMBER.match(n) or names.count(n) > 1]
+    seen = Counter(names)
+    bad_members = [n for n in names if not MEMBER.match(n) or seen[n] > 1]
     if bad_members:
         problems.append(f"unexpected zip members {bad_members[:5]}")
     prefixes = {n.split("/", 1)[0] for n in names}
@@ -119,7 +121,8 @@ def review_model(path, entry, model_keys):
     data = path.read_bytes()
     with zipfile.ZipFile(path) as z:
         names = z.namelist()
-        bad = [n for n in names if not MEMBER.match(n) or names.count(n) > 1]
+        seen = Counter(names)
+        bad = [n for n in names if not MEMBER.match(n) or seen[n] > 1]
         pkl = z.read(next(n for n in names if n.endswith("/data.pkl")))
     if bad:
         problems.append(f"unexpected zip members {bad[:5]}")
