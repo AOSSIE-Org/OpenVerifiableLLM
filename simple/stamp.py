@@ -131,6 +131,9 @@ def main():
                 sys.exit(f"{chain_file}: line {n} is not valid JSON ({err.msg}); the file is cut off or damaged")
     if not chain:
         sys.exit(f"{chain_file} has no chain entries")
+    for i, e in enumerate(chain):  # same links ovl.py verify checks; a stamp proves nothing for a broken chain
+        if not isinstance(e, dict) or e.get("index") != i or e.get("previous") != (entry_hash(chain[i - 1]) if i else None):
+            sys.exit(f"{chain_file}: chain link broken at entry {i}")
     if a.check:
         sys.exit(0 if check(a.run, chain) else 1)
     for e in chain:
