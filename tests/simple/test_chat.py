@@ -47,13 +47,14 @@ class ChatCommandTests(unittest.TestCase):
                     ovl.cmd_chat(a)
                     self.assertEqual(mock_decode.call_args[0][0], [target_token - ovl.OFFSET])
 
-    def test_negative_temperature_exits_cleanly(self):
-        a = argparse.Namespace(
-            run=str(self.run), tokenizer=str(self.tok_path), prompt="Hello",
-            model="conversation", tokens=5, temperature=-0.5, seed=0,
-        )
-        with self.assertRaisesRegex(SystemExit, "--temperature must be non-negative"):
-            ovl.cmd_chat(a)
+    def test_negative_or_non_finite_temperature_exits_cleanly(self):
+        for temperature in (-0.5, float("nan"), float("inf")):
+            a = argparse.Namespace(
+                run=str(self.run), tokenizer=str(self.tok_path), prompt="Hello",
+                model="conversation", tokens=5, temperature=temperature, seed=0,
+            )
+            with self.assertRaisesRegex(SystemExit, "--temperature must be non-negative"):
+                ovl.cmd_chat(a)
 
 
 if __name__ == "__main__":
