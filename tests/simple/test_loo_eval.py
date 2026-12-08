@@ -98,3 +98,24 @@ def test_valid_count_keeps_seeded_sampling_and_produces_evaluation(evaluation, m
     assert result["base_weight_relative_distance"] == 0
     expected = loo.random.Random(1234).sample(["1", "2"], count)
     assert calls == (["0"] + expected) * 2
+
+
+def test_weight_distance_counts_the_tied_embedding_once(evaluation, monkeypatch, capsys):
+    _, fork, original, args = evaluation
+    recipe = {**loo.ovl.RECIPE, "context": 64,
+              "model": {"vocab_size": 16, "embed_dim": 8, "num_heads": 2, "num_layers": 1,
+                        "max_seq_len": 64, "dropout": 0, "attn_impl": "manual"}}
+    monkeypatch.setattr(loo.ovl, "RECIPE", recipe)
+    torch.manual_seed(0)
+    model = loo.ovl.TinyGPT(**recipe["model"])
+    model.lm_head.weight = model.transformer["wte"].weight  # tied, as in training
+    torch.save(model.state_dict(), original / "base-model.pt")
+    with torch.no_grad():
+        model.transformer["wte"].weight.add_(0.01)  # the fork differs only in the embedding
+    torch.save(model.state_dict(), fork / "base-model.pt")
+    ob = torch.load(original / "base-model.pt", weights_only=True)
+    once = [k for k in ob if k != "lm_head.weight"]
+    expected = 0.01 * ob["transformer.wte.weight"].numel() ** 0.5 / sum(float(ob[k].norm() ** 2) for k in once) ** 0.5
+    monkeypatch.setattr(sys, "argv", args + ["--controls", "1"])
+    loo.main()
+    assert json.loads(capsys.readouterr().out)["base_weight_relative_distance"] == round(expected, 6)
