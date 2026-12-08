@@ -414,14 +414,23 @@ def read_chain(run):
     return chain
 
 
+def _committed_stream_manifests(chain, data):
+    """Return the stream manifest bytes committed by entry 0."""
+    try:
+        manifests = {p: (Path(data) / p / "stream.json").read_bytes() for p in ("wikipedia", "conversation")}
+    except OSError as exc:
+        sys.exit(f"cannot read prepared stream manifests: {exc}")
+    if chain[0].get("data") != {phase: hashlib.sha256(raw).hexdigest() for phase, raw in manifests.items()}:
+        sys.exit("prepared data differs from the data the chain trained on (the stream.json hashes in entry 0)")
+    return manifests
+
+
 def check_recipe_and_data(chain, data):
     """Stop unless this ovl.py's RECIPE and the prepared data are the ones entry 0 recorded."""
     recipe = hashlib.sha256(json.dumps(RECIPE, sort_keys=True).encode()).hexdigest()
     if chain[0].get("recipe") not in (None, recipe):
         sys.exit("this ovl.py's RECIPE differs from the one the chain was trained with; use ovl.py from the release's tag")
-    if chain[0]["data"] != {p: hashlib.sha256((Path(data) / p / "stream.json").read_bytes()).hexdigest()
-                            for p in ("wikipedia", "conversation")}:
-        sys.exit("prepared data differs from the data the chain trained on (the stream.json hashes in entry 0)")
+    return _committed_stream_manifests(chain, data)
 
 
 def load_checkpoint(run, entry, model):
@@ -576,11 +585,92 @@ def weights_verdict(chain, hit, ok):
     return "NOT in the chain"
 
 
-def load_weights(path):
-    """A released model as a state dict, from a .pt file or a .safetensors file (see export_safetensors.py)."""
+def is_gguf(path):
+    """True for .gguf files and extensionless GGUF files (e.g. Ollama model blobs)."""
+    p = Path(path)
+    if p.suffix.lower() == ".gguf":
+        return True
+    try:
+        with p.open("rb") as f:
+            return f.read(4) == b"GGUF"
+    except OSError:
+        return False
+
+
+def _import_export_gguf():
+    try:
+        import export_gguf
+        return export_gguf
+    except ModuleNotFoundError as exc:
+        if exc.name == "gguf":
+            sys.exit("verifying GGUF files requires the gguf package; run `pip install gguf`")
+        raise
+
+
+def resolve_model_config(run, chain):
+    """Return the model configuration committed by entry 0."""
+    expected_digest = chain[0].get("recipe")
+    if expected_digest is None:
+        sys.exit("chain entry 0 is missing the recipe hash required for GGUF verification")
+    recipe_path = Path(run) / "recipe.json"
+    if recipe_path.is_file():
+        try:
+            recipe = json.loads(recipe_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            sys.exit(f"recipe {recipe_path} is invalid: {exc}")
+        source = f"recipe {recipe_path}"
+    else:
+        recipe = RECIPE
+        source = "this ovl.py's RECIPE"
+    cfg = recipe.get("model") if isinstance(recipe, dict) else None
+    if not isinstance(cfg, dict):
+        sys.exit(f"{source} has no model section")
+    for field in ("vocab_size", "max_seq_len", "embed_dim", "num_layers", "num_heads"):
+        val = cfg.get(field)
+        if not isinstance(val, int) or isinstance(val, bool) or val <= 0:
+            sys.exit(f"{source}: model.{field} must be a positive integer, got {val!r}")
+    if cfg["embed_dim"] % cfg["num_heads"] != 0:
+        sys.exit(f"{source}: model.embed_dim ({cfg['embed_dim']}) must be divisible by model.num_heads ({cfg['num_heads']})")
+    digest = hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest()
+    if expected_digest != digest:
+        sys.exit(f"{source} differs from the recipe recorded in chain entry 0")
+    return cfg
+
+
+def _committed_tokenizer_hash(manifests):
+    """Read the common tokenizer hash from the already verified manifest bytes."""
+    digests = set()
+    for phase, raw in manifests.items():
+        try:
+            stream = json.loads(raw)
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            sys.exit(f"invalid {phase}/stream.json: {exc}")
+        digest = stream.get("tokenizer_sha256") if isinstance(stream, dict) else None
+        if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            sys.exit(f"{phase}/stream.json must contain a valid tokenizer_sha256")
+        digests.add(digest)
+    if len(digests) != 1:
+        sys.exit("prepared stream manifests disagree on tokenizer_sha256")
+    return digests.pop()
+
+
+def _load_gguf_weights(path, cfg, tokenizer=None, *, tokenizer_sha256=None):
+    export_gguf = _import_export_gguf()
+    try:
+        return export_gguf.load_gguf(path, cfg, tokenizer_path=tokenizer, tokenizer_sha256=tokenizer_sha256)
+    except (OSError, ValueError) as exc:
+        sys.exit(f"{path}: {exc}")
+
+
+def load_weights(path, model_cfg=None, tokenizer=None):
+    """A released model as a state dict, from a .pt, .safetensors, or FP32 .gguf file."""
+    if not Path(path).is_file():
+        sys.exit(f"weights file {path} not found")
     if str(path).endswith(".safetensors"):
         from safetensors.torch import load_file
         return load_file(path)
+    if is_gguf(path):
+        return _load_gguf_weights(path, model_cfg or RECIPE["model"], tokenizer)[0]
     return torch.load(path, map_location="cpu", weights_only=True)
 
 
@@ -621,6 +711,15 @@ def check_anchor_timestamps(anchor, data):
 
 
 def cmd_verify(a):
+    tok = getattr(a, "tokenizer", None)
+    tokenizer_data = getattr(a, "tokenizer_data", None)
+    if a.weights and not Path(a.weights).is_file():
+        sys.exit(f"weights file {a.weights} not found")
+    if (tok or tokenizer_data) and (not a.weights or not is_gguf(a.weights)):
+        option = "--tokenizer-data" if tokenizer_data else "--tokenizer"
+        sys.exit(f"{option} can only be used when verifying a GGUF file with --weights")
+    if tok and not Path(tok).is_file():
+        sys.exit(f"tokenizer {tok} not found")
     run = Path(a.run)
     chain = read_chain(run)
     anchor = Path(a.anchor) if a.anchor else run / "anchor.json"
@@ -647,18 +746,51 @@ def cmd_verify(a):
     else:
         print("WARNING: --no-anchor: the chain is not compared with a timestamped anchor", flush=True)
     report = {"time": time.time(), "environment": environment(), "chain_head": chain[-1]["state"], "checks": checks}
-    if a.data:
-        check_recipe_and_data(chain, a.data)  # fail before any GPU time is spent
+    stream_manifests = check_recipe_and_data(chain, a.data) if a.data else None
     env = chain[0].get("environment", {})
     if a.data and env and env != report["environment"]:
         print(f"WARNING: environment differs from training: {env} vs {report['environment']}", flush=True)
     if a.weights:
-        sd = load_weights(a.weights)
-        hit = [e["index"] for e in chain if e["model"] == model_digest(sd)]
-        ok = released(chain, hit) is not None
+        tokenizer_sha256 = None
+        if is_gguf(a.weights):
+            cfg = resolve_model_config(run, chain)
+            eff_tok = tok
+            if tokenizer_data:
+                stream_manifests = _committed_stream_manifests(chain, tokenizer_data)
+            if stream_manifests is not None:
+                eff_tok = tok or Path(tokenizer_data or a.data) / "tokenizer" / "tokenizer.json"
+                if not Path(eff_tok).is_file():
+                    sys.exit(f"tokenizer {eff_tok} not found")
+                tokenizer_sha256 = _committed_tokenizer_hash(stream_manifests)
+            sd, gguf_meta = _load_gguf_weights(a.weights, cfg, eff_tok, tokenizer_sha256=tokenizer_sha256)
+        else:
+            sd, gguf_meta, eff_tok = load_weights(a.weights), None, None
+        digest = model_digest(sd)
+        hit = [e["index"] for e in chain if e["model"] == digest]
+        entry_idx = released(chain, hit)
+        ok = entry_idx is not None
+        if ok and gguf_meta is not None:
+            try:
+                _import_export_gguf().validate_gguf_release_kind(gguf_meta, chain[entry_idx]["kind"])
+            except ValueError as exc:
+                sys.exit(f"{a.weights}: {exc}")
         print(f"weights {a.weights}: {weights_verdict(chain, hit, ok)}", flush=True)
-        entry = released(chain, hit) if ok else hit[-1] if hit else None
-        report["checks"].append({"weights": str(a.weights), "chain_entry": entry, "match": ok})
+        if gguf_meta is not None and eff_tok is None:
+            print("WARNING: GGUF tokenizer vocabulary and merges were not verified; pass --tokenizer to check them",
+                  flush=True)
+        elif gguf_meta is not None and tokenizer_sha256 is None:
+            print("GGUF tokenizer vocabulary and merges match the supplied reference. "
+                  "Use --tokenizer-data to verify tokenizer provenance.", flush=True)
+        elif gguf_meta is not None:
+            print("GGUF tokenizer vocabulary and merges match the tokenizer committed by the stream manifests.",
+                  flush=True)
+        entry = entry_idx if ok else hit[-1] if hit else None
+        check_entry = {"weights": str(a.weights), "chain_entry": entry, "match": ok}
+        if gguf_meta is not None:
+            check_entry.update({"format": "gguf", "metadata_verified": True,
+                                "tokenizer_matches_reference": eff_tok is not None,
+                                "tokenizer_verified": tokenizer_sha256 is not None})
+        report["checks"].append(check_entry)
     if a.data:
         model, opt = fresh()  # regenerate the seeded initialization
         ok = state_digest(model, opt) == chain[0]["state"]
@@ -734,6 +866,8 @@ def main():
     v = s.add_parser("verify"); v.add_argument("--run", required=True); v.add_argument("--data")
     v.add_argument("--segment", type=int, nargs="*"); v.add_argument("--random", type=int, default=0)
     v.add_argument("--all", action="store_true"); v.add_argument("--weights")
+    v.add_argument("--tokenizer", help="compare the GGUF tokenizer with tokenizer.json")
+    v.add_argument("--tokenizer-data", help="prepared directory with stream manifests for GGUF tokenizer provenance")
     anchored = v.add_mutually_exclusive_group()
     anchored.add_argument("--anchor"); anchored.add_argument("--no-anchor", action="store_true")
     v.add_argument("--no-timestamps", action="store_true", help="skip the anchor's RFC 3161 timestamp check")

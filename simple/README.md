@@ -38,7 +38,7 @@ silently reduces the requested sample size.
 
 | File | What it does |
 |---|---|
-| [`ovl.py`](ovl.py) | The loop. Commands: `train` (re-running it with the same `--out` resumes, after checking that the recipe and the prepared data are the ones entry 0 recorded), `verify` (`--weights`, `--segment`, `--random`, `--all`, `--data`; it needs the run's `anchor.json` and its two timestamps, or `--anchor FILE`; `--no-anchor` and `--no-timestamps` are only for a run that hasn't been anchored yet), `fork`, `chat`, `bench` |
+| [`ovl.py`](ovl.py) | The loop. Commands: `train` (re-running it with the same `--out` resumes, after checking that the recipe and the prepared data are the ones entry 0 recorded), `verify` (`--weights` for `.pt`, `.safetensors`, and FP32 `.gguf`/Ollama blobs, `--tokenizer`, `--segment`, `--random`, `--all`, `--data`; it needs the run's `anchor.json` and its two timestamps, or `--anchor FILE`; `--no-anchor` and `--no-timestamps` are only for a run that hasn't been anchored yet), `fork`, `chat`, `bench` |
 | [`model.py`](model.py), [`data.py`](data.py) | The GPT model, and the token ids, batch layout and seeding shared with the data preparation (copied unchanged from commit `3f882ad`) |
 | [`stamp.py`](stamp.py) | RFC 3161 timestamps (FreeTSA and DigiCert) for each chain entry while training runs; `--check` verifies them. `OVL_TIMESTAMP=0` turns stamping off |
 | [`verify_segment.sh`](verify_segment.sh) | Downloads the release's data, record and the needed checkpoints, then checks `K` random segments (or `SEGMENTS="7 8"`) |
@@ -53,13 +53,13 @@ silently reduces the requested sample size.
 | [`bench_sizes.py`](bench_sizes.py) | Times the deterministic training step for several model sizes and prints the cost of training plus a full check |
 | [`review_ckpt.py`](review_ckpt.py) | Inspects checkpoints before publication: exact hashes, zip members, restricted load, allowed strings |
 | [`export_safetensors.py`](export_safetensors.py) | Exports a released model to safetensors with every weight unchanged; `verify --weights` accepts the result |
-| [`export_gguf.py`](export_gguf.py), [`Modelfile`](Modelfile) | Export a released model to GGUF for llama.cpp and Ollama, and the Ollama build file with the training chat format |
+| [`export_gguf.py`](export_gguf.py), [`Modelfile`](Modelfile) | Export a released model to GGUF for llama.cpp and Ollama, validate FP32 GGUF weights/metadata/tokenizer for `ovl.py verify`, and the Ollama build file with the training chat format |
 
 ## Requirements
 
 - Python 3.12, PyTorch and NumPy. `chat` and `loo_eval.py` also need `tokenizers==0.23.2`, and
-  `export_gguf.py` needs `gguf`. The shell scripts install what they need. For development, use the
-  hash-locked environment in [CONTRIBUTING.md](../CONTRIBUTING.md#development-setup).
+  GGUF export and verification need `gguf`. The shell scripts install what they need. For
+  development, use the hash-locked environment in [CONTRIBUTING.md](../CONTRIBUTING.md#development-setup).
 - Bit-exact training and segment checks: an RTX 5090 with the image
   `runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404` (PyTorch 2.8.0, CUDA 12.8). Other GPU
   architectures don't reproduce the bits; see [hardware](../docs/how-it-works.md#results).
@@ -75,9 +75,27 @@ on the [model repository](https://huggingface.co/AOSSIE/OpenVerifiableLLM-23M) a
 (as `ovl-23m-chat.gguf` up to v1.1.0). All copies are the same file, SHA-256 `541d49c97b87cd4ed0acb90b4327535ee20b8c11c452e2583d460154e9d980de`;
 `ollama show --modelfile ryoari/openverifiablellm` prints a `FROM` line that ends in that hash.
 
-This is for trying the model, not for verifying it. llama.cpp uses a slightly different GELU and
-different kernels, so its outputs are close to PyTorch's but not bit-identical. To check the model,
-use the released `.pt` files and `ovl.py verify`.
+llama.cpp uses a slightly different GELU and different kernels, so its generated text can differ
+from PyTorch's. To verify the FP32 weights and runtime settings against the release chain and its
+committed recipe, install `gguf` and run from a checkout that includes GGUF support.
+
+```bash
+OVL_DEVICE=cpu python simple/ovl.py verify --run RUN --weights ovl-23m-chat-F32.gguf --tokenizer PREP/tokenizer/tokenizer.json
+```
+
+`--tokenizer` compares the embedded vocabulary and BPE merges with the supplied JSON. A successful
+comparison sets `tokenizer_matches_reference` in `local-verifications.jsonl`. For tokenizer
+provenance, pass `--tokenizer-data PREP`. The verifier checks `PREP/tokenizer/tokenizer.json`
+against the hash recorded by both chain-committed stream manifests, then compares the GGUF
+vocabulary and merges with that reference. After both checks pass, it sets `tokenizer_verified`.
+
+```bash
+OVL_DEVICE=cpu python simple/ovl.py verify --run RUN --weights ovl-23m-chat-F32.gguf --tokenizer-data PREP
+```
+
+This mode needs the reference tokenizer and the `wikipedia/stream.json` and `conversation/stream.json`
+files in `PREP`. `--data PREP` also supplies these files when checking training initialization or
+replaying segments. `--tokenizer` can provide a different path to the reference in either mode.
 
 To build it yourself, you need the run folder and the tokenizer, and `pip install gguf torch`:
 
