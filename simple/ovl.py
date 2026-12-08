@@ -545,9 +545,13 @@ def verify_segment(data, run, chain, k):
         model, _ = fresh()
         load_checkpoint(run, want, model)
         added = {key: v for key, v in want["control"].items() if key != "exclude"}
+        ex = want["control"].get("exclude")  # a fork must exclude something, and only Wikipedia targets
+        pairs = ex.get("wikipedia") if isinstance(ex, dict) and set(ex) == {"wikipedia"} else None
         ok = (want["state"] == chain[k]["state"] and want["model"] == chain[k]["model"] and
               added == chain[k]["control"] and "exclude" not in chain[k]["control"] and
-              all(s >= chain[k]["control"]["cursor"] for s, _ in excluded(want["control"])))
+              added.get("phase") == "wikipedia" and isinstance(pairs, list) and bool(pairs) and
+              all(isinstance(p, list) and len(p) == 2 and all(type(x) is int for x in p) and
+                  p[0] >= chain[k]["control"]["cursor"] and p[1] > 0 for p in pairs))
         print(f"segment {k}->{k + 1} (fork): {'MATCH' if ok else 'MISMATCH'}", flush=True)
         return ok
     model, _ = fresh()
