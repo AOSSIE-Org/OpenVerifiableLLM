@@ -84,6 +84,10 @@ def test_segment_the_round_did_not_draw_fails(key, tmp_path):
     st["predicate"]["results"] = [{"segment": [s, s + 1], "outcome": "MATCH"}]
     with pytest.raises(receipt.Invalid, match="for the segments round"):
         receipt.verify_receipt(receipt.seal(key, receipt.STATEMENT_TYPE, st), ANCHOR, rounds=ROUNDS)
+    s = drawn(key)[0]  # the drawn segment, but not written as integers
+    st["predicate"]["results"] = [{"segment": [float(s), float(s + 1)], "outcome": "MATCH"}]
+    with pytest.raises(receipt.Invalid, match="for the segments round"):
+        receipt.verify_receipt(receipt.seal(key, receipt.STATEMENT_TYPE, st), ANCHOR, rounds=ROUNDS)
 
 
 def test_rounds_file_with_another_signature_fails(key, tmp_path):

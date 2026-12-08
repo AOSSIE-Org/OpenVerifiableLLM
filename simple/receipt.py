@@ -255,7 +255,7 @@ def verify_receipt(envelope, anchor_path, rounds=None, allow_unverified_beacon=F
         _check_bounds(rnd, j, k, n)
         sig_hex, rand = sig_randomness(ch["signature"])
         reported = [r["segment"][0] for r in results if r["segment"] == [r["segment"][0], r["segment"][0] + 1]
-                    and r["outcome"] in OUTCOMES]
+                    and all(type(x) is int for x in r["segment"]) and r["outcome"] in OUTCOMES]
     except (KeyError, TypeError, IndexError):
         raise Invalid("malformed receipt") from None
     if len(reported) != len(results) or reported != select(seed_for(rand, release["chain_head_sha256"], key_fp, j), n, k):
