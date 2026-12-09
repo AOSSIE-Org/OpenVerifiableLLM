@@ -89,17 +89,6 @@ class CheckpointReviewTests(unittest.TestCase):
         self.assertEqual((code, result["result"]), (1, "FAIL"))
         self.assertIn("weights differ from the committed chain entry", result["problems"])
 
-    def test_extra_top_level_key_fails(self):
-        code, result = self.review(ck={**self.ck, "extra": torch.zeros(1)})
-        self.assertEqual((code, result["result"]), (1, "FAIL"))
-        self.assertTrue(any(p.startswith("top-level keys") for p in result["problems"]))
-
-    def test_control_that_differs_from_the_chain_fails(self):
-        entry = {**self.entry, "control": {**self.ctl, "global_step": 1}}
-        code, result = self.review(entry=entry)
-        self.assertEqual((code, result["result"]), (1, "FAIL"))
-        self.assertIn("control differs from chain", result["problems"])
-
     def test_bool_control_and_non_dict_checkpoints_fail(self):
         for ck in ({**self.ck, "control": {**self.ctl, "epoch": False}},  # False == 0, so it also equals the chain
                    ["control", "model", "opt"], {**self.ck, "control": []}, {**self.ck, "model": []},
@@ -117,6 +106,17 @@ class CheckpointReviewTests(unittest.TestCase):
         code, out = run_main(self.run)
         self.assertEqual(code, 1)
         self.assertTrue(json.loads(out)["problems"][0].startswith("unexpected zip members"))
+
+    def test_extra_top_level_key_fails(self):
+        code, result = self.review(ck={**self.ck, "extra": torch.zeros(1)})
+        self.assertEqual((code, result["result"]), (1, "FAIL"))
+        self.assertTrue(any(p.startswith("top-level keys") for p in result["problems"]))
+
+    def test_control_that_differs_from_the_chain_fails(self):
+        entry = {**self.entry, "control": {**self.ctl, "global_step": 1}}
+        code, result = self.review(entry=entry)
+        self.assertEqual((code, result["result"]), (1, "FAIL"))
+        self.assertIn("control differs from chain", result["problems"])
 
 
 if __name__ == "__main__":
