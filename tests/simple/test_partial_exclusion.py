@@ -1,8 +1,10 @@
 """Forks that remove windows inside a document: the loaders, `fork --exclude-ranges`, and a tiny
 model trained through such a fork on CPU and then verified."""
 import argparse
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -16,6 +18,8 @@ os.environ["OVL_DEVICE"] = "cpu"
 os.environ["OVL_TIMESTAMP"] = "0"
 
 import numpy as np  # noqa: E402
+from tokenizers import Tokenizer  # noqa: E402
+from tokenizers.models import WordLevel  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "simple")]
@@ -158,6 +162,30 @@ class PartialExclusionTests(unittest.TestCase):
         for j in range(k, len(got) - 1):
             with self.subTest(segment=j):
                 self.assertTrue(ovl.verify_segment(str(self.prep), fork, got, j))
+
+    def test_loo_eval_refuses_ranges_that_are_not_whole_documents(self):
+        # loo_eval.py scores whole removed documents. Without this check a range inside one matched no
+        # document, and a range over two put the second in the control pool; neither was an error.
+        self.train(self.root / "run")
+        (self.prep / "tokenizer").mkdir()
+        Tokenizer(WordLevel({"[UNK]": 0}, unk_token="[UNK]")).save(str(self.prep / "tokenizer" / "tokenizer.json"))
+        spec = importlib.util.spec_from_file_location("loo_partial", ROOT / "simple" / "loo_eval.py")
+        loo = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loo)
+        a, b = row(self.prep, 105), row(self.prep, 106)
+        for name, ranges in (("cut", [[a["target_start"] + 4, 4]]),
+                             ("span", [[a["target_start"], a["targets"] + b["targets"]]])):
+            with self.subTest(name):
+                fork, _ = self.fork(1, ranges, name=name)
+                self.train(fork)
+                argv = ["loo_eval.py", "--data", str(self.prep), "--original", str(self.root / "run"),
+                        "--fork", str(fork)]
+                err = io.StringIO()
+                # The runs were trained with this test's RECIPE.
+                with (mock.patch.object(sys, "argv", argv), mock.patch.object(loo.ovl, "RECIPE", RECIPE),
+                      contextlib.redirect_stderr(err), self.assertRaises(SystemExit)):
+                    loo.main()
+                self.assertIn("compares whole removed documents only", err.getvalue())
 
 
 if __name__ == "__main__":
