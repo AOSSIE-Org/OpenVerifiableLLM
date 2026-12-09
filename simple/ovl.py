@@ -647,8 +647,15 @@ def cmd_verify(a):
     else:
         print("WARNING: --no-anchor: the chain is not compared with a timestamped anchor", flush=True)
     report = {"time": time.time(), "environment": environment(), "chain_head": chain[-1]["state"], "checks": checks}
+    # A fork keeps entries 0..K of its source run but only the checkpoints from K on, so its own
+    # segments start at K (the last fork's from_entry). Earlier segments are checked in the source run.
+    first = max((e["fork"]["from_entry"] for e in chain if e["kind"] == "fork"), default=0)
     if a.data:
         check_recipe_and_data(chain, a.data)  # fail before any GPU time is spent
+        inherited = sorted(k for k in a.segment or [] if k < first)
+        if inherited:
+            sys.exit(f"--segment {' '.join(map(str, inherited))}: this fork shares entries 0..{first} with its "
+                     f"source run and has no checkpoints before {first}; verify those segments in the source run")
     env = chain[0].get("environment", {})
     if a.data and env and env != report["environment"]:
         print(f"WARNING: environment differs from training: {env} vs {report['environment']}", flush=True)
@@ -664,9 +671,9 @@ def cmd_verify(a):
         ok = state_digest(model, opt) == chain[0]["state"]
         print(f"initialization: {'MATCH' if ok else 'MISMATCH'}", flush=True)
         report["checks"].append({"initialization": ok})
-        segments = range(len(chain) - 1) if a.all else list(a.segment or [])
+        segments = range(first, len(chain) - 1) if a.all else list(a.segment or [])
         if a.random:
-            pool = [k for k in range(len(chain) - 1) if k not in segments]
+            pool = [k for k in range(first, len(chain) - 1) if k not in segments]
             segments = list(segments) + [pool.pop(secrets.randbelow(len(pool))) for _ in range(min(a.random, len(pool)))]
         for k in sorted(segments):
             report["checks"].append({"segment": [k, k + 1], "match": verify_segment(a.data, run, chain, k)})

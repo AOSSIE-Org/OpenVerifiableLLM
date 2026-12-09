@@ -443,6 +443,29 @@ class ForkBoundaryTests(unittest.TestCase):
             ovl.cmd_fork(self.args(0))
         self.assertFalse(Path(self.args(0).out).exists())
 
+    def verify_fork(self, segment=None, random=0, all_=False):
+        """Run verify on a fork made at entry 1; return the segments it replayed."""
+        a = self.args(1)
+        if not Path(a.out).exists():
+            ovl.cmd_fork(a)
+        fork = ovl.read_chain(a.out)
+        v = argparse.Namespace(run=a.out, data=str(self.data), weights=None, segment=segment, random=random,
+                               all=all_, anchor=None, no_anchor=True)
+        with mock.patch.object(ovl, "check_recipe_and_data"), \
+                mock.patch.object(ovl, "fresh", return_value=(None, None)), \
+                mock.patch.object(ovl, "state_digest", return_value=fork[0]["state"]), \
+                mock.patch.object(ovl, "verify_segment", return_value=True) as replay:
+            ovl.cmd_verify(v)
+        return [c.args[3] for c in replay.call_args_list]
+
+    def test_verify_fork_checks_only_its_own_segments(self):
+        # Entries 0..1 are the source run's; the fork holds ckpt-00001 and ckpt-00002, not ckpt-00000.
+        self.assertEqual(self.verify_fork(all_=True), [1])
+        self.assertEqual(self.verify_fork(random=5), [1])
+        self.assertEqual(self.verify_fork(segment=[1]), [1])
+        with self.assertRaisesRegex(SystemExit, r"--segment 0: .*entries 0\.\.1 .*source run"):
+            self.verify_fork(segment=[0, 1])
+
     def test_missing_recipe_fails_before_creating_output(self):
         (self.run / "recipe.json").unlink()
         with self.assertRaisesRegex(SystemExit, "recipe.*not found"):
