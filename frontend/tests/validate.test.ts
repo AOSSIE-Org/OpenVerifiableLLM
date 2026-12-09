@@ -345,6 +345,13 @@ describe('Evidence Validator', () => {
       rejects(e => { delete e.releaseHashes['ckpt-00012.pt']; }, /lists 37 checkpoints for 38 boundaries/);
     });
 
+    it('fails if the right number of checkpoints does not cover every boundary', () => {
+      rejects(e => {
+        e.releaseHashes['ckpt-00099.pt'] = e.releaseHashes['ckpt-00012.pt'];
+        delete e.releaseHashes['ckpt-00012.pt'];
+      }, /no checkpoint for boundary 12/);
+    });
+
     it('fails if a file the page offers has no hash', () => {
       rejects(e => { delete e.releaseHashes['ovl-23m-chat.gguf']; }, /no hash for ovl-23m-chat\.gguf/);
     });
