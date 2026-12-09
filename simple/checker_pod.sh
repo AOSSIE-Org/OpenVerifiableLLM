@@ -16,7 +16,7 @@ echo "GPU: $GPU"
 case "$GPU" in *"RTX 5090"*) ;; *) echo "WARNING: the run was trained on an RTX 5090; other GPU types are expected to MISMATCH";; esac
 mkdir -p "$WORK" && cd "$WORK"
 pip install -q huggingface_hub 2>&1 | grep -vi warning
-python3 - "$REPO" "$REV" "$RUN_PATH" <<'PY'
+python3 - "$REPO" "$REV" "$RUN_PATH" <<'PY' || { echo "OVL check FAIL: snapshot download failed"; exit 1; }
 import sys
 from huggingface_hub import snapshot_download
 repo, rev, path = sys.argv[1:]
@@ -30,46 +30,93 @@ CODE=pub/$RUN_PATH; [ -d "$CODE/code" ] || CODE=pub/release/simple-run
 sed -i "s|/resolve/main/|/resolve/$REV/|" "$CODE/code/simple/fetch.sh"
 grep -q "/resolve/$REV/" "$CODE/code/simple/fetch.sh" || { echo "OVL check FAIL: could not pin downloads to $REV"; exit 1; }
 cd "$CODE"
+BEFORE_LOCAL=$([ -f "$WORK/hf/$RUN_PATH/local-verifications.jsonl" ] && wc -l < "$WORK/hf/$RUN_PATH/local-verifications.jsonl" || echo 0)
+BEFORE_VERIF=$([ -f "$WORK/hf/$RUN_PATH/verifications.jsonl" ] && wc -l < "$WORK/hf/$RUN_PATH/verifications.jsonl" || echo 0)
 RUN_PATH=$RUN_PATH bash code/simple/verify_segment.sh 2>&1 | tee "$WORK/verify.log"
+VERIFY_RC=${PIPESTATUS[0]}
 # The anchor's timestamp check needs openssl and the system CA certificates.
 command -v openssl >/dev/null && [ -f /etc/ssl/certs/ca-certificates.crt ] || { apt-get update -qq && apt-get install -y -qq openssl ca-certificates; } >/dev/null
-python3 - "$WORK/hf/$RUN_PATH" "$WORK/pub/$RUN_PATH" "$GPU" "$REV" <<'PY'
-import hashlib, json, os, shutil, subprocess, sys, time
-run, pub, gpu, rev = sys.argv[1:]
-# Pinned release verifiers write to verifications.jsonl; the repository verifier writes to local-verifications.jsonl.
-results_file = f"{run}/local-verifications.jsonl" if os.path.exists(f"{run}/local-verifications.jsonl") else f"{run}/verifications.jsonl"
+python3 - "$WORK/hf/$RUN_PATH" "$WORK/pub/$RUN_PATH" "$GPU" "$REV" "$VERIFY_RC" "$BEFORE_LOCAL" "$BEFORE_VERIF" <<'PY'
+import hashlib, json, os, shutil, subprocess, sys, tempfile, time, urllib.request
+from pathlib import Path
+
+run, pub, gpu, rev = sys.argv[1:5]
+verify_rc, before_local, before_verif = (int(x) for x in sys.argv[5:8])
+
+def read_new_record(run_dir, prev_local, prev_verif):
+    for name, prev in (("local-verifications.jsonl", prev_local), ("verifications.jsonl", prev_verif)):
+        path = Path(run_dir) / name
+        if path.is_file():
+            lines = path.read_text(encoding="utf-8").splitlines()
+            if len(lines) > prev:
+                return json.loads(lines[-1])
+    return None
+
 try:
-    r = json.loads(open(results_file).read().splitlines()[-1])
-except (OSError, IndexError):
-    sys.exit("\nno result recorded; see the log above")
+    r = read_new_record(run, before_local, before_verif)
+except (OSError, json.JSONDecodeError) as err:
+    sys.exit(f"\nOVL check FAIL: could not read verification record ({err})")
+if r is None:
+    sys.exit(f"\nOVL check FAIL: verify_segment exited {verify_rc} with no new result recorded; see the log above")
 
 # The checked record must be the one the release anchored and timestamped.
-chain = [json.loads(l) for l in open(f"{run}/chain.jsonl").read().splitlines()]
+with open(f"{run}/chain.jsonl", encoding="utf-8") as fh:
+    chain = [json.loads(l) for l in fh.read().splitlines()]
 head = hashlib.sha256(json.dumps(chain[-1], sort_keys=True).encode()).hexdigest()
 try:
-    anchor = json.load(open(f"{pub}/anchor.json"))
+    with open(f"{pub}/anchor.json", encoding="utf-8") as fh:
+        anchor = json.load(fh)
     anchored = (len(chain), head) == (anchor["chain_entries"], anchor["chain_head_sha256"])
 except (OSError, KeyError, ValueError):
     anchored = False
 print(f"\nanchor: chain head {head[:16]}… {'MATCH' if anchored else 'MISMATCH or missing'} ({len(chain)} entries)")
 
-# The anchor's DigiCert timestamp (RFC 3161), against the system CA store.
 ca = next((p for p in ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt") if os.path.exists(p)), None)
-tsr = f"{pub}/anchor.digicert.tsr"
-if shutil.which("openssl") and ca and os.path.exists(tsr):
-    v = subprocess.run(["openssl", "ts", "-verify", "-in", tsr, "-data", f"{pub}/anchor.json", "-CAfile", ca],
-                       capture_output=True, text=True)
-    stamped = "Verification: OK" in v.stdout
-    stamp = "timestamp OK" if stamped else "timestamp FAILED"
-else:
-    stamped, stamp = False, "timestamp NOT CHECKED (no openssl, CA bundle or .tsr)"
-print(f"anchor: DigiCert {stamp}")
+openssl = shutil.which("openssl")
 
-segs = [c for c in r["checks"] if "segment" in c]
-result = "PASS" if r["result"] == "PASS" and segs and anchored and stamped else "FAIL"
+def verify_tsr(tsr_path, trust_args):
+    v = subprocess.run(
+        ["openssl", "ts", "-verify", "-in", tsr_path, "-data", f"{pub}/anchor.json", *trust_args],
+        capture_output=True, text=True,
+    )
+    ok = "Verification: OK" in v.stdout
+    return ok, ("timestamp OK" if ok else "timestamp FAILED")
+
+digi_tsr = f"{pub}/anchor.digicert.tsr"
+if openssl and ca and os.path.exists(digi_tsr):
+    digi_ok, digi_msg = verify_tsr(digi_tsr, ["-CAfile", ca])
+else:
+    digi_ok, digi_msg = False, "timestamp NOT CHECKED (no openssl, CA bundle or .tsr)"
+print(f"anchor: DigiCert {digi_msg}")
+
+free_tsr = f"{pub}/anchor.freetsa.tsr"
+if openssl and os.path.exists(free_tsr):
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            ca_pem = Path(d) / "cacert.pem"
+            tsa_crt = Path(d) / "tsa.crt"
+            for url, dest in (
+                ("https://freetsa.org/files/cacert.pem", ca_pem),
+                ("https://freetsa.org/files/tsa.crt", tsa_crt),
+            ):
+                dest.write_bytes(urllib.request.urlopen(url, timeout=30).read())
+            free_ok, free_msg = verify_tsr(free_tsr, ["-CAfile", str(ca_pem), "-untrusted", str(tsa_crt)])
+    except (OSError, ValueError):
+        free_ok, free_msg = False, "timestamp NOT CHECKED (FreeTSA cert fetch failed)"
+else:
+    free_ok, free_msg = False, "timestamp NOT CHECKED (no openssl or .tsr)"
+print(f"anchor: FreeTSA {free_msg}")
+
+stamped = digi_ok and free_ok
+stamp = "timestamp OK" if stamped else f"DigiCert {digi_msg}, FreeTSA {free_msg}"
+
+segs = [c for c in r.get("checks", []) if "segment" in c]
+result = "PASS" if verify_rc == 0 and r.get("result") == "PASS" and segs and anchored and stamped else "FAIL"
+torch_ver = r.get("environment", {}).get("torch", "unknown")
 print("\n===== paste this line =====")
 print(f"OVL check {result}: " + ", ".join(f"segment {c['segment'][0]} {'MATCH' if c['match'] else 'MISMATCH'}" for c in segs)
-      + f" | anchor {'MATCH' if anchored else 'MISMATCH'}, {stamp} | {gpu} | torch {r['environment']['torch']}"
+      + f" | anchor {'MATCH' if anchored else 'MISMATCH'}, {stamp} | {gpu} | torch {torch_ver}"
       + f" | final state {r['chain_head'][:12]} | release {rev[:8]} | {time.strftime('%Y-%m-%d', time.gmtime())}")
 print("============================\nDone. Terminate this pod now so it stops billing.")
+sys.exit(0 if result == "PASS" else 1)
 PY
