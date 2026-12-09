@@ -22,6 +22,7 @@ see [verify](../docs/verify.md).
 | Estimate the cost of a bigger model | `python simple/bench_sizes.py --data PREP` | RTX 5090 |
 | Run the model in Ollama | `ollama run ryoari/openverifiablellm`, or build it yourself ([below](#run-the-model-in-ollama)) | any CPU |
 | Sign or verify a check receipt | `python simple/receipt.py verify RECEIPT.json --anchor RUN/anchor.json --rounds ROUNDS.json` | any CPU |
+| List every registered check of a release | `python simple/checkers.py ledger --anchor RUN/anchor.json --rounds ROUNDS.json --receipts DIR` | any CPU |
 
 `RUN` is a run directory (`chain.jsonl`, `recipe.json`, models, `ckpt-*.pt`). `PREP` is the prepared
 data directory, `prepared/8de1d600…` in the
@@ -57,6 +58,7 @@ silently reduces the requested sample size.
 | [`export_safetensors.py`](export_safetensors.py) | Exports a released model to safetensors with every weight unchanged; `verify --weights` accepts the result |
 | [`export_gguf.py`](export_gguf.py), [`Modelfile`](Modelfile) | Export a released model to GGUF for llama.cpp and Ollama, and the Ollama build file with the training chat format |
 | [`receipt.py`](receipt.py) | Check receipts (roadmap item 6): `keygen`, `derive` the segments a drand round, the release and the checker's key give, `sign` the result from a `verify` report, and `verify` a receipt. VALID means the round's signature matches a rounds file you supply. The checker still chooses the round and the key, so it can try them until one draws the segment it wants |
+| [`checkers.py`](checkers.py) | Registered checks (roadmap item 6): `register` a key and m checks by a pull request adding `checkers/KEY_FP.json`; its merge time picks the drand round. `ledger` lists every registered check as MATCH, MISMATCH, CONFLICT, PENDING or MISSING (no receipt 14 days after the merge), and bounds the forged segments the independent MATCHes could miss |
 
 ## Requirements
 
