@@ -144,7 +144,7 @@ def select(seed, n, k):
 
 
 def _check_bounds(rnd, j, k, n):
-    if not all(type(x) is int for x in (rnd, j, k)) or not 1 <= rnd < 2**64 or j < 1 or not 1 <= k <= n:
+    if not all(type(x) is int for x in (rnd, j, k)) or not 1 <= rnd < 2**64 or not 1 <= j < 2**64 or not 1 <= k <= n:
         raise Invalid(f"bad round {rnd!r}, j={j!r} or k={k!r} (k must be 1..{n})")
 
 

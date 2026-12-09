@@ -90,6 +90,15 @@ def test_segment_the_round_did_not_draw_fails(key, tmp_path):
         receipt.verify_receipt(receipt.seal(key, receipt.STATEMENT_TYPE, st), ANCHOR, rounds=ROUNDS)
 
 
+def test_round_or_j_outside_u64_fails_cleanly(key, tmp_path):
+    st = statement(receipt.sign_receipt(key, ANCHOR, ROUND, SIG, report(tmp_path, drawn(key))))
+    for field, value in (("j", 0), ("j", 2**64), ("round", 2**64), ("j", True)):  # seed_for packs j in 8 bytes
+        bad = json.loads(json.dumps(st))
+        bad["predicate"]["challenge"][field] = value
+        with pytest.raises(receipt.Invalid, match="bad round"):
+            receipt.verify_receipt(receipt.seal(key, receipt.STATEMENT_TYPE, bad), ANCHOR, rounds=ROUNDS)
+
+
 def test_rounds_file_with_another_signature_fails(key, tmp_path):
     env = receipt.sign_receipt(key, ANCHOR, ROUND, SIG, report(tmp_path, drawn(key)))
     with pytest.raises(receipt.Invalid, match="differs from the rounds file"):
