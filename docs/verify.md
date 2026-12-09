@@ -53,6 +53,8 @@ not check the anchor.
 The exclusion fork (`release/unlearning-3i-atlas/`) has its own anchor, timestamped on 2026-10-31
 14:28:00 UTC. That is later than the main run's, because the fork was anchored after the release. The
 same command in that folder gives `chain head MATCH (39 entries)` and `MATCH chain entry 38`.
+The fork holds only checkpoints 30–38, so for a fork `--all` and `--random` choose from its own
+segments (30–37). Segments 0–29 are the main run's: check them in `release/simple-run/`.
 
 `verify` appends its local result to `local-verifications.jsonl` in the run folder, so the published
 `verifications.jsonl` (one MATCH/MISMATCH line per segment) is left unchanged. With the prepared data (`--data PREP`), `verify` also checks that its own recipe is the one
