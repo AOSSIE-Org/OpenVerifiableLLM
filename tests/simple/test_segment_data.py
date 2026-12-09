@@ -135,6 +135,12 @@ class SegmentDataTests(unittest.TestCase):
         other["phases"]["wikipedia"]["files"]["mask.u8"]["bytes"] += 1
         with self.assertRaisesRegex(sd.Invalid, "wikipedia files are not the ones"):
             sd.fetch(self.chain, other, 0, str(self.prep), self.root / "y")
+        for chunk in (0, -64, 63, 64.0, True):  # checks nothing, divides by zero, or splits a token
+            other = {**self.man, "chunk_bytes": chunk}
+            with self.subTest(chunk=chunk), self.assertRaisesRegex(sd.Invalid, "positive even number"):
+                sd.fetch(self.chain, other, 0, str(self.prep), self.root / "z")
+            with self.subTest(chunk=chunk), self.assertRaisesRegex(sd.Invalid, "positive even number"):
+                sd.manifest(self.prep, chunk)
         (self.prep / "conversation" / "mask.u8").write_bytes(b"\1")
         with self.assertRaisesRegex(sd.Invalid, "conversation/mask.u8 is not the file"):
             sd.manifest(self.prep, CHUNK)

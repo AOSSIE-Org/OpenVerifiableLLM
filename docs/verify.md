@@ -107,10 +107,14 @@ downloads only those bytes. It checks every 16 MiB chunk against a manifest of c
 `verify` runs unchanged on the result:
 
 ```bash
-HF=https://huggingface.co/datasets/AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence/resolve/REV
-python simple/segment_data.py fetch --run RUN --manifest MANIFEST.json --segment 8 \
-    --source $HF/prepared/8de1d60065b1e8e084c31c202e47367f28c8b89f11b4e895873f775bc0f7ba68 --out SLICE
-python simple/ovl.py verify --data SLICE --run RUN --segment 8
+REPO=AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence
+REV=96dc282a9803616c6b30bb31bfc3a0b91a7191e6   # the revision checker_pod.sh checks
+# the record and the one checkpoint segment 8 starts from
+python -c "from huggingface_hub import snapshot_download as d; d('$REPO', repo_type='dataset', revision='$REV', local_dir='pub', allow_patterns=['release/simple-run/*.json*', 'release/simple-run/anchor.*', 'release/simple-run/ckpt-00008.pt'])"
+RUN=pub/release/simple-run
+python simple/segment_data.py fetch --run $RUN --manifest MANIFEST.json --segment 8 --out SLICE \
+    --source https://huggingface.co/datasets/$REPO/resolve/$REV/prepared/8de1d60065b1e8e084c31c202e47367f28c8b89f11b4e895873f775bc0f7ba68
+python simple/ovl.py verify --data SLICE --run $RUN --segment 8
 ```
 
 The release doesn't publish a manifest yet. Anyone with the full data builds one with

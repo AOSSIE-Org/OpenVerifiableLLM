@@ -39,8 +39,16 @@ def sha(b):
     return hashlib.sha256(b).hexdigest()
 
 
+def chunk_size(n):
+    """A chunk is a positive, even number of bytes, so a written tokens.u16 always holds whole tokens."""
+    if type(n) is not int or n <= 0 or n % 2:
+        raise Invalid(f"chunk size must be a positive even number of bytes, not {n!r}")
+    return n
+
+
 def manifest(data, chunk=CHUNK):
     """Chunk hashes of every prepared stream file, checked against each phase's stream.json."""
+    chunk_size(chunk)
     data, phases = Path(data), {}
     for phase in PHASES:
         stream = (data / phase / "stream.json").read_bytes()
@@ -122,6 +130,7 @@ def fetch(chain, man, k, source, out):
     """Write the prepared data segment k reads into out; return bytes fetched."""
     if man.get("schema") != SCHEMA or set(man.get("phases", {})) != set(PHASES):
         raise Invalid("not a segment-data manifest")
+    chunk_size(man.get("chunk_bytes"))
     if not 0 <= k < len(chain) - 1:
         raise Invalid(f"segment {k} out of range: this chain has {len(chain) - 1} segments")
     s = Slice(man, Source(source), out)
