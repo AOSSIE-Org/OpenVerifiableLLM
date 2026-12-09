@@ -217,6 +217,15 @@ def test_campaign_checks_draw_distinct_segments_from_one_round(tmp_path):
     assert out["bound"]["max_forged_segments"] == checkers.max_forged(37, [3, 1])
 
 
+def test_a_campaign_does_not_re_roll_a_registration_merged_before_it(tmp_path, key):
+    # The key registered before the campaign file was merged, so its own round may be public already.
+    before = reg(key, merged_at=MERGED - 2 * DAY)
+    out = checkers.ledger(ANCHOR, [before], [], ROUNDS, MERGED, {fp_of(key)}, campaign=campaign())
+    k = out["keys"][0]
+    assert (k["campaign"], k["round"], k["checks"][0]["position"]) == (False, checkers.round_for(MERGED - 2 * DAY), None)
+    assert out["campaign"]["positions"] == 0
+
+
 def test_a_campaign_merged_after_its_close_is_ignored(tmp_path, key):
     out = checkers.ledger(ANCHOR, [reg(key)], [signed(key, tmp_path)], ROUNDS, MERGED, {fp_of(key)},
                           campaign=campaign(merged_at=MERGED))

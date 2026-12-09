@@ -24,14 +24,15 @@ Rules:
   release, and its round, j and k are the registered ones.
 
 Campaign (optional, one per release): a maintainer merges checkers/campaigns/ANCHOR_SHA256.json,
-{"schema", "release", "close": UNIX_TIME}, before that close time. Every registration merged before
-the close joins it, so independent checkers stop drawing the same segments:
+{"schema", "release", "close": UNIX_TIME}, before that close time. Every registration merged after the
+campaign file and before the close joins it, so independent checkers stop drawing the same segments:
 - Round: R is the first drand round after close + 60 s, for every check in the campaign.
 - Positions: the campaign's checks are listed by (merged_at, key_fp, j), and each takes the next k
   entries of one permutation of all segments that R seeds (receipt.campaign_segments). Positions are
   fixed at the close, before R exists, so nobody can steer which segments honest checkers get.
 - Deadline: 14 days after the close.
-- Registrations merged after the close draw on their own, as above.
+- Registrations merged before the campaign file or after the close draw on their own, as above. An
+  earlier registration's draw may already be public, so a campaign must not be able to re-roll it.
 """
 import argparse
 import base64
@@ -194,7 +195,7 @@ def ledger(anchor_path, regs, receipts, rounds, now, independent=(), alpha=0.05,
     keys, rejected, needed, bls, close, rands = {}, [], set(), [], None, {}
     if campaign:
         try:
-            close = read_campaign(campaign, release)
+            close, opened = read_campaign(campaign, release), campaign["merged_at"]
         except Invalid as e:
             rejected.append({"campaign": campaign["commit"], "reason": str(e)})
     for reg in regs:
@@ -205,7 +206,7 @@ def ledger(anchor_path, regs, receipts, rounds, now, independent=(), alpha=0.05,
             continue
         if body is None:
             continue
-        joined = close is not None and reg["merged_at"] < close
+        joined = close is not None and opened < reg["merged_at"] < close
         r = round_for(close if joined else reg["merged_at"])
         if r not in rands:
             rands[r] = None
