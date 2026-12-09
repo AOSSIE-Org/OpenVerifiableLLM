@@ -134,6 +134,8 @@ def fetch(chain, man, k, source, out):
     if not 0 <= k < len(chain) - 1:
         raise Invalid(f"segment {k} out of range: this chain has {len(chain) - 1} segments")
     s = Slice(man, Source(source), out)
+    if not s.source.url and Path(out).resolve() == Path(source).resolve():  # resolve() follows symlinks
+        raise Invalid("--out is the --source directory: fetching into it would cut its documents.jsonl")
     for phase in PHASES:  # verify reads both stream.json files: their hashes are in entry 0
         stream = s.source.read(f"{phase}/stream.json")
         if sha(stream) != chain[0]["data"][phase] or man["phases"][phase]["stream_json_sha256"] != chain[0]["data"][phase]:

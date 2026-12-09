@@ -145,6 +145,21 @@ class SegmentDataTests(unittest.TestCase):
         with self.assertRaisesRegex(sd.Invalid, "conversation/mask.u8 is not the file"):
             sd.manifest(self.prep, CHUNK)
 
+    def test_out_must_not_be_the_local_source(self):
+        before = {p: p.read_bytes() for p in self.prep.rglob("*") if p.is_file()}
+        k = next(k for k in range(len(self.chain) - 1) if self.chain[k + 1]["kind"] == "progress")
+        aliases = [str(self.prep), str(self.prep / "wikipedia" / "..")]
+        link = self.root / "link"
+        try:
+            link.symlink_to(self.prep, target_is_directory=True)
+            aliases.append(str(link))
+        except OSError:  # Windows without the symlink privilege
+            pass
+        for out in aliases:
+            with self.subTest(out=out), self.assertRaisesRegex(sd.Invalid, "--out is the --source directory"):
+                sd.fetch(self.chain, self.man, k, str(self.prep), out)
+        self.assertEqual({p: p.read_bytes() for p in self.prep.rglob("*") if p.is_file()}, before)
+
     def test_manifest_check_recomputes_it(self):
         path = self.root / "manifest.json"
         self.assertEqual(sd.main(["manifest", "--data", str(self.prep), "--out", str(path), "--chunk-bytes", "64"]), 0)
