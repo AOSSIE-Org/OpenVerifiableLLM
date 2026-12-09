@@ -44,6 +44,7 @@ silently reduces the requested sample size.
 | [`verify_segment.sh`](verify_segment.sh) | Downloads the release's data, record and the needed checkpoints, then checks `K` random segments (or `SEGMENTS="7 8"`) |
 | [`checker_pod.sh`](checker_pod.sh) | One-click check for a fresh RTX 5090 pod: fetches the release code at a pinned revision, runs `verify_segment.sh`, prints one result line to share |
 | [`checker_template.md`](checker_template.md) | The description and start command of the public RunPod template |
+| [`beacon.py`](beacon.py) | drand quicknet rounds for roadmap item 6: maps rounds to times, fetches a round, and checks its BLS signature offline when `py_ecc` is installed (`--require-bls` fails without it) |
 | [`run_full.sh`](run_full.sh) | Whole production loop on one pod: bench, train, spot-check segments, chat sample. Re-running resumes |
 | [`follow.sh`](follow.sh) | Runs on a second pod during training: mirrors every checkpoint off the training pod and checks each segment as it closes |
 | [`fetch.sh`](fetch.sh) | Parallel ranged downloads from the release dataset; sourced by the other scripts |
@@ -54,7 +55,6 @@ silently reduces the requested sample size.
 | [`review_ckpt.py`](review_ckpt.py) | Inspects checkpoints before publication: exact hashes, zip members, restricted load, allowed strings |
 | [`export_safetensors.py`](export_safetensors.py) | Exports a released model to safetensors with every weight unchanged; `verify --weights` accepts the result |
 | [`export_gguf.py`](export_gguf.py), [`Modelfile`](Modelfile) | Export a released model to GGUF for llama.cpp and Ollama, and the Ollama build file with the training chat format |
-| [`beacon.py`](beacon.py) | drand quicknet rounds for roadmap item 6: maps rounds to times, fetches a round, and checks its BLS signature offline when `py_ecc` is installed (`--require-bls` fails without it) |
 
 ## Requirements
 
