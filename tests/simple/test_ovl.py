@@ -449,6 +449,57 @@ class ForkBoundaryTests(unittest.TestCase):
             ovl.cmd_fork(self.args(0))
         self.assertFalse(Path(self.args(0).out).exists())
 
+    def test_corrupt_or_mismatched_source_checkpoint_fails_before_creating_output(self):
+        torch.save(["not", "a", "dict"], self.run / "ckpt-00000.pt")
+        with self.assertRaisesRegex(SystemExit, "malformed"):
+            ovl.cmd_fork(self.args(0))
+        self.assertFalse(Path(self.args(0).out).exists())
+
+        torch.save({"control": {**self.chain[0]["control"], "cursor": 999}}, self.run / "ckpt-00000.pt")
+        with self.assertRaisesRegex(SystemExit, "control differs"):
+            ovl.cmd_fork(self.args(0))
+        self.assertFalse(Path(self.args(0).out).exists())
+
+        torch.save({"control": self.chain[0]["control"], "model": tiny_state(99)}, self.run / "ckpt-00000.pt")
+        with self.assertRaisesRegex(SystemExit, "weights differ"):
+            ovl.cmd_fork(self.args(0))
+        self.assertFalse(Path(self.args(0).out).exists())
+
+    def test_verify_segment_fork_validates_source_checkpoint(self):
+        tiny_recipe = {
+            **ovl.RECIPE,
+            "context": 4,
+            "batch_size": 2,
+            "model": {"attn_impl": "manual", "dropout": 0, "embed_dim": 8,
+                      "max_seq_len": 4, "num_heads": 2, "num_layers": 1, "vocab_size": 16},
+        }
+        with mock.patch.object(ovl, "RECIPE", tiny_recipe):
+            model, opt = ovl.fresh()
+            ctl0 = ovl.initial_control()
+            fork_ctl = {**ctl0, "exclude": {"wikipedia": [[10, 3]]}}
+            e0 = {
+                "index": 0, "kind": "initial", "control": ctl0,
+                "state": ovl.state_digest(model, opt), "model": ovl.model_digest(model.state_dict()),
+                "previous": None, "time": 0,
+            }
+            e1 = {
+                "index": 1, "kind": "fork", "control": fork_ctl,
+                "state": e0["state"], "model": e0["model"],
+                "previous": link(e0), "time": 0,
+            }
+            vrun = self.root / "vfork"
+            vrun.mkdir()
+            write_chain(vrun, [e0, e1])
+            torch.save({"control": ctl0, "model": model.state_dict(), "opt": opt.state_dict()}, vrun / "ckpt-00000.pt")
+            torch.save({"control": fork_ctl, "model": model.state_dict(), "opt": opt.state_dict()}, vrun / "ckpt-00001.pt")
+
+            self.assertTrue(ovl.verify_segment(str(self.data), str(vrun), [e0, e1], 0))
+
+            tampered = {k: (v + 1.0 if k == "transformer.wte.weight" else v) for k, v in model.state_dict().items()}
+            torch.save({"control": ctl0, "model": tampered, "opt": opt.state_dict()}, vrun / "ckpt-00000.pt")
+            with self.assertRaisesRegex(SystemExit, "checkpoint 0 weights differ"):
+                ovl.verify_segment(str(self.data), str(vrun), [e0, e1], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
