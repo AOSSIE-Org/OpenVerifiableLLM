@@ -231,6 +231,11 @@ class WeightsMatchTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.verify(self.states[1])
 
+    def test_training_checkpoint_or_empty_dict_is_not_a_state_dict(self):
+        for obj in ({"control": {}, "model": self.states[3], "opt": {}}, {}):
+            with self.assertRaisesRegex(SystemExit, "is not a model state dict"):
+                self.verify(obj)
+
     def test_base_weights_match_although_transition_repeats_them(self):
         # The phase change records the base model's digest again, so the last match is the transition.
         kinds = ("initial", "progress", "base", "transition", "final")
@@ -274,11 +279,6 @@ class WeightsMatchTests(unittest.TestCase):
         report = json.loads((self.run / "local-verifications.jsonl").read_text().splitlines()[-1])
         self.assertEqual(report["result"], "FAIL")
         self.assertIsNone(report["checks"][0]["chain_entry"])
-
-    def test_training_checkpoint_or_empty_dict_is_not_a_state_dict(self):
-        for obj in ({"control": {}, "model": self.states[3], "opt": {}}, {}):
-            with self.assertRaisesRegex(SystemExit, "is not a model state dict"):
-                self.verify(obj)
 
 
 class TrainResumeTests(unittest.TestCase):
