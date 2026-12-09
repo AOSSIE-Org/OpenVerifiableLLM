@@ -55,7 +55,7 @@ silently reduces the requested sample size.
 | [`review_ckpt.py`](review_ckpt.py) | Inspects checkpoints before publication: exact hashes, zip members, restricted load, allowed strings |
 | [`export_safetensors.py`](export_safetensors.py) | Exports a released model to safetensors with every weight unchanged; `verify --weights` accepts the result |
 | [`export_gguf.py`](export_gguf.py), [`Modelfile`](Modelfile) | Export a released model to GGUF for llama.cpp and Ollama, and the Ollama build file with the training chat format |
-| [`receipt.py`](receipt.py) | Check receipts (roadmap item 6): `keygen`, `derive` the segment a drand round assigns, `sign` the result from a `verify` report, and `verify` a receipt. VALID means the round's signature matches a rounds file you supply |
+| [`receipt.py`](receipt.py) | Check receipts (roadmap item 6): `keygen`, `derive` the segments a drand round, the release and the checker's key give, `sign` the result from a `verify` report, and `verify` a receipt. VALID means the round's signature matches a rounds file you supply. The checker still chooses the round and the key, so it can try them until one draws the segment it wants |
 
 ## Requirements
 

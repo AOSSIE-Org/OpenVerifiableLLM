@@ -1,6 +1,6 @@
 """Signed check receipts (roadmap item 6): an in-toto Statement v1 in a DSSE envelope, signed with
-the checker's Ed25519 key. The checked segments are derived from a drand round, the release and
-the checker's key, so a checker can't pick them.
+the checker's Ed25519 key. The checked segments are derived from a drand round, the release, the
+checker's key and j.
 
   python simple/receipt.py keygen --out ~/.ovl/checker.key
   python simple/receipt.py derive --anchor RUN/anchor.json --key-fp KEY_FP --round R --signature SIG_HEX
@@ -10,8 +10,8 @@ the checker's key, so a checker can't pick them.
 Limits of this first version:
 - VALID means the round's signature equals the one in ROUNDS.json ({"round": "signature hex"}).
   verify does not check that file against drand.
-- The checker chooses the round. Until checks are registered before the round exists, a checker
-  could try rounds until one draws the segment they want.
+- The checker chooses the round and the key. Until checks are registered before the round exists,
+  a checker could try rounds or keys until one draws the segment they want.
 """
 import argparse
 import base64
@@ -155,7 +155,10 @@ def release_of(anchor_path):
         data = path.read_bytes()
     except OSError as e:
         raise Invalid(f"cannot read anchor {path}: {e.strerror}") from None
-    a = _read_json(path, "anchor")
+    try:
+        a = json.loads(data)  # the bytes hashed below, not a second read of the path
+    except ValueError as e:
+        raise Invalid(f"cannot read anchor {path}: {e}") from None
     if not isinstance(a, dict) or type(a.get("chain_entries")) is not int or a["chain_entries"] < 2 \
             or not _is_hex64(a.get("chain_head_sha256")):
         raise Invalid(f"{path} is not an anchor file (chain_entries, chain_head_sha256)")
