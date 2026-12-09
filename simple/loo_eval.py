@@ -103,8 +103,11 @@ def main():
             result[name] = {"completions": {q: complete(model, tokenizer, "What is 3I/ATLAS?", chat=True) for q in ["chat"]}}
             del model
     ob, fb = (torch.load(models[n], map_location="cpu", weights_only=True) for n in ("original_base", "fork_base"))
-    diff = sum(float((ob[k].float() - fb[k].float()).norm() ** 2) for k in ob) ** 0.5
-    norm = sum(float(ob[k].float().norm() ** 2) for k in ob) ** 0.5
+    # lm_head.weight is tied to transformer.wte.weight (load() ties them too), so a state dict holds the
+    # embedding twice. Count each parameter once, or the embedding outweighs every other layer.
+    keys = [k for k in ob if k != "lm_head.weight"]
+    diff = sum(float((ob[k].float() - fb[k].float()).norm() ** 2) for k in keys) ** 0.5
+    norm = sum(float(ob[k].float().norm() ** 2) for k in keys) ** 0.5
     result["base_weight_relative_distance"] = round(diff / norm, 6)
     for name in ("original_base", "fork_base"):
         result[name]["removed_minus_control"] = [round(x - result[name]["control_loss_mean"], 4) for x in result[name]["removed_loss"]]
