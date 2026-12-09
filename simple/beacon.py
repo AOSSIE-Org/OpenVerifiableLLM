@@ -33,7 +33,7 @@ def next_round(t):
 
 def round_time(r):
     """Unix time at which round r starts."""
-    if not 1 <= r < 2**64:
+    if type(r) is not int or not 1 <= r < 2**64:
         raise ValueError(f"bad round {r!r}")
     return GENESIS + (r - 1) * PERIOD
 
@@ -70,8 +70,10 @@ def verify_round(r, signature_hex, require_bls=False):
     return rand, True
 
 
-def fetch_round(r, relays=RELAYS, timeout=20):
-    """Round r from the first relay that answers it. The signature still needs verify_round."""
+def fetch_round(r, relays=RELAYS, timeout=20, require_bls=False):
+    """Round r from the first relay whose answer passes verify_round; a relay that answers another
+    round or a signature that fails the check is skipped."""
+    round_time(r)
     errors = []
     for relay in relays:
         try:
@@ -79,10 +81,14 @@ def fetch_round(r, relays=RELAYS, timeout=20):
                 body = json.loads(f.read())
             if body.get("round") != r:
                 raise ValueError(f"answered round {body.get('round')!r}")
-            sig = bytes.fromhex(body["signature"])
-            return {"round": r, "signature": sig.hex(), "randomness": hashlib.sha256(sig).hexdigest()}
+            sig = body["signature"]
+            rand, bls_ok = verify_round(r, sig, require_bls)
+        except RuntimeError:  # py_ecc is missing: no relay can do better
+            raise
         except Exception as e:
             errors.append(f"{relay}: {e}")
+            continue
+        return {"round": r, "signature": bytes.fromhex(sig).hex(), "randomness": rand.hex(), "bls_verified": bls_ok}
     raise OSError(f"could not fetch drand round {r}: " + "; ".join(errors))
 
 
@@ -98,12 +104,11 @@ def main(argv=None):
     if a.round is None:
         p.error("give a ROUND or --at")
     try:
-        sig = fetch_round(a.round)["signature"]
-        rand, bls_ok = verify_round(a.round, sig, require_bls=a.require_bls)
+        got = fetch_round(a.round, require_bls=a.require_bls)
     except (ValueError, OSError, RuntimeError) as e:
         print(f"round {a.round}: INVALID ({e})", file=sys.stderr)
         return 1
-    print(json.dumps({"round": a.round, "signature": sig, "randomness": rand.hex(), "bls_verified": bls_ok}))
+    print(json.dumps(got))
     return 0
 
 
