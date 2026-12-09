@@ -30,16 +30,38 @@ while true; do
     --include '*-model.pt' --exclude '*' "$TRAIN:$REMOTE_RUN/" "$MIRROR/" || { sleep 60; continue; }
   if $SSH "${TRAIN}" cat "$REMOTE_RUN/chain.jsonl" > "$MIRROR/chain.tmp" 2>/dev/null; then
     python3 - "$MIRROR" <<'PY'
-import json, os, sys
-d = sys.argv[1]
-good = []
-for line in open(f"{d}/chain.tmp"):
-    try:
-        json.loads(line); good.append(line if line.endswith("\n") else line + "\n")
-    except ValueError:
-        break
-open(f"{d}/chain.part", "w").writelines(good)
-os.replace(f"{d}/chain.part", f"{d}/chain.jsonl")
+import hashlib, json, os, sys
+from pathlib import Path
+
+d = Path(sys.argv[1])
+good, raw_good = [], []
+with (d / "chain.tmp").open(encoding="utf-8") as fh:
+    for raw in fh:
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            break
+        want = hashlib.sha256(json.dumps(good[-1], sort_keys=True).encode()).hexdigest() if good else None
+        if not isinstance(entry, dict) or entry.get("index") != len(good) or entry.get("previous") != want:
+            break
+        good.append(entry)
+        raw_good.append(raw if raw.endswith("\n") else raw + "\n")
+
+chain_path = d / "chain.jsonl"
+existing = []
+if chain_path.is_file():
+    with chain_path.open(encoding="utf-8") as fh:
+        existing = [json.loads(line) for line in fh if line.strip()]
+
+if good and len(good) >= len(existing) and good[:len(existing)] == existing:
+    part = d / "chain.part"
+    with part.open("w", encoding="utf-8") as fh:
+        fh.writelines(raw_good)
+    os.replace(part, chain_path)
+elif existing and len(good) < len(existing):
+    print(f"chain.tmp truncated ({len(good)} < {len(existing)}), keeping local chain.jsonl", flush=True)
+elif existing:
+    print("chain.tmp diverges from local chain.jsonl, keeping local copy", flush=True)
 PY
   fi
   [ -f "$MIRROR/chain.jsonl" ] || { sleep 60; continue; }
@@ -57,8 +79,18 @@ PY
       echo "segment $k: verifier error, retrying later" | tee -a "$WORK/follow.log"
     fi
   done
-  if tail -n 1 "$MIRROR/chain.jsonl" | grep -q '"kind": "final"' && [ "$(wc -l < "$WORK/segments.txt")" -ge $((n - 1)) ]; then
-    echo "all $((n - 1)) segments checked: $(grep -c " MATCH$" "$WORK/segments.txt") MATCH, $(grep -c " MISMATCH$" "$WORK/segments.txt") MISMATCH"
+  is_final=$(python3 -c 'import json,sys; lines=open(sys.argv[1],encoding="utf-8").read().splitlines(); print("1" if lines and json.loads(lines[-1]).get("kind")=="final" else "0")' "$MIRROR/chain.jsonl")
+  if [ "$is_final" = "1" ] && [ "$n" -ge 2 ] && [ "$(wc -l < "$WORK/segments.txt")" -ge $((n - 1)) ]; then
+    weights_fail=0
+    for w in "$MIRROR/base-model.pt" "$MIRROR/conversation-model.pt"; do
+      if [ -f "$w" ]; then
+        python simple/ovl.py verify --run "$MIRROR" --weights "$w" --no-anchor 2>&1 | tee -a "$WORK/follow.log" || weights_fail=1
+      fi
+    done
+    matches=$(grep -c " MATCH$" "$WORK/segments.txt" || true)
+    mismatches=$(grep -c " MISMATCH$" "$WORK/segments.txt" || true)
+    echo "all $((n - 1)) segments checked: $matches MATCH, $mismatches MISMATCH"
+    [ "$mismatches" -eq 0 ] && [ "$weights_fail" -eq 0 ] || exit 1
     break
   fi
   sleep 120
