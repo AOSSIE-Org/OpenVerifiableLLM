@@ -482,14 +482,37 @@ class BenchTests(unittest.TestCase):
 
 
 class ForkBoundaryTests(unittest.TestCase):
+    TINY_RECIPE = {
+        **ovl.RECIPE,
+        "context": 4,
+        "batch_size": 2,
+        "model": {"attn_impl": "manual", "dropout": 0, "embed_dim": 8,
+                  "max_seq_len": 4, "num_heads": 2, "num_layers": 1, "vocab_size": 16},
+    }
+
     def setUp(self):
+        self._recipe_patch = mock.patch.object(ovl, "RECIPE", self.TINY_RECIPE)
+        self._recipe_patch.start()
+        self.addCleanup(self._recipe_patch.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.run = self.root / "run"
         self.run.mkdir()
-        self.chain = fake_chain([("initial", tiny_state(0)), ("progress", tiny_state(1))])
-        self.chain[0]["recipe"] = hashlib.sha256(json.dumps(ovl.RECIPE, sort_keys=True).encode()).hexdigest()
-        self.chain[0]["data"] = {p: hashlib.sha256(b"{}").hexdigest() for p in ("wikipedia", "conversation")}
+        model, opt = ovl.fresh()
+        self.model_state = model.state_dict()
+        self.opt_state = opt.state_dict()
+        ctl0 = ovl.initial_control()
+        ctl1 = {**ctl0, "global_step": 1}
+        state = ovl.state_digest(model, opt)
+        model_hash = ovl.model_digest(self.model_state)
+        self.chain = [
+            {"index": 0, "kind": "initial", "control": ctl0, "state": state, "model": model_hash,
+             "previous": None, "time": 0,
+             "recipe": hashlib.sha256(json.dumps(self.TINY_RECIPE, sort_keys=True).encode()).hexdigest(),
+             "data": {p: hashlib.sha256(b"{}").hexdigest() for p in ("wikipedia", "conversation")}},
+            {"index": 1, "kind": "progress", "control": ctl1, "state": state, "model": model_hash,
+             "previous": None, "time": 0},
+        ]
         self.chain[1]["previous"] = link(self.chain[0])
         write_chain(self.run, self.chain)
         (self.run / "recipe.json").write_text("{}")
@@ -500,7 +523,8 @@ class ForkBoundaryTests(unittest.TestCase):
         doc = {"identity": ["wikipedia", "42"], "target_start": 10, "targets": 3}
         (self.data / "wikipedia" / "documents.jsonl").write_text(json.dumps(doc) + "\n")
         for k in range(2):
-            torch.save({"control": self.chain[k]["control"]}, self.run / f"ckpt-{k:05d}.pt")
+            torch.save({"control": self.chain[k]["control"], "model": self.model_state, "opt": self.opt_state},
+                       self.run / f"ckpt-{k:05d}.pt")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -565,6 +589,58 @@ class ForkBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "RECIPE differs"):
             ovl.cmd_fork(self.args(0))
         self.assertFalse(Path(self.args(0).out).exists())
+
+    def test_corrupt_incomplete_or_mismatched_source_checkpoint_fails_before_creating_output(self):
+        tampered = {k: (v + 1.0 if k == "transformer.wte.weight" else v) for k, v in self.model_state.items()}
+        wte = self.model_state["transformer.wte.weight"]
+        altered_opt = {
+            **self.opt_state,
+            "state": {0: {"step": torch.tensor(1.0), "exp_avg": torch.ones_like(wte), "exp_avg_sq": torch.zeros_like(wte)}},
+        }
+        cases = [
+            ("non-dict", ["not", "a", "dict"], "malformed"),
+            ("missing model and opt", {"control": self.chain[0]["control"]}, "malformed"),
+            ("missing opt", {"control": self.chain[0]["control"], "model": self.model_state}, "malformed"),
+            ("bad opt structure", {"control": self.chain[0]["control"],
+                                   "model": self.model_state, "opt": {"state": {}, "param_groups": []}}, "malformed"),
+            ("control mismatch", {"control": {**self.chain[0]["control"], "cursor": 999},
+                                  "model": self.model_state, "opt": self.opt_state}, "control differs"),
+            ("weights mismatch", {"control": self.chain[0]["control"],
+                                  "model": tampered, "opt": self.opt_state}, "weights differ"),
+            ("opt state mismatch", {"control": self.chain[0]["control"],
+                                    "model": self.model_state, "opt": altered_opt}, "state differs"),
+        ]
+        for label, payload, pattern in cases:
+            with self.subTest(label=label):
+                torch.save(payload, self.run / "ckpt-00000.pt")
+                with self.assertRaisesRegex(SystemExit, pattern):
+                    ovl.cmd_fork(self.args(0))
+                self.assertFalse(Path(self.args(0).out).exists())
+
+    def test_verify_segment_fork_validates_source_checkpoint(self):
+        fork_ctl = {**self.chain[0]["control"], "exclude": {"wikipedia": [[10, 3]]}}
+        e0 = self.chain[0]
+        e1 = {
+            "index": 1, "kind": "fork", "control": fork_ctl,
+            "state": e0["state"], "model": e0["model"],
+            "previous": link(e0), "time": 0,
+        }
+        vrun = self.root / "vfork"
+        vrun.mkdir()
+        write_chain(vrun, [e0, e1])
+        torch.save({"control": e0["control"], "model": self.model_state, "opt": self.opt_state}, vrun / "ckpt-00000.pt")
+        torch.save({"control": fork_ctl, "model": self.model_state, "opt": self.opt_state}, vrun / "ckpt-00001.pt")
+
+        self.assertTrue(ovl.verify_segment(str(self.data), str(vrun), [e0, e1], 0))
+
+        torch.save({"control": e0["control"], "model": self.model_state}, vrun / "ckpt-00000.pt")
+        with self.assertRaisesRegex(SystemExit, "malformed"):
+            ovl.verify_segment(str(self.data), str(vrun), [e0, e1], 0)
+
+        tampered = {k: (v + 1.0 if k == "transformer.wte.weight" else v) for k, v in self.model_state.items()}
+        torch.save({"control": e0["control"], "model": tampered, "opt": self.opt_state}, vrun / "ckpt-00000.pt")
+        with self.assertRaisesRegex(SystemExit, "checkpoint 0 weights differ"):
+            ovl.verify_segment(str(self.data), str(vrun), [e0, e1], 0)
 
 
     def test_fork_preserves_inherited_receipts_and_stamps_new_entry(self):
@@ -640,6 +716,10 @@ class ForkExclusionVerificationTests(unittest.TestCase):
         }
         chain = [e0, e1]
         write_chain(self.run_dir, chain)
+        torch.save(
+            {"control": base_ctl, "model": self.model.state_dict(), "opt": self.opt.state_dict()},
+            self.run_dir / "ckpt-00000.pt",
+        )
         torch.save(
             {"control": fork_ctl, "model": self.model.state_dict(), "opt": self.opt.state_dict()},
             self.run_dir / "ckpt-00001.pt",
