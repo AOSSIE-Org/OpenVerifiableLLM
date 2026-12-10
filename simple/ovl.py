@@ -27,6 +27,7 @@ os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 import argparse
+import bisect
 import hashlib
 import json
 import math
@@ -160,12 +161,60 @@ def state_digest(model, opt):
     return _digest(tensors)
 
 
-def stream_batches(directory, pos, skip=frozenset()):
+def merged(ranges):
+    """Excluded [start, count] ranges as sorted (start, count) pairs that neither overlap nor touch."""
+    out = []
+    for s, n in sorted(tuple(r) for r in ranges):
+        if n <= 0:
+            continue
+        if out and s <= out[-1][0] + out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], s + n - out[-1][0]))
+        else:
+            out.append((s, n))
+    return out
+
+
+def inside(skip, lo, n):
+    """True if target ids lo .. lo+n-1 all lie in one range of skip (a merged() list)."""
+    i = bisect.bisect_right(skip, (lo, math.inf)) - 1
+    return i >= 0 and lo + n <= skip[i][0] + skip[i][1]
+
+
+def overlaps(skip, lo, n):
+    """True if any of target ids lo .. lo+n-1 lies in a range of skip (a merged() list)."""
+    i = bisect.bisect_right(skip, (lo + n - 1, math.inf)) - 1
+    return n > 0 and i >= 0 and skip[i][0] + skip[i][1] > lo
+
+
+def split_window(data, skip):
+    """The first Wikipedia window, as (target id, count), that a range of skip cuts in two, or None."""
+    import numpy as np
+    d, context, mask = Path(data) / "wikipedia", RECIPE["context"], None
+    with (d / "documents.jsonl").open("rb") as f:
+        for line in f:
+            r = json.loads(line)
+            if not overlaps(skip, r["target_start"], r["targets"]) or inside(skip, r["target_start"], r["targets"]):
+                continue  # untouched, or removed whole
+            if mask is None:
+                _, mask = stream_arrays(d)
+            starts = np.arange(0, r["tokens"], context)
+            counts = np.add.reduceat(mask[r["offset"]:r["offset"] + r["tokens"]] != 0, starts, dtype=np.int64)
+            bases = r["target_start"] + np.concatenate(([0], np.cumsum(counts)[:-1]))
+            for base, count in zip(bases.tolist(), counts.tolist()):
+                if overlaps(skip, base, count) and not inside(skip, base, count):
+                    return base, count
+    return None
+
+
+def stream_batches(directory, pos, skip=()):
     """ovl_pipeline.data.batches (commit 3f882ad), but able to start at a recorded position.
 
     pos = [byte offset of a documents.jsonl row, first window start in that row]. Each
     yielded batch comes with the position just after it. The order and contents are
     identical to batches(); the running batch hash in the chain catches any difference.
+    skip (a merged() list of a recorded fork's ranges) drops every window whose targets lie
+    inside one range; the window after a dropped one starts from BOS, so no excluded token
+    is ever an input. With whole-document ranges this drops exactly those documents.
     """
     context, batch_size = RECIPE["context"], RECIPE["batch_size"]
     tok, mask = stream_arrays(directory)
@@ -181,10 +230,10 @@ def stream_batches(directory, pos, skip=frozenset()):
             if not line:
                 break
             d = json.loads(line)
-            if d["target_start"] in skip:  # removed by a recorded fork
+            if skip and inside(skip, d["target_start"], d["targets"]):  # removed by a recorded fork
                 first = 0
                 continue
-            target = d["target_start"]
+            target, cut = d["target_start"], False
             for start in range(0, d["tokens"], context):
                 n = min(context, d["tokens"] - start)
                 absolute = d["offset"] + start
@@ -199,7 +248,11 @@ def stream_batches(directory, pos, skip=frozenset()):
                 target += count
                 if not count:
                     continue
-                previous = BOS if start == 0 else int(tok[absolute - 1])
+                if skip and inside(skip, target - count, count):  # removed by a recorded fork, mid-document
+                    cut = True
+                    continue
+                previous = BOS if start == 0 or cut else int(tok[absolute - 1])
+                cut = False
                 x = torch.cat((torch.tensor([previous]), y[:-1]))
                 pending.append((x.numpy(), y.numpy(), valid.numpy(), ids.numpy()))
                 if len(pending) == batch_size:
@@ -211,7 +264,7 @@ def stream_batches(directory, pos, skip=frozenset()):
         yield _collate(pending, context), [end, 0]
 
 
-def fast_batches(directory, pos, skip=frozenset()):
+def fast_batches(directory, pos, skip=()):
     """stream_batches with the per-window work vectorized: one mask read and reduceat per
     document, one gather per batch, pinned host memory. Same batches, same positions; the
     running batch hash in the chain and segment verification catch any difference."""
@@ -248,17 +301,22 @@ def fast_batches(directory, pos, skip=frozenset()):
                 break
             d = json.loads(line)
             n_tok, offset = d["tokens"], d["offset"]
-            if not n_tok or d["target_start"] in skip:  # empty, or removed by a recorded fork
+            if not n_tok or skip and inside(skip, d["target_start"], d["targets"]):  # empty, or removed by a recorded fork
                 first = 0
                 continue
             starts = np.arange(0, n_tok, context)
             counts = np.add.reduceat(mask[offset:offset + n_tok] != 0, starts, dtype=np.int64)
             bases = d["target_start"] + np.concatenate(([0], np.cumsum(counts)[:-1]))
+            cut = False
             for start, count, base in zip(starts.tolist(), counts.tolist(), bases.tolist()):
                 if start < first or not count:  # consumed before the recorded position, or no targets
                     continue
+                if skip and inside(skip, base, count):  # removed by a recorded fork, mid-document
+                    cut = True
+                    continue
                 absolute = offset + start
-                previous = BOS if start == 0 else int(tok[absolute - 1])
+                previous = BOS if start == 0 or cut else int(tok[absolute - 1])
+                cut = False
                 pending.append((absolute, min(context, n_tok - start), base, previous))
                 if len(pending) == batch_size:
                     after = [row, start + context] if start + context < n_tok else [f.tell(), 0]
@@ -269,7 +327,7 @@ def fast_batches(directory, pos, skip=frozenset()):
         yield collate(pending), [end, 0]
 
 
-def prefetch(data, phase, pos, skip=frozenset()):
+def prefetch(data, phase, pos, skip=()):
     """Batches on a background thread (vectorized loader; OVL_LOADER=reference for the original)."""
     q = queue.Queue(maxsize=64)
     stopped = threading.Event()
@@ -373,7 +431,7 @@ def run_phases(data, model, opt, on_boundary, start=None):
                 return ctl
         total, t0, loss = targets(data, phase), time.time(), None
         ranges = excluded(ctl)
-        for b, after in prefetch(data, phase, ctl["pos"], frozenset(s for s, _ in ranges)):
+        for b, after in prefetch(data, phase, ctl["pos"], merged(ranges)):
             loss, cursor, bh = step(model, opt, b, ctl)
             ctl = {**ctl, "global_step": ctl["global_step"] + 1, "phase_step": ctl["phase_step"] + 1,
                    "cursor": cursor, "pos": after,
@@ -497,8 +555,11 @@ def cmd_fork(a):
     """Fork a published run at boundary K without some Wikipedia documents it had not reached.
 
     Entries 0..K are copied unchanged, so the fork provably shares that history. Entry K+1
-    (kind "fork") keeps the same state and records the removed documents' target ranges in
-    the control; `train --out FORK` then continues, skipping exactly those documents."""
+    (kind "fork") keeps the same state and records the removed target ranges in the control;
+    `train --out FORK` then continues, skipping exactly those targets. --exclude-page removes
+    whole documents. --exclude-ranges FILE ({"ranges": [[start, count], ...]}, e.g. a topic
+    filter's output) removes any whole windows, also inside a document; the fork entry records
+    the file's SHA-256."""
     src, out, k = Path(a.run), Path(a.out), a.at
     chain = read_chain(src)
     if not 0 <= k < len(chain):
@@ -521,16 +582,40 @@ def cmd_fork(a):
                 docs.append(d["identity"])
     if len(docs) != len(pages):
         sys.exit("not every requested page is in the Wikipedia stream")
+    record, spec = {"from_entry": k, "documents": sorted(docs)}, getattr(a, "exclude_ranges", None)
+    if spec:
+        raw = Path(spec).read_bytes()
+        try:
+            extra = json.loads(raw)["ranges"]
+        except (ValueError, KeyError, TypeError):
+            sys.exit(f"{spec} needs \"ranges\": [[start, count], ...]")
+        total = targets(a.data, "wikipedia")
+        if not isinstance(extra, list) or not all(
+                isinstance(r, list) and len(r) == 2 and all(type(x) is int for x in r) and r[1] > 0
+                and start["cursor"] <= r[0] and r[0] + r[1] <= total for r in extra):
+            sys.exit(f"each range in {spec} must be [start, count] with integers, count > 0, "
+                     f"inside the targets not yet trained ({start['cursor']}..{total})")
+        ranges += extra
+        record["ranges_file_sha256"] = hashlib.sha256(raw).hexdigest()
+    ranges.sort()
+    if not ranges:
+        sys.exit("nothing to exclude: give --exclude-page or --exclude-ranges")
+    if any(s + n > t for (s, n), (t, _) in zip(ranges, ranges[1:])):
+        sys.exit("excluded ranges overlap")
+    cut = split_window(a.data, merged(ranges))
+    if cut:
+        sys.exit(f"a range cuts the training window of targets {cut[0]}..{cut[0] + cut[1] - 1}; "
+                 "ranges must cover whole windows")
     out.mkdir(parents=True, exist_ok=False)
     (out / "recipe.json").write_bytes((src / "recipe.json").read_bytes())
     lines = (src / "chain.jsonl").read_text(encoding="utf-8").splitlines()[:k + 1]
     ck = torch.load(src / f"ckpt-{k:05d}.pt", map_location="cpu", weights_only=True)
     torch.save(ck, out / f"ckpt-{k:05d}.pt")
-    ctl = {**start, "exclude": {"wikipedia": sorted(ranges)}}
+    ctl = {**start, "exclude": {"wikipedia": ranges}}
     torch.save({**ck, "control": ctl}, out / f"ckpt-{k + 1:05d}.pt")
     entry = {"index": k + 1, "kind": "fork", "control": ctl, "state": chain[k]["state"], "model": chain[k]["model"],
              "previous": hashlib.sha256(json.dumps(chain[k], sort_keys=True).encode()).hexdigest(),
-             "time": time.time(), "fork": {"from_entry": k, "documents": sorted(docs)}}
+             "time": time.time(), "fork": record}
     (out / "chain.jsonl").write_text("\n".join(lines + [json.dumps(entry, sort_keys=True)]) + "\n", encoding="utf-8")
     read_chain(out)
     if TIMESTAMP:
@@ -738,7 +823,8 @@ def main():
     anchored.add_argument("--anchor"); anchored.add_argument("--no-anchor", action="store_true")
     v.add_argument("--no-timestamps", action="store_true", help="skip the anchor's RFC 3161 timestamp check")
     fk = s.add_parser("fork"); fk.add_argument("--run", required=True); fk.add_argument("--data", required=True)
-    fk.add_argument("--at", type=int, required=True); fk.add_argument("--exclude-page", nargs="+", required=True)
+    fk.add_argument("--at", type=int, required=True); fk.add_argument("--exclude-page", nargs="+", default=[])
+    fk.add_argument("--exclude-ranges", metavar="FILE", help='JSON {"ranges": [[start, count], ...]} of Wikipedia targets')
     fk.add_argument("--out", required=True)
     b = s.add_parser("bench"); b.add_argument("--data", required=True); b.add_argument("--seconds", type=int, default=600)
     c = s.add_parser("chat"); c.add_argument("--run", required=True); c.add_argument("--tokenizer", required=True)

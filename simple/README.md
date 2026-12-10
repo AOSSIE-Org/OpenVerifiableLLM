@@ -29,6 +29,12 @@ On a CPU, set `OVL_DEVICE=cpu`.
 
 `fork --at K` requires an existing, nonnegative boundary index in the source chain.
 Out-of-range indices are rejected before creating the fork output directory.
+`fork --exclude-page PAGE ...` removes whole documents. `fork --exclude-ranges FILE` removes the
+Wikipedia targets listed in `{"ranges": [[start, count], ...]}`, for example a topic filter's output,
+also inside a document. Each range must cover whole training windows that weren't trained yet, and the
+fork entry records the file's SHA-256. Training then drops those windows, and the next window of the
+same document starts from BOS, so no removed token is an input either. `loo_eval.py` compares whole
+removed documents, so it refuses a fork whose ranges aren't each one whole document.
 
 `loo_eval.py --controls N` requires a positive count no larger than the eligible
 control-document pool. Invalid counts fail before model loading; evaluation never
