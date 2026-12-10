@@ -140,3 +140,31 @@ A check relies on:
 
 The timestamps prove that the record existed by 2026-10-20 14:38:43 UTC. They do not prove when or
 how the training happened.
+
+## One segment, without the full 22 GB of data
+
+A segment reads about 1/37 of the prepared data. [`segment_data.py`](../simple/segment_data.py)
+downloads only those bytes. It checks every 16 MiB chunk against a manifest of chunk hashes, and
+`verify` runs unchanged on the result. Recomputing the segment still needs the RTX 5090 setup of
+section 3. Run this from a clone of this repository: the release's `code/` folder has no
+`segment_data.py`.
+
+```bash
+REPO=AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence
+REV=96dc282a9803616c6b30bb31bfc3a0b91a7191e6   # the revision checker_pod.sh checks
+# the record and the one checkpoint segment 8 starts from
+python -c "from huggingface_hub import snapshot_download as d; d('$REPO', repo_type='dataset', revision='$REV', local_dir='pub', allow_patterns=['release/simple-run/*.json*', 'release/simple-run/anchor.*', 'release/simple-run/ckpt-00008.pt'])"
+RUN=pub/release/simple-run
+python simple/segment_data.py fetch --run $RUN --manifest MANIFEST.json --segment 8 --out SLICE \
+    --source https://huggingface.co/datasets/$REPO/resolve/$REV/prepared/8de1d60065b1e8e084c31c202e47367f28c8b89f11b4e895873f775bc0f7ba68
+python simple/ovl.py verify --data SLICE --run $RUN --segment 8
+```
+
+The release doesn't publish a manifest yet. Anyone with the full data builds one with
+`python simple/segment_data.py manifest --data PREP --out MANIFEST.json` (about 100 KB).
+
+`fetch` refuses a manifest unless both `stream.json` files hash to the values in chain entry 0 and the
+manifest's file sizes and hashes are the ones `stream.json` lists. What the manifest can't show is that
+its chunk hashes come from those files, because that needs the full files. Anyone with the full data
+checks it on a CPU with `python simple/segment_data.py manifest --data PREP --check MANIFEST.json`. One
+such check, by you or by someone you trust, covers every segment check that uses the manifest.
