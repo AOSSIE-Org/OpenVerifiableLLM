@@ -8,13 +8,13 @@ uses llama.cpp's `gpt2` architecture and tokenizer. The five control tokens (pad
 assistant) take ids 0-4, exactly as in training, and the BPE vocabulary follows at id 5.
 Weights are stored as float32, unchanged. Needs `pip install gguf`.
 
-The export is for convenient use, not for verification: llama.cpp's GELU is the tanh
-approximation and its kernels differ, so outputs are close to PyTorch's but not bit-identical.
-Check the released .pt files with `ovl.py verify`.
+llama.cpp uses a tanh GELU approximation and different kernels, so its outputs can differ from
+PyTorch's. Use `ovl.py verify --weights` to check an FP32 GGUF against the release record.
 """
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 
 import gguf
@@ -26,20 +26,213 @@ CONTROLS = ["<|pad|>", "<|bos|>", "<|eos|>", "<|user|>", "<|assistant|>"]  # ids
 CHAT_TEMPLATE = ("{% for m in messages %}{% if m['role'] == 'user' %}<|user|>{{ m['content'] }}<|eos|>"
                  "{% elif m['role'] == 'assistant' %}<|assistant|>{{ m['content'] }}<|eos|>{% endif %}{% endfor %}"
                  "{% if add_generation_prompt %}<|assistant|>{% endif %}")
+LAYER_MAP = (
+    ("ln_1", "attn_norm"),
+    ("attn.c_attn", "attn_qkv"),
+    ("attn.c_proj", "attn_output"),
+    ("ln_2", "ffn_norm"),
+    ("mlp.0", "ffn_up"),
+    ("mlp.3", "ffn_down"),
+)
+
+
+def tensor_pairs(layers):
+    """Yield (gguf_name, pytorch_state_dict_key) pairs for a TinyGPT export."""
+    yield "token_embd.weight", "transformer.wte.weight"
+    yield "position_embd.weight", "transformer.wpe.weight"
+    for i in range(layers):
+        p, b = f"transformer.h.{i}.", f"blk.{i}."
+        for src, dst in LAYER_MAP:
+            yield b + dst + ".weight", p + src + ".weight"
+            yield b + dst + ".bias", p + src + ".bias"
+    yield "output_norm.weight", "transformer.ln_f.weight"
+    yield "output_norm.bias", "transformer.ln_f.bias"
+    yield "output.weight", "lm_head.weight"
 
 
 def tensors(sd, layers):
-    yield "token_embd.weight", sd["transformer.wte.weight"]
-    yield "position_embd.weight", sd["transformer.wpe.weight"]
+    for gguf_name, pt_name in tensor_pairs(layers):
+        yield gguf_name, sd["transformer.wte.weight" if gguf_name == "output.weight" else pt_name]
+
+
+def gguf_to_pt_map(layers):
+    """Reverse tensor-name mapping from GGUF gpt2 names back to TinyGPT state_dict keys."""
+    return dict(tensor_pairs(layers))
+
+
+def expected_pt_shapes(cfg):
+    """Expected tensor shapes for every exported TinyGPT tensor in `cfg`."""
+    vocab, ctx, dim, layers = cfg["vocab_size"], cfg["max_seq_len"], cfg["embed_dim"], cfg["num_layers"]
+    shapes = {
+        "transformer.wte.weight": (vocab, dim),
+        "transformer.wpe.weight": (ctx, dim),
+        "transformer.ln_f.weight": (dim,),
+        "transformer.ln_f.bias": (dim,),
+        "lm_head.weight": (vocab, dim),
+    }
     for i in range(layers):
-        p, b = f"transformer.h.{i}.", f"blk.{i}."
-        for src, dst in [("ln_1", "attn_norm"), ("attn.c_attn", "attn_qkv"), ("attn.c_proj", "attn_output"),
-                         ("ln_2", "ffn_norm"), ("mlp.0", "ffn_up"), ("mlp.3", "ffn_down")]:
-            yield b + dst + ".weight", sd[p + src + ".weight"]
-            yield b + dst + ".bias", sd[p + src + ".bias"]
-    yield "output_norm.weight", sd["transformer.ln_f.weight"]
-    yield "output_norm.bias", sd["transformer.ln_f.bias"]
-    yield "output.weight", sd["transformer.wte.weight"]  # tied with the token embedding
+        p = f"transformer.h.{i}."
+        shapes.update({
+            p + "ln_1.weight": (dim,), p + "ln_1.bias": (dim,),
+            p + "attn.c_attn.weight": (3 * dim, dim), p + "attn.c_attn.bias": (3 * dim,),
+            p + "attn.c_proj.weight": (dim, dim), p + "attn.c_proj.bias": (dim,),
+            p + "ln_2.weight": (dim,), p + "ln_2.bias": (dim,),
+            p + "mlp.0.weight": (4 * dim, dim), p + "mlp.0.bias": (4 * dim,),
+            p + "mlp.3.weight": (dim, 4 * dim), p + "mlp.3.bias": (dim,),
+        })
+    return shapes
+
+
+def _read_field(reader, key):
+    if key not in reader.fields:
+        raise ValueError(f"missing GGUF metadata field {key}")
+    try:
+        return reader.fields[key].contents()
+    except Exception as exc:
+        raise ValueError(f"invalid GGUF metadata field {key}: {exc}") from exc
+
+
+def _read_tokenizer_json(path, vocab_size, *, tokenizer_sha256=None):
+    try:
+        contents = Path(path).read_bytes()
+        if tokenizer_sha256 is not None and hashlib.sha256(contents).hexdigest() != tokenizer_sha256:
+            raise ValueError(f"tokenizer {path} differs from the prepared streams' tokenizer_sha256")
+        raw = json.loads(contents.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"invalid tokenizer {path}: {exc}") from exc
+    tok = raw.get("model") if isinstance(raw, dict) else None
+    if not isinstance(tok, dict) or not isinstance(tok.get("vocab"), dict) or not isinstance(tok.get("merges"), list):
+        raise ValueError(f"tokenizer {path} must have model.vocab and model.merges")
+    if not all(isinstance(t, str) and isinstance(i, int) and not isinstance(i, bool) for t, i in tok["vocab"].items()):
+        raise ValueError(f"tokenizer {path}: model.vocab must map tokens to integer ids")
+    vocab = sorted(tok["vocab"].items(), key=lambda kv: kv[1])
+    if [i for _, i in vocab] != list(range(len(vocab))):
+        raise ValueError(f"tokenizer {path}: tokenizer ids must be contiguous")
+    if len(CONTROLS) + len(vocab) != vocab_size:
+        raise ValueError(f"tokenizer {path}: vocabulary size differs from the recipe")
+    merges = []
+    for m in tok["merges"]:
+        if isinstance(m, str):
+            merges.append(m)
+        elif isinstance(m, list) and len(m) == 2 and all(isinstance(x, str) for x in m):
+            merges.append(" ".join(m))
+        else:
+            raise ValueError(f"tokenizer {path}: invalid merge entry {m!r}")
+    return CONTROLS + [t for t, _ in vocab], merges
+
+
+def _validate_gguf_metadata(reader, cfg):
+    expected = {
+        "general.architecture": "gpt2",
+        "general.file_type": int(gguf.LlamaFileType.ALL_F32),
+        "gpt2.block_count": cfg["num_layers"],
+        "gpt2.context_length": cfg["max_seq_len"],
+        "gpt2.embedding_length": cfg["embed_dim"],
+        "gpt2.feed_forward_length": 4 * cfg["embed_dim"],
+        "gpt2.attention.head_count": cfg["num_heads"],
+        "gpt2.attention.layer_norm_epsilon": float(np.float32(1e-5)),
+        "tokenizer.ggml.model": "gpt2",
+        "tokenizer.ggml.pre": "gpt-2",
+        "tokenizer.ggml.padding_token_id": 0,
+        "tokenizer.ggml.bos_token_id": 1,
+        "tokenizer.ggml.eos_token_id": 2,
+    }
+    for key, want in expected.items():
+        got = _read_field(reader, key)
+        if type(got) is not type(want) or got != want:
+            raise ValueError(f"GGUF metadata {key} is {got!r}, expected {want!r}")
+    add_bos = _read_field(reader, "tokenizer.ggml.add_bos_token")
+    if not isinstance(add_bos, bool):
+        raise ValueError(f"GGUF metadata tokenizer.ggml.add_bos_token must be bool, got {add_bos!r}")
+    tokens = _read_field(reader, "tokenizer.ggml.tokens")
+    if not isinstance(tokens, list) or len(tokens) != cfg["vocab_size"] or tokens[:len(CONTROLS)] != CONTROLS:
+        raise ValueError("GGUF metadata tokenizer.ggml.tokens does not match model vocabulary size and control tokens")
+    token_types = _read_field(reader, "tokenizer.ggml.token_type")
+    want_types = [int(gguf.TokenType.CONTROL)] * len(CONTROLS) + [int(gguf.TokenType.NORMAL)] * (cfg["vocab_size"] - len(CONTROLS))
+    if token_types != want_types:
+        raise ValueError("GGUF metadata tokenizer.ggml.token_type does not match expected control/normal layout")
+    chat_template = _read_field(reader, "tokenizer.chat_template") if "tokenizer.chat_template" in reader.fields else None
+    if chat_template is not None and not isinstance(chat_template, str):
+        raise ValueError("GGUF metadata tokenizer.chat_template must be a string")
+    merges = _read_field(reader, "tokenizer.ggml.merges")
+    if not isinstance(merges, list) or not all(isinstance(m, str) for m in merges):
+        raise ValueError("GGUF metadata tokenizer.ggml.merges must be a list of strings")
+    allowed_keys = set(expected) | {
+        "tokenizer.ggml.add_bos_token",
+        "tokenizer.ggml.tokens",
+        "tokenizer.ggml.token_type",
+        "tokenizer.ggml.merges",
+        "tokenizer.chat_template",
+    }
+    extra_runtime = sorted(
+        k for k in reader.fields
+        if (k.startswith(("gpt2.", "tokenizer.")) or k == "general.quantization_version") and k not in allowed_keys
+    )
+    if extra_runtime:
+        raise ValueError(f"unexpected GGUF runtime/tokenizer metadata key(s): {', '.join(extra_runtime[:5])}")
+    return {"add_bos_token": add_bos, "chat_template": chat_template, "tokens": tokens, "merges": merges}
+
+
+def validate_gguf_release_kind(metadata, kind):
+    """Verify release-kind specific GGUF fields (base vs final/conversation) after chain match."""
+    if kind == "base":
+        if metadata["add_bos_token"] is not True:
+            raise ValueError("base GGUF must have tokenizer.ggml.add_bos_token=True")
+        if metadata["chat_template"] is not None:
+            raise ValueError("base GGUF must not carry a tokenizer.chat_template")
+    elif kind == "final":
+        if metadata["add_bos_token"] is not False:
+            raise ValueError("conversation GGUF must have tokenizer.ggml.add_bos_token=False")
+        if metadata["chat_template"] != CHAT_TEMPLATE:
+            raise ValueError("conversation GGUF tokenizer.chat_template differs from the training chat format")
+
+
+def load_gguf(path, cfg, tokenizer_path=None, *, tokenizer_sha256=None):
+    """Read an FP32 GGUF, validate tensors and metadata, and reconstruct TinyGPT state_dict."""
+    try:
+        reader = gguf.GGUFReader(str(path))
+    except Exception as exc:
+        raise ValueError(f"cannot read GGUF file: {exc}") from exc
+    try:
+        metadata = _validate_gguf_metadata(reader, cfg)
+        if tokenizer_path is not None:
+            want_tokens, want_merges = _read_tokenizer_json(
+                tokenizer_path, cfg["vocab_size"], tokenizer_sha256=tokenizer_sha256)
+            if metadata["tokens"] != want_tokens:
+                raise ValueError("GGUF embedded vocabulary differs from tokenizer.json")
+            if metadata["merges"] != want_merges:
+                raise ValueError("GGUF embedded BPE merges differ from tokenizer.json")
+        name_map = gguf_to_pt_map(cfg["num_layers"])
+        shapes = expected_pt_shapes(cfg)
+        sd = {}
+        seen = set()
+        for t in reader.tensors:
+            if t.name in seen:
+                raise ValueError(f"duplicate GGUF tensor {t.name!r}")
+            if t.name not in name_map:
+                raise ValueError(f"unexpected GGUF tensor {t.name!r}")
+            seen.add(t.name)
+            if t.tensor_type != gguf.GGMLQuantizationType.F32:
+                raise ValueError(f"unsupported GGUF tensor type {t.tensor_type.name} for {t.name} (only F32 is verifiable)")
+            pt_name = name_map[t.name]
+            want_shape = shapes[pt_name]
+            got_shape = tuple(int(d) for d in reversed(t.shape))
+            if got_shape != want_shape or t.data.size != math.prod(want_shape):
+                raise ValueError(f"GGUF tensor {t.name} has shape {got_shape} (size {t.data.size}), expected {want_shape}")
+            arr = np.array(t.data, dtype=np.float32, copy=True).reshape(want_shape)
+            sd[pt_name] = torch.from_numpy(arr)
+        missing = sorted(set(shapes) - set(sd))
+        if missing:
+            raise ValueError(f"missing GGUF tensor(s): {', '.join(missing[:5])}")
+        if not torch.equal(sd["transformer.wte.weight"], sd["lm_head.weight"]):
+            raise ValueError("GGUF output.weight differs from tied token_embd.weight")
+        max_seq = cfg["max_seq_len"]
+        mask = torch.tril(torch.ones(max_seq, max_seq, dtype=torch.float32)).view(1, 1, max_seq, max_seq)
+        for i in range(cfg["num_layers"]):
+            sd[f"transformer.h.{i}.attn.bias"] = mask.clone()
+        return sd, {"add_bos_token": metadata["add_bos_token"], "chat_template": metadata["chat_template"]}
+    finally:
+        del reader
 
 
 def main():

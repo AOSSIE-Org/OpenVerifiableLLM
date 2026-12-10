@@ -43,12 +43,13 @@ OVL_DEVICE=cpu python ovl-code/simple/ovl.py verify --run . --weights conversati
    `MATCH chain entry 31`; `conversation-model.pt` gives `MATCH chain entry 37`. A `.safetensors`
    copy of either model, from
    [`AOSSIE/OpenVerifiableLLM-23M`](https://huggingface.co/AOSSIE/OpenVerifiableLLM-23M), gives the same
-   result (it needs `pip install safetensors`).
+   result (it needs `pip install safetensors`). For an FP32 `.gguf` file or an extensionless Ollama
+   blob, use a checkout with GGUF support. See the
+   [GGUF verification instructions](../simple/README.md#run-the-model-in-ollama).
 
 It fails if any of these fails, or if `anchor.json` or a timestamp is missing. `--no-anchor` and
 `--no-timestamps` skip those checks and print a warning; use them only for a run that has no anchor
-yet. Use `ovl.py` from the v1.1.0 tag: the copy in the download's `code/` folder is older and does
-not check the anchor.
+yet. The PyTorch example above uses `ovl.py` from the v1.1.0 tag so it checks the anchor.
 
 The exclusion fork (`release/unlearning-3i-atlas/`) has its own anchor, timestamped on 2026-10-31
 14:28:00 UTC. That is later than the main run's, because the fork was anchored after the release. The
@@ -57,8 +58,8 @@ same command in that folder gives `chain head MATCH (39 entries)` and `MATCH cha
 `verify` appends its local result to `local-verifications.jsonl` in the run folder, so the published
 `verifications.jsonl` (one MATCH/MISMATCH line per segment) is left unchanged. With the prepared data (`--data PREP`), `verify` also checks that its own recipe is the one
 the chain was trained with, then regenerates the seeded starting weights and compares them with
-entry 0. That works on any device, including a CPU. The
-prepared-data check compares each phase's `stream.json` hash with entry 0. It does not hash the
+entry 0. The initialization check requires an environment that reproduces the recorded state.
+The prepared-data check compares each phase's `stream.json` hash with entry 0. It does not hash the
 token files; a changed token file is caught when a segment is recomputed.
 
 This is a **consistency check**. It shows that the release matches its timestamped record. It
