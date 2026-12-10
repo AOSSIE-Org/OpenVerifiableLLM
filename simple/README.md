@@ -21,6 +21,8 @@ see [verify](../docs/verify.md).
 | Remove documents from a run and retrain | `python simple/ovl.py fork ...`, then `loo_eval.py` | RTX 5090 |
 | Estimate the cost of a bigger model | `python simple/bench_sizes.py --data PREP` | RTX 5090 |
 | Run the model in Ollama | `ollama run ryoari/openverifiablellm`, or build it yourself ([below](#run-the-model-in-ollama)) | any CPU |
+| Sign or verify a check receipt | `python simple/receipt.py verify RECEIPT.json --anchor RUN/anchor.json --rounds ROUNDS.json` | any CPU |
+| List every registered check of a release | `python simple/checkers.py ledger --anchor RUN/anchor.json --rounds ROUNDS.json --receipts DIR` | any CPU |
 
 `RUN` is a run directory (`chain.jsonl`, `recipe.json`, models, `ckpt-*.pt`). `PREP` is the prepared
 data directory, `prepared/8de1d600…` in the
@@ -44,6 +46,7 @@ silently reduces the requested sample size.
 | [`verify_segment.sh`](verify_segment.sh) | Downloads the release's data, record and the needed checkpoints, then checks `K` random segments (or `SEGMENTS="7 8"`) |
 | [`checker_pod.sh`](checker_pod.sh) | One-click check for a fresh RTX 5090 pod: fetches the release code at a pinned revision, runs `verify_segment.sh`, prints one result line to share |
 | [`checker_template.md`](checker_template.md) | The description and start command of the public RunPod template |
+| [`beacon.py`](beacon.py) | drand quicknet rounds for roadmap item 6: maps rounds to times, fetches a round, and checks its BLS signature offline when `py_ecc` is installed (`--require-bls` fails without it) |
 | [`run_full.sh`](run_full.sh) | Whole production loop on one pod: bench, train, spot-check segments, chat sample. Re-running resumes |
 | [`follow.sh`](follow.sh) | Runs on a second pod during training: mirrors every checkpoint off the training pod and checks each segment as it closes |
 | [`fetch.sh`](fetch.sh) | Parallel ranged downloads from the release dataset; sourced by the other scripts |
@@ -54,6 +57,8 @@ silently reduces the requested sample size.
 | [`review_ckpt.py`](review_ckpt.py) | Inspects checkpoints before publication: exact hashes, zip members, restricted load, allowed strings |
 | [`export_safetensors.py`](export_safetensors.py) | Exports a released model to safetensors with every weight unchanged; `verify --weights` accepts the result |
 | [`export_gguf.py`](export_gguf.py), [`Modelfile`](Modelfile) | Export a released model to GGUF for llama.cpp and Ollama, and the Ollama build file with the training chat format |
+| [`receipt.py`](receipt.py) | Check receipts (roadmap item 6): `keygen`, `derive` the segments a drand round, the release and the checker's key give, `sign` the result from a `verify` report, and `verify` a receipt (`--position P` for a check in a campaign). VALID means the round's signature matches a rounds file you supply. The checker still chooses the round and the key, so it can try them until one draws the segment it wants |
+| [`checkers.py`](checkers.py) | Registered checks (roadmap item 6): `register` a key and m checks by a pull request adding `checkers/KEY_FP.json`; its merge time picks the drand round. `ledger` lists every registered check as MATCH, MISMATCH, CONFLICT, PENDING or MISSING (no receipt 14 days after the merge), and bounds the forged segments the independent MATCHes could miss. A campaign (`checkers/campaigns/ANCHOR_SHA256.json`, merged before its close time) gives every check registered between the campaign's merge and its close its own position in one permutation of the segments, so independent checks stop repeating segments. `plan` prints how many checks a bound needs: for 37 segments and 95%, 110 drawn independently or 36 in a campaign |
 
 ## Requirements
 
