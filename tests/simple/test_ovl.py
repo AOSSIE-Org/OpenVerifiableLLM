@@ -13,6 +13,7 @@ from unittest import mock
 os.environ["OVL_DEVICE"] = "cpu"
 os.environ["OVL_TIMESTAMP"] = "0"
 
+import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -448,6 +449,78 @@ class ForkBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "recipe.*not found"):
             ovl.cmd_fork(self.args(0))
         self.assertFalse(Path(self.args(0).out).exists())
+
+
+class OptimizerStateReleaseTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.data = self.root / "data"
+        recipe = {**ovl.RECIPE, "context": 4, "batch_size": 2, "boundary_every": 1, "conversation_epochs": 2,
+                  "schedule": {**ovl.RECIPE["schedule"], "warmup": 1, "wikipedia_updates": 2},
+                  "model": {"vocab_size": 16, "embed_dim": 8, "num_heads": 2, "num_layers": 1,
+                            "max_seq_len": 4, "dropout": 0, "attn_impl": "manual"}}
+        patch = mock.patch.object(ovl, "RECIPE", recipe)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for phase, updates in (("wikipedia", 2), ("conversation", 1)):
+            d = self.data / phase
+            d.mkdir(parents=True)
+            n = updates * recipe["batch_size"] * recipe["context"]
+            np.full(n, 5, dtype="<u2").tofile(d / "tokens.u16")
+            np.ones(n, dtype="u1").tofile(d / "mask.u8")
+            (d / "documents.jsonl").write_text(json.dumps({"tokens": n, "offset": 0, "target_start": 0,
+                                                           "targets": n}) + "\n")
+            (d / "stream.json").write_text(json.dumps({"targets": n}))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_wikipedia_optimizer_state_released_on_phase_transition(self):
+        out = self.root / "run"
+        real_fresh = ovl.fresh
+        seen = {}
+
+        def tracked_fresh():
+            model, opt = real_fresh()
+            seen["wiki_opt"] = opt
+            return model, opt
+
+        with mock.patch.object(ovl, "fresh", tracked_fresh):
+            ovl.cmd_train(argparse.Namespace(data=str(self.data), out=str(out)))
+
+        self.assertEqual(len(seen["wiki_opt"].state), 0)
+        chain = ovl.read_chain(out)
+        self.assertEqual([e["kind"] for e in chain], ["initial", "progress", "base", "transition", "epoch", "transition", "final"])
+        for k in range(len(chain) - 1):
+            self.assertTrue(ovl.verify_segment(str(self.data), out, chain, k))
+
+    def test_stop_at_base_boundary_preserves_wikipedia_optimizer_state(self):
+        model, opt = ovl.fresh()
+        ctl = ovl.run_phases(str(self.data), model, opt, lambda kind, c, o: ovl.STOP if kind == "base" else None)
+        self.assertEqual(ctl["phase"], "wikipedia")
+        self.assertGreater(len(opt.state), 0)
+
+    def test_resume_across_transition_matches_uninterrupted_run(self):
+        full = self.root / "full"
+        ovl.cmd_train(argparse.Namespace(data=str(self.data), out=str(full)))
+
+        resumed = self.root / "resumed"
+        real_run = ovl.run_phases
+
+        def stop_at_base(data, model, opt, on_boundary, start=None):
+            def wrapped(kind, ctl, o):
+                on_boundary(kind, ctl, o)
+                return ovl.STOP if kind == "base" else None
+            return real_run(data, model, opt, wrapped, start)
+
+        with mock.patch.object(ovl, "run_phases", stop_at_base):
+            ovl.cmd_train(argparse.Namespace(data=str(self.data), out=str(resumed)))
+        ovl.cmd_train(argparse.Namespace(data=str(self.data), out=str(resumed)))
+
+        full_chain = [(e["kind"], e["control"], e["state"], e["model"]) for e in ovl.read_chain(full)]
+        resumed_chain = [(e["kind"], e["control"], e["state"], e["model"]) for e in ovl.read_chain(resumed)]
+        self.assertEqual(resumed_chain, full_chain)
 
 
 if __name__ == "__main__":
