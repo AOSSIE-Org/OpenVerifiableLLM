@@ -7,6 +7,7 @@ state digest equal the committed entry). Prints one JSON line per file; exit 1 o
 finding, or when there was nothing to review.
     OVL_DEVICE=cpu python simple/review_ckpt.py RUN
 """
+from collections import Counter
 import hashlib
 import json
 import pickletools
@@ -49,29 +50,33 @@ def review(path, entry, model_keys):
     sha = hashlib.sha256(data).hexdigest()
     with zipfile.ZipFile(path) as z:
         names = z.namelist()
-    bad_members = [n for n in names if not MEMBER.match(n)]
+    # A repeated name is also unexpected: this review and torch.load could read different copies.
+    seen = Counter(names)
+    bad_members = [n for n in names if not MEMBER.match(n) or seen[n] > 1]
     if bad_members:
         problems.append(f"unexpected zip members {bad_members[:5]}")
     prefixes = {n.split("/", 1)[0] for n in names}
     ck = torch.load(path, map_location="cpu", weights_only=True)
+    ck = ck if isinstance(ck, dict) else {f"<{type(ck).__name__}>": None}
     if set(ck) != {"control", "model", "opt"}:
         problems.append(f"top-level keys {sorted(ck)}")
-    ctl = ck.get("control", {})
+    ctl, model, opt = (v if isinstance(v, dict) else {} for v in (ck.get("control"), ck.get("model"), ck.get("opt")))
     excl = ctl.get("exclude")  # recorded by a fork: {phase: [[target_start, count], ...]}
     if excl is not None and not (isinstance(excl, dict) and set(excl) <= {"wikipedia", "conversation"} and all(
-            isinstance(r, list) and len(r) == 2 and all(isinstance(v, int) for v in r) for rs in excl.values() for r in rs)):
+            isinstance(r, list) and len(r) == 2 and all(type(v) is int for v in r) for rs in excl.values() for r in rs)):
         problems.append("exclude field")
-    if set(ctl) - {"exclude"} != set(CONTROL) or any(not isinstance(ctl[k], t) for k, t in CONTROL.items()):
+    if set(ctl) - {"exclude"} != set(CONTROL) or any(type(ctl[k]) is not t for k, t in CONTROL.items()):
         problems.append("control fields")
     elif ctl["phase"] not in ("wikipedia", "conversation") or not HEX64.match(ctl["batches"]) \
-            or len(ctl["pos"]) != 2 or not all(isinstance(v, int) for v in ctl["pos"]):
+            or len(ctl["pos"]) != 2 or not all(type(v) is int for v in ctl["pos"]):
         problems.append("control values")
-    model = ck.get("model", {})
     if sorted(model) != sorted(model_keys) or not all(torch.is_tensor(v) for v in model.values()):
         problems.append("model state names/types")
-    opt = ck.get("opt", {})
-    if set(opt) != {"state", "param_groups"}:
+    if set(opt) != {"state", "param_groups"} or not isinstance(opt["state"], dict) \
+            or not isinstance(opt["param_groups"], list) \
+            or not all(isinstance(x, dict) for x in [*opt["state"].values(), *opt["param_groups"]]):
         problems.append("optimizer keys")
+        opt = {}
     else:
         for s in opt["state"].values():
             if set(s) != ADAM_STATE or not all(torch.is_tensor(v) for v in s.values()):
@@ -100,7 +105,7 @@ def review(path, entry, model_keys):
     # Binding to the committed chain entry (same checks the verifier makes).
     if ctl != entry["control"]:
         problems.append("control differs from chain")
-    else:
+    elif not problems:  # loading needs a well-formed checkpoint; any problem already means FAIL
         m, _ = ovl.fresh()
         opt_obj = ovl.load_checkpoint(path.parent, entry, m)  # exits on a state-digest mismatch
         del opt_obj
@@ -116,7 +121,8 @@ def review_model(path, entry, model_keys):
     data = path.read_bytes()
     with zipfile.ZipFile(path) as z:
         names = z.namelist()
-        bad = [n for n in names if not MEMBER.match(n)]
+        seen = Counter(names)
+        bad = [n for n in names if not MEMBER.match(n) or seen[n] > 1]
         pkl = z.read(next(n for n in names if n.endswith("/data.pkl")))
     if bad:
         problems.append(f"unexpected zip members {bad[:5]}")

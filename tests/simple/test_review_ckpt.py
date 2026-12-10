@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -87,6 +88,24 @@ class CheckpointReviewTests(unittest.TestCase):
         result = json.loads(out)
         self.assertEqual((code, result["result"]), (1, "FAIL"))
         self.assertIn("weights differ from the committed chain entry", result["problems"])
+
+    def test_bool_control_and_non_dict_checkpoints_fail(self):
+        for ck in ({**self.ck, "control": {**self.ctl, "epoch": False}},  # False == 0, so it also equals the chain
+                   ["control", "model", "opt"], {**self.ck, "control": []}, {**self.ck, "model": []},
+                   {**self.ck, "opt": []}, {**self.ck, "opt": {"state": [], "param_groups": []}},
+                   {**self.ck, "opt": {**self.ck["opt"], "param_groups": [1]}}):
+            self.assertEqual(self.review(ck=ck)[1]["result"], "FAIL")
+
+    def test_repeated_zip_member_fails(self):
+        path = self.run / "ckpt-00000.pt"
+        torch.save(self.ck, path)
+        with zipfile.ZipFile(path, "a") as z:
+            name = next(n for n in z.namelist() if n.endswith("/data.pkl"))
+            z.writestr(name, z.read(name))
+        write_chain(self.run, [self.entry])
+        code, out = run_main(self.run)
+        self.assertEqual(code, 1)
+        self.assertTrue(json.loads(out)["problems"][0].startswith("unexpected zip members"))
 
     def test_extra_top_level_key_fails(self):
         code, result = self.review(ck={**self.ck, "extra": torch.zeros(1)})
