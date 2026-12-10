@@ -1,0 +1,127 @@
+"""CPU tests for simple/receipt.py: sign and verify check receipts for the released run's anchor."""
+import base64
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+import pytest
+
+pytest.importorskip("cryptography")
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "simple"))
+import receipt  # noqa: E402
+
+ANCHOR = Path(__file__).resolve().parent / "fixtures" / "simple-run-anchor.json"
+ROUND = 33803213
+SIG = "96e8f240423fbf4413bc2b4307c21997415c54fcd4a41e7bb0737725f983677179567037f503ddea716ada317e63a845"
+SIG_NEXT_ROUND = "8cde408717873190727ec905e584cadeaf2e80cf93805d5e3b9cc6878ccef4c57ebcb0a320bf907b8f554d5589bd543a"
+ROUNDS = {str(ROUND): SIG}
+
+
+def drawn(key):
+    head = receipt.release_of(ANCHOR)["chain_head_sha256"]
+    fp = receipt.fingerprint(receipt.public_hex(key))
+    return receipt.select(receipt.seed_for(hashlib.sha256(bytes.fromhex(SIG)).digest(), head, fp, 1), 37, 1)
+
+
+def report(tmp_path, segments, match=True, chain_head=None):
+    """The last line `ovl.py verify` appends to local-verifications.jsonl."""
+    line = {"time": 0, "environment": {"gpu": "NVIDIA GeForce RTX 5090"}, "result": "PASS" if match else "FAIL",
+            "chain_head": chain_head or json.loads(ANCHOR.read_text())["final_state"],
+            "checks": [{"initialization": True}] + [{"segment": [s, s + 1], "match": match} for s in segments]}
+    path = tmp_path / "local-verifications.jsonl"
+    path.write_text(json.dumps(line) + "\n")
+    return path
+
+
+def statement(env):
+    return json.loads(base64.b64decode(env["payload"]))
+
+
+@pytest.fixture
+def key():
+    return Ed25519PrivateKey.generate()
+
+
+def test_selection_is_pinned():
+    head = receipt.release_of(ANCHOR)["chain_head_sha256"]
+    seed = receipt.seed_for(hashlib.sha256(bytes.fromhex(SIG)).digest(), head, "00" * 32, 1)
+    assert receipt.select(seed, 37, 3) == [2, 4, 27]
+
+
+def test_signed_receipt_verifies(key, tmp_path):
+    env = receipt.sign_receipt(key, ANCHOR, ROUND, SIG, report(tmp_path, drawn(key)))
+    got = receipt.verify_receipt(env, ANCHOR, rounds=ROUNDS)
+    assert (got["verdict"], got["results"]) == ("VALID", [{"segment": [drawn(key)[0], drawn(key)[0] + 1], "outcome": "MATCH"}])
+    assert receipt.verify_receipt(env, ANCHOR, allow_unverified_beacon=True)["verdict"] == "WELL_FORMED"
+    with pytest.raises(receipt.Invalid, match="not in the rounds file"):
+        receipt.verify_receipt(env, ANCHOR)
+    env = receipt.sign_receipt(key, ANCHOR, ROUND, SIG, report(tmp_path, drawn(key), match=False))
+    assert receipt.verify_receipt(env, ANCHOR, rounds=ROUNDS)["results"][0]["outcome"] == "MISMATCH"
+
+
+def test_receipt_signed_by_another_key_fails(key, tmp_path):
+    env = receipt.sign_receipt(key, ANCHOR, ROUND, SIG, report(tmp_path, drawn(key)))
+    forged = receipt.seal(Ed25519PrivateKey.generate(), receipt.STATEMENT_TYPE, statement(env))
+    with pytest.raises(receipt.Invalid, match="keyid"):
+        receipt.verify_receipt(forged, ANCHOR, rounds=ROUNDS)
+
+
+def test_changed_field_fails(key, tmp_path):
+    env = receipt.sign_receipt(key, ANCHOR, ROUND, SIG, report(tmp_path, drawn(key), match=False))
+    st = statement(env)
+    st["predicate"]["results"][0]["outcome"] = "MATCH"
+    env["payload"] = base64.b64encode(receipt.canonical(st)).decode()
+    with pytest.raises(receipt.Invalid, match="signature verification failed"):
+        receipt.verify_receipt(env, ANCHOR, rounds=ROUNDS)
+
+
+def test_segment_the_round_did_not_draw_fails(key, tmp_path):
+    st = statement(receipt.sign_receipt(key, ANCHOR, ROUND, SIG, report(tmp_path, drawn(key))))
+    s = (drawn(key)[0] + 1) % 37
+    st["predicate"]["results"] = [{"segment": [s, s + 1], "outcome": "MATCH"}]
+    with pytest.raises(receipt.Invalid, match="for the segments round"):
+        receipt.verify_receipt(receipt.seal(key, receipt.STATEMENT_TYPE, st), ANCHOR, rounds=ROUNDS)
+    s = drawn(key)[0]  # the drawn segment, but not written as integers
+    st["predicate"]["results"] = [{"segment": [float(s), float(s + 1)], "outcome": "MATCH"}]
+    with pytest.raises(receipt.Invalid, match="for the segments round"):
+        receipt.verify_receipt(receipt.seal(key, receipt.STATEMENT_TYPE, st), ANCHOR, rounds=ROUNDS)
+
+
+def test_round_or_j_outside_u64_fails_cleanly(key, tmp_path):
+    st = statement(receipt.sign_receipt(key, ANCHOR, ROUND, SIG, report(tmp_path, drawn(key))))
+    for field, value in (("j", 0), ("j", 2**64), ("round", 2**64), ("j", True)):  # seed_for packs j in 8 bytes
+        bad = json.loads(json.dumps(st))
+        bad["predicate"]["challenge"][field] = value
+        with pytest.raises(receipt.Invalid, match="bad round"):
+            receipt.verify_receipt(receipt.seal(key, receipt.STATEMENT_TYPE, bad), ANCHOR, rounds=ROUNDS)
+
+
+def test_rounds_file_with_another_signature_fails(key, tmp_path):
+    env = receipt.sign_receipt(key, ANCHOR, ROUND, SIG, report(tmp_path, drawn(key)))
+    with pytest.raises(receipt.Invalid, match="differs from the rounds file"):
+        receipt.verify_receipt(env, ANCHOR, rounds={str(ROUND): SIG_NEXT_ROUND})
+
+
+def test_sign_refuses_a_report_for_another_run_or_segment(key, tmp_path):
+    with pytest.raises(receipt.Invalid, match="not for this release"):
+        receipt.sign_receipt(key, ANCHOR, ROUND, SIG, report(tmp_path, drawn(key), chain_head="0" * 64))
+    with pytest.raises(receipt.Invalid, match="but the round drew"):
+        receipt.sign_receipt(key, ANCHOR, ROUND, SIG, report(tmp_path, [(drawn(key)[0] + 1) % 37]))
+
+
+def test_cli_keygen_derive_sign_verify(tmp_path, capsys):
+    assert receipt.main(["keygen", "--out", str(tmp_path / "checker.key")]) == 0
+    fp = json.loads(capsys.readouterr().out)["key_fp"]
+    args = ["--anchor", str(ANCHOR), "--round", str(ROUND), "--signature", SIG]
+    assert receipt.main(["derive", "--key-fp", fp, *args]) == 0
+    segments = json.loads(capsys.readouterr().out)["segments"]
+    rounds, out = tmp_path / "rounds.json", tmp_path / "receipt.json"
+    rounds.write_text(json.dumps(ROUNDS))
+    assert receipt.main(["sign", "--key", str(tmp_path / "checker.key"), "--report", str(report(tmp_path, segments)),
+                         "--out", str(out), *args]) == 0
+    assert receipt.main(["verify", str(out), "--anchor", str(ANCHOR), "--rounds", str(rounds)]) == 0
+    assert json.loads(capsys.readouterr().out)["verdict"] == "VALID"
+    assert receipt.main(["keygen", "--out", str(tmp_path / "checker.key")]) == 1
