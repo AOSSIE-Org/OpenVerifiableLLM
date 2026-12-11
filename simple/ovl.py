@@ -565,8 +565,12 @@ def verify_segment(data, run, chain, k):
         seen["ok"] = (want["kind"] == kind and want["control"] == ctl and want["state"] == state_digest(model, o)
                       and want["model"] == model_digest(model.state_dict()))  # the weights `--weights` checks
         return STOP
+    start_kind = chain[k]["kind"]
+    if start_kind == "fork" and want["kind"] == "transition":
+        # Older suffix-exclusion forks recorded the transition without an empty base.
+        start_kind = None
     t0 = time.time()
-    run_phases(data, model, opt, compare, chain[k]["control"], chain[k]["kind"])
+    run_phases(data, model, opt, compare, chain[k]["control"], start_kind)
     ok = seen.get("ok", False)
     print(f"segment {k}->{k + 1} ({chain[k + 1]['kind']}): {'MATCH' if ok else 'MISMATCH'} "
           f"in {time.time() - t0:.0f} s", flush=True)

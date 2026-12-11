@@ -34,6 +34,8 @@ If a fork excludes every remaining Wikipedia document, resuming `train` still re
 `base` boundary and writes `base-model.pt` before conversation training. This boundary keeps
 the fork's model, optimizer and control unchanged: no Wikipedia update is needed. Resuming
 from the saved base continues to conversation training without writing another base boundary.
+Replay also supports older forks whose next recorded boundary is the conversation transition
+instead of a base; the recorded control and state digests must still match exactly.
 
 `loo_eval.py --controls N` requires a positive count no larger than the eligible
 control-document pool. Invalid counts fail before model loading; evaluation never

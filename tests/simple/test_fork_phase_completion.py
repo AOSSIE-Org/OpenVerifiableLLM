@@ -1,5 +1,6 @@
 """CPU train/fork/resume/replay checks with real tiny prepared streams."""
 import argparse
+import copy
 import hashlib
 import importlib.util
 import json
@@ -109,3 +110,33 @@ def test_resume_from_base_does_not_write_another_base(training, monkeypatch, at,
     assert after[len(before)]["kind"] == "transition"
     assert after[-1]["kind"] == "final"
     assert (fork / "base-model.pt").read_bytes() == saved_weights
+
+
+@pytest.mark.parametrize(("at", "pages"), [(0, ["1", "2"]), (1, ["2"])])
+def test_legacy_fork_transition_still_replays(training, monkeypatch, at, pages):
+    prep, fork = make_fork(training, at, pages)
+    fork_index = ovl.read_chain(fork)[-1]["index"]
+    real_run = ovl.run_phases
+
+    def legacy_run(data, model, opt, on_boundary, start=None, start_kind=None):
+        # Before the fix the loop had no starting-kind argument and emitted no empty base.
+        return real_run(data, model, opt, on_boundary, start)
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(ovl, "run_phases", legacy_run)
+        ovl.cmd_train(argparse.Namespace(data=str(prep), out=str(fork)))
+    chain = ovl.read_chain(fork)
+    assert chain[fork_index + 1]["kind"] == "transition"
+    assert not any(e["kind"] == "base" for e in chain)
+    assert not (fork / "base-model.pt").exists()
+    for k in range(fork_index, len(chain) - 1):
+        assert ovl.verify_segment(prep, fork, chain, k)
+    # Selecting the historical boundary must still compare its complete recorded result.
+    for field in ("control", "state", "model"):
+        damaged = copy.deepcopy(chain)
+        transition = damaged[fork_index + 1]
+        if field == "control":
+            transition[field]["global_step"] += 1
+        else:
+            transition[field] = "0" * 64
+        assert not ovl.verify_segment(prep, fork, damaged, fork_index)
