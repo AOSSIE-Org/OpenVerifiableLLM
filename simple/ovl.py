@@ -357,7 +357,7 @@ def initial_control():
             "batches": hashlib.sha256(b"ovl.simple.batches.v2").hexdigest()}
 
 
-def run_phases(data, model, opt, on_boundary, start=None):
+def run_phases(data, model, opt, on_boundary, start=None, start_kind=None):
     """Drive every stage from `start`; call on_boundary(kind, control, opt) at each boundary.
     on_boundary may return STOP to end early (segment verification)."""
     ctl = start or initial_control()
@@ -373,6 +373,12 @@ def run_phases(data, model, opt, on_boundary, start=None):
                 return ctl
         total, t0, loss = targets(data, phase), time.time(), None
         ranges = excluded(ctl)
+        # A fork can exclude the whole remaining Wikipedia suffix. Record its base even
+        # without an update; the starting kind avoids repeating an already saved base.
+        if start_kind == "fork" and phase == "wikipedia" and ctl["cursor"] < total \
+                and next_target(ctl["cursor"], ranges) == total:
+            if on_boundary("base", ctl, opt) == STOP:
+                return ctl
         for b, after in prefetch(data, phase, ctl["pos"], frozenset(s for s, _ in ranges)):
             loss, cursor, bh = step(model, opt, b, ctl)
             ctl = {**ctl, "global_step": ctl["global_step"] + 1, "phase_step": ctl["phase_step"] + 1,
@@ -487,7 +493,7 @@ def cmd_train(a):
         if TIMESTAMP:
             stamping.append(stamp.stamp_async(out, entry))
 
-    run_phases(a.data, model, opt, boundary, start)
+    run_phases(a.data, model, opt, boundary, start, chain[-1]["kind"] if start is not None else None)
     for t in stamping:
         t.join(timeout=120)
     print("training complete", flush=True)
@@ -559,8 +565,12 @@ def verify_segment(data, run, chain, k):
         seen["ok"] = (want["kind"] == kind and want["control"] == ctl and want["state"] == state_digest(model, o)
                       and want["model"] == model_digest(model.state_dict()))  # the weights `--weights` checks
         return STOP
+    start_kind = chain[k]["kind"]
+    if start_kind == "fork" and want["kind"] == "transition":
+        # Older suffix-exclusion forks recorded the transition without an empty base.
+        start_kind = None
     t0 = time.time()
-    run_phases(data, model, opt, compare, chain[k]["control"])
+    run_phases(data, model, opt, compare, chain[k]["control"], start_kind)
     ok = seen.get("ok", False)
     print(f"segment {k}->{k + 1} ({chain[k + 1]['kind']}): {'MATCH' if ok else 'MISMATCH'} "
           f"in {time.time() - t0:.0f} s", flush=True)
