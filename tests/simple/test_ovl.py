@@ -478,29 +478,25 @@ class OptimizerStateReleaseTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _checkpoint_snapshot(self, run_dir):
-        chain = [(e["kind"], e["control"], e["state"], e["model"]) for e in ovl.read_chain(run_dir)]
-        ckpt_path = run_dir / "checkpoint.pt"
-        if not ckpt_path.exists():
-            return None, None, None, None, chain
+        entries = ovl.read_chain(run_dir)
+        chain = [(e["kind"], e["control"], e["state"], e["model"]) for e in entries]
+        ckpt_path = run_dir / f"ckpt-{entries[-1]['index']:05d}.pt"
+        self.assertTrue(ckpt_path.is_file())
         ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
         model = {k: v.clone() for k, v in ckpt["model"].items()}
         opt_state = {
             pid: {sk: sv.clone() if torch.is_tensor(sv) else sv for sk, sv in sdict.items()}
-            for pid, sdict in ckpt["optimizer"]["state"].items()
+            for pid, sdict in ckpt["opt"]["state"].items()
         }
         groups = [
             {gk: list(gv) if isinstance(gv, list) else gv for gk, gv in g.items()}
-            for g in ckpt["optimizer"]["param_groups"]
+            for g in ckpt["opt"]["param_groups"]
         ]
         return model, opt_state, groups, ckpt["control"], chain
 
     def _assert_snapshots_equal(self, a, b):
         (m1, s1, g1, c1, ch1), (m2, s2, g2, c2, ch2) = a, b
         self.assertEqual(ch1, ch2)
-        if m1 is None or m2 is None:
-            self.assertIsNone(m1)
-            self.assertIsNone(m2)
-            return
         self.assertEqual(m1.keys(), m2.keys())
         for k in m1:
             self.assertTrue(torch.equal(m1[k], m2[k]))
