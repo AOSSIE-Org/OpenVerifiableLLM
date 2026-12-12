@@ -1,5 +1,6 @@
 """CPU-only checks of simple/ovl.py using tiny fake chains (no prepared data, no GPU)."""
 import argparse
+from collections import defaultdict
 import hashlib
 import importlib.util
 import json
@@ -476,6 +477,46 @@ class OptimizerStateReleaseTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def _checkpoint_snapshot(self, run_dir):
+        chain = [(e["kind"], e["control"], e["state"], e["model"]) for e in ovl.read_chain(run_dir)]
+        ckpt_path = run_dir / "checkpoint.pt"
+        if not ckpt_path.exists():
+            return None, None, None, None, chain
+        ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+        model = {k: v.clone() for k, v in ckpt["model"].items()}
+        opt_state = {
+            pid: {sk: sv.clone() if torch.is_tensor(sv) else sv for sk, sv in sdict.items()}
+            for pid, sdict in ckpt["optimizer"]["state"].items()
+        }
+        groups = [
+            {gk: list(gv) if isinstance(gv, list) else gv for gk, gv in g.items()}
+            for g in ckpt["optimizer"]["param_groups"]
+        ]
+        return model, opt_state, groups, ckpt["control"], chain
+
+    def _assert_snapshots_equal(self, a, b):
+        (m1, s1, g1, c1, ch1), (m2, s2, g2, c2, ch2) = a, b
+        self.assertEqual(ch1, ch2)
+        if m1 is None or m2 is None:
+            self.assertIsNone(m1)
+            self.assertIsNone(m2)
+            return
+        self.assertEqual(m1.keys(), m2.keys())
+        for k in m1:
+            self.assertTrue(torch.equal(m1[k], m2[k]))
+        self.assertEqual(s1.keys(), s2.keys())
+        for pid in s1:
+            self.assertEqual(s1[pid].keys(), s2[pid].keys())
+            for sk in s1[pid]:
+                v1, v2 = s1[pid][sk], s2[pid][sk]
+                if torch.is_tensor(v1):
+                    self.assertTrue(torch.equal(v1, v2))
+                else:
+                    self.assertEqual(v1, v2)
+        self.assertEqual(g1, g2)
+        self.assertEqual(c1, c2)
+        self.assertEqual(ch1, ch2)
+
     def test_wikipedia_optimizer_state_released_on_phase_transition(self):
         out = self.root / "run"
         real_fresh = ovl.fresh
@@ -491,9 +532,53 @@ class OptimizerStateReleaseTests(unittest.TestCase):
 
         self.assertEqual(len(seen["wiki_opt"].state), 0)
         chain = ovl.read_chain(out)
-        self.assertEqual([e["kind"] for e in chain], ["initial", "progress", "base", "transition", "epoch", "transition", "final"])
+        self.assertEqual(
+            [e["kind"] for e in chain],
+            ["initial", "progress", "base", "transition", "epoch", "transition", "final"],
+        )
         for k in range(len(chain) - 1):
             self.assertTrue(ovl.verify_segment(str(self.data), out, chain, k))
+
+        tampered = [dict(e) for e in chain]
+        tampered[3]["state"] = "0" * 64
+        self.assertFalse(ovl.verify_segment(str(self.data), out, tampered, 2))
+
+    def test_boundary_checkpoints_and_digests_match_baseline_without_clear(self):
+        real_run = ovl.run_phases
+
+        class NoClearState(defaultdict):
+            def clear(self):
+                pass
+
+        def run_until(data, model, opt, on_boundary, stop_index, clear_state):
+            seen = {"n": -1}
+
+            def wrapped(kind, ctl, o):
+                on_boundary(kind, ctl, o)
+                seen["n"] += 1
+                return ovl.STOP if seen["n"] == stop_index else None
+
+            if not clear_state:
+                preserved = NoClearState(dict, opt.state)
+                opt.state = preserved
+            return real_run(data, model, opt, wrapped)
+
+        for stop_index in range(7):
+            with self.subTest(stop_index=stop_index):
+                base_dir = self.root / f"base_{stop_index}"
+                new_dir = self.root / f"new_{stop_index}"
+                with mock.patch.object(
+                    ovl, "run_phases", lambda d, m, o, cb, start=None, i=stop_index: run_until(d, m, o, cb, i, False)
+                ):
+                    ovl.cmd_train(argparse.Namespace(data=str(self.data), out=str(base_dir)))
+                with mock.patch.object(
+                    ovl, "run_phases", lambda d, m, o, cb, start=None, i=stop_index: run_until(d, m, o, cb, i, True)
+                ):
+                    ovl.cmd_train(argparse.Namespace(data=str(self.data), out=str(new_dir)))
+                self._assert_snapshots_equal(
+                    self._checkpoint_snapshot(base_dir),
+                    self._checkpoint_snapshot(new_dir),
+                )
 
     def test_stop_at_base_boundary_preserves_wikipedia_optimizer_state(self):
         model, opt = ovl.fresh()
@@ -501,26 +586,29 @@ class OptimizerStateReleaseTests(unittest.TestCase):
         self.assertEqual(ctl["phase"], "wikipedia")
         self.assertGreater(len(opt.state), 0)
 
-    def test_resume_across_transition_matches_uninterrupted_run(self):
+    def test_resume_before_at_and_after_transition_matches_uninterrupted_run(self):
         full = self.root / "full"
         ovl.cmd_train(argparse.Namespace(data=str(self.data), out=str(full)))
-
-        resumed = self.root / "resumed"
-        real_run = ovl.run_phases
-
-        def stop_at_base(data, model, opt, on_boundary, start=None):
-            def wrapped(kind, ctl, o):
-                on_boundary(kind, ctl, o)
-                return ovl.STOP if kind == "base" else None
-            return real_run(data, model, opt, wrapped, start)
-
-        with mock.patch.object(ovl, "run_phases", stop_at_base):
-            ovl.cmd_train(argparse.Namespace(data=str(self.data), out=str(resumed)))
-        ovl.cmd_train(argparse.Namespace(data=str(self.data), out=str(resumed)))
-
         full_chain = [(e["kind"], e["control"], e["state"], e["model"]) for e in ovl.read_chain(full)]
-        resumed_chain = [(e["kind"], e["control"], e["state"], e["model"]) for e in ovl.read_chain(resumed)]
-        self.assertEqual(resumed_chain, full_chain)
+
+        for stop_kind in ("progress", "transition", "epoch"):
+            with self.subTest(stop_kind=stop_kind):
+                resumed = self.root / f"resumed_{stop_kind}"
+                real_run = ovl.run_phases
+
+                def stop_once(data, model, opt, on_boundary, start=None, target=stop_kind, orig=real_run):
+                    def wrapped(kind, ctl, o):
+                        on_boundary(kind, ctl, o)
+                        return ovl.STOP if kind == target else None
+
+                    return orig(data, model, opt, wrapped, start)
+
+                with mock.patch.object(ovl, "run_phases", stop_once):
+                    ovl.cmd_train(argparse.Namespace(data=str(self.data), out=str(resumed)))
+                ovl.cmd_train(argparse.Namespace(data=str(self.data), out=str(resumed)))
+
+                resumed_chain = [(e["kind"], e["control"], e["state"], e["model"]) for e in ovl.read_chain(resumed)]
+                self.assertEqual(resumed_chain, full_chain)
 
 
 if __name__ == "__main__":
