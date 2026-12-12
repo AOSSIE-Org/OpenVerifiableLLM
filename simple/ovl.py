@@ -367,6 +367,7 @@ def run_phases(data, model, opt, on_boundary, start=None):
     for phase, epoch in plan[plan.index((ctl["phase"], ctl["epoch"])):]:
         if (phase, epoch) != (ctl["phase"], ctl["epoch"]):
             if phase != ctl["phase"]:
+                opt.state.clear()
                 opt = optimizer(model)
             ctl = {**ctl, "phase": phase, "epoch": epoch, "phase_step": 0, "cursor": 0, "pos": [0, 0]}
             if on_boundary("transition", ctl, opt) == STOP:
