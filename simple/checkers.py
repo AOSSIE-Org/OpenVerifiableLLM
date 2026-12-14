@@ -87,25 +87,29 @@ def _git(repo, *args):
 
 
 def github_merge(sha, repo=GITHUB_REPO):
-    """(number, merged_at) of the pull request GitHub merged as commit sha, from GitHub's API."""
+    """(number, merged_at) of the pull request GitHub merged into main as commit sha, from GitHub's API."""
     req = urllib.request.Request(f"https://api.github.com/repos/{repo}/commits/{sha}/pulls",
                                  headers={"Accept": "application/vnd.github+json"})
     if os.environ.get("GITHUB_TOKEN"):
         req.add_header("Authorization", f"Bearer {os.environ['GITHUB_TOKEN']}")
     with urllib.request.urlopen(req, timeout=30) as f:
-        pulls = json.load(f)
-    for pr in pulls:
-        if pr.get("merge_commit_sha") == sha and pr.get("merged_at"):
-            return pr["number"], int(datetime.fromisoformat(pr["merged_at"]).timestamp())
-    raise Invalid(f"commit {sha[:12]} is not the merge of a pull request")
+        answer = f.read()
+    try:
+        merged = [(pr["number"], int(datetime.fromisoformat(pr["merged_at"]).timestamp())) for pr in json.loads(answer)
+                  if pr["merge_commit_sha"] == sha and pr["merged_at"] and pr["base"]["ref"] == "main"]
+    except (ValueError, KeyError, TypeError) as e:  # an error page must not read as "not merged"
+        raise OSError(f"unexpected answer from GitHub for commit {sha[:12]}: {e!r}") from e
+    if not merged:
+        raise Invalid(f"commit {sha[:12]} is not the merge of a pull request into main")
+    return merged[0]
 
 
 def registry(repo=".", ref="main", merge=github_merge):
     """(registrations, rejected): the first commit on ref's first-parent history that added each
     checkers/KEY_FP.json, with its pull request's merge time. Network errors are raised, never
     skipped, so a registration can't drop out of the ledger."""
-    log = _git(repo, "log", "--first-parent", "--reverse", "--diff-filter=A", "--name-only",
-               "--format=%x00%H", ref, "--", "checkers/").decode()
+    log = _git(repo, "log", "--first-parent", "--diff-merges=first-parent", "--no-renames", "--reverse",
+               "--diff-filter=A", "--name-only", "--format=%x00%H", ref, "--", "checkers/").decode()
     regs, rejected, seen = [], [], set()
     for block in log.split("\0")[1:]:
         sha, *paths = block.split()
@@ -115,7 +119,7 @@ def registry(repo=".", ref="main", merge=github_merge):
                 continue
             seen.add(fp[1])
             try:
-                if _git(repo, "diff", "--name-only", f"{sha}^1", sha).decode().split() != [path]:
+                if _git(repo, "diff", "--no-renames", "--name-only", f"{sha}^1", sha).decode().split() != [path]:
                     raise Invalid("the commit that added it also changes other files")
                 pr, merged_at = merge(sha)
                 regs.append({"key_fp": fp[1], "commit": sha, "pr": pr, "merged_at": merged_at,
@@ -165,6 +169,8 @@ def ledger(anchor_path, regs, receipts, rounds, now, independent=(), alpha=0.05,
         else:
             needed.add(r)
         keys[reg["key_fp"]] = {**reg, "k": body["k"], "m": body["m"], "round": r, "rand": rand, "got": {}}
+    if unknown := set(independent) - keys.keys():  # a mistyped key would hide its missing checks
+        raise Invalid(f"no registration for this release from the independent keys {sorted(unknown)}")
 
     for name, data in receipts:
         try:

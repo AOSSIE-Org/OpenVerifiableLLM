@@ -146,7 +146,7 @@ honest reporting) is in [verify.md](verify.md#what-a-check-proves-and-what-it-re
 - So far every segment check was run by the project, on separate machines. No independent third
   party has run one yet. About 110 random independent checks are needed to catch one forged segment
   with 95% probability.
-- Check results are self-reported text lines. They aren't signed.
+- Check results are self-reported text lines. Only a [registered check](verify.md#registered-checks) is signed.
 - The release timestamp proves that the record existed by 2026-10-20 14:38:43 UTC, not when or how
   training happened.
 - The repository's Git history was rewritten once, in September 2026, before this run. It changed

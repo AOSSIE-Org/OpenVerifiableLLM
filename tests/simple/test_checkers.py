@@ -2,6 +2,7 @@
 Offline: a temporary git repository stands in for main, and a fake lookup for GitHub's merged_at."""
 import base64
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -48,7 +49,7 @@ def signed(key, tmp_path, j=1, rnd=ROUND, sig=SIG, match=True):
 
 
 def git_repo(path):
-    """A git repository isolated from the user's git config, and a function that commits to it."""
+    """A repository isolated from the user's git config: functions that run git in it and commit to it."""
     env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="a",
                GIT_AUTHOR_EMAIL="a@example.com", GIT_COMMITTER_NAME="GitHub", GIT_COMMITTER_EMAIL="noreply@github.com")
 
@@ -66,7 +67,7 @@ def git_repo(path):
     path.mkdir()
     git("init", "-q", "-b", "main")
     commit(("README.md", "x"))
-    return commit
+    return git, commit
 
 
 def reg_file(key):
@@ -98,7 +99,7 @@ def test_registration_is_signed_and_names_its_release(key):
 
 
 def test_registry_takes_each_keys_first_merged_registration(tmp_path, key):
-    commit = git_repo(tmp_path / "repo")
+    _, commit = git_repo(tmp_path / "repo")
     b, c = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
     first = commit(reg_file(key))
     commit(rm=[reg_file(key)[0]])
@@ -122,6 +123,37 @@ def test_registry_takes_each_keys_first_merged_registration(tmp_path, key):
         checkers.registry(tmp_path / "repo", "main", offline)
 
 
+def test_registry_lists_merge_commits_and_renames_whatever_the_git_config_says(tmp_path, key):
+    git, commit = git_repo(tmp_path / "repo")
+    git("config", "log.diffMerges", "off")
+    git("checkout", "-q", "-b", "registration")
+    commit(reg_file(key))
+    git("checkout", "-q", "main")
+    commit(("other.txt", "x"))
+    git("merge", "-q", "--no-ff", "-m", "merge", "registration")
+    merged = git("rev-parse", "HEAD").decode().strip()
+    swap = commit(reg_file(Ed25519PrivateKey.generate()), rm=[reg_file(key)[0]])  # git sees a rename
+    regs, rejected = checkers.registry(tmp_path / "repo", "main", lambda sha: (1, MERGED))[:2]
+    assert ([r["commit"] for r in regs], [x["commit"] for x in rejected]) == ([merged], [swap])
+
+
+def test_github_merge_takes_only_a_pull_request_merged_into_main(monkeypatch):
+    sha = "a" * 40
+    pr = {"number": 5, "merge_commit_sha": sha, "merged_at": "2026-12-01T00:00:00Z", "base": {"ref": "main"}}
+
+    def ask(answer):
+        body = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
+        monkeypatch.setattr(checkers.urllib.request, "urlopen", lambda req, timeout: io.BytesIO(body))
+        return checkers.github_merge(sha)
+    assert ask([dict(pr, number=4, merged_at=None), pr]) == (5, 1796083200)
+    for other in ([], [dict(pr, base={"ref": "dev"})], [dict(pr, merge_commit_sha="b" * 40)], [dict(pr, merged_at=None)]):
+        with pytest.raises(receipt.Invalid, match="not the merge of a pull request into main"):
+            ask(other)
+    for broken in (b"<html>", b"", {"message": "Not Found"}, [{"number": 5}]):  # never "not merged"
+        with pytest.raises(OSError, match="unexpected answer from GitHub"):
+            ask(broken)
+
+
 def test_ledger_lists_every_registered_check(tmp_path, key):
     regs, fp = [reg(key, m=2)], fp_of(key)
     first = signed(key, tmp_path, j=1)
@@ -134,6 +166,8 @@ def test_ledger_lists_every_registered_check(tmp_path, key):
     out = checkers.ledger(ANCHOR, regs, [first, late], ROUNDS, MERGED + 15 * DAY, {fp})
     assert (out["verdict"], out["bound"]["max_forged_segments"]) == ("CLEAN", 28)
     assert checkers.ledger(ANCHOR, regs, [first, late], ROUNDS, MERGED + 15 * DAY)["verdict"] == "INCOMPLETE"
+    with pytest.raises(receipt.Invalid, match="no registration"):
+        checkers.ledger(ANCHOR, regs, [first, late], ROUNDS, MERGED, {fp, "0" * 64})
 
 
 def test_receipts_for_another_round_or_an_unregistered_key_do_not_count(tmp_path, key):
@@ -160,7 +194,7 @@ def test_a_round_missing_from_the_rounds_file_is_listed(tmp_path, key):
 
 
 def test_cli_register_then_ledger(tmp_path, monkeypatch, capsys):
-    commit = git_repo(tmp_path / "repo")
+    _, commit = git_repo(tmp_path / "repo")
     keyfile = tmp_path / "checker.key"
     receipt.keygen(keyfile)
     args = ["register", "--key", str(keyfile), "--anchor", str(ANCHOR), "--m", "1", "--dir", str(tmp_path / "repo" / "checkers")]
