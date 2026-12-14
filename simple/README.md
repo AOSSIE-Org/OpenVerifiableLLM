@@ -21,6 +21,8 @@ see [verify](../docs/verify.md).
 | Remove documents from a run and retrain | `python simple/ovl.py fork ...`, then `loo_eval.py` | RTX 5090 |
 | Estimate the cost of a bigger model | `python simple/bench_sizes.py --data PREP` | RTX 5090 |
 | Run the model in Ollama | `ollama run ryoari/openverifiablellm`, or build it yourself ([below](#run-the-model-in-ollama)) | any CPU |
+| Sign or verify a check receipt | `python simple/receipt.py verify RECEIPT.json --anchor RUN/anchor.json --rounds ROUNDS.json` | any CPU |
+| List every registered check of a release | `python simple/checkers.py ledger --anchor RUN/anchor.json --rounds ROUNDS.json --receipts DIR` | any CPU |
 
 `RUN` is a run directory (`chain.jsonl`, `recipe.json`, models, `ckpt-*.pt`). `PREP` is the prepared
 data directory, `prepared/8de1d600…` in the
@@ -43,7 +45,10 @@ silently reduces the requested sample size.
 | [`stamp.py`](stamp.py) | RFC 3161 timestamps (FreeTSA and DigiCert) for each chain entry while training runs; `--check` verifies them. `OVL_TIMESTAMP=0` turns stamping off |
 | [`verify_segment.sh`](verify_segment.sh) | Downloads the release's data, record and the needed checkpoints, then checks `K` random segments (or `SEGMENTS="7 8"`) |
 | [`checker_pod.sh`](checker_pod.sh) | One-click check for a fresh RTX 5090 pod: fetches the release code at a pinned revision, runs `verify_segment.sh`, prints one result line to share |
+| [`receipt.py`](receipt.py) | Check receipts (roadmap item 6): `keygen`, `derive` the segments a drand round, the release and the checker's key give, `sign` the result from a `verify` report, and `verify` a receipt (`--position P` for a check in a campaign). VALID means the round's signature matches a rounds file you supply. A receipt alone doesn't show that the checker didn't try rounds or keys until one drew the segment they wanted; a registered check does |
+| [`checkers.py`](checkers.py) | [Registered checks](../docs/verify.md#registered-checks): `register` a key and m checks by a pull request, whose merge time picks the drand round. `ledger` lists every registered check, reported or not, and bounds the forged segments the independent MATCHes could miss. `campaign` opens a campaign, in which independent checks stop drawing the same segments, and `plan` says how many checks a bound needs |
 | [`checker_template.md`](checker_template.md) | The description and start command of the public RunPod template |
+| [`beacon.py`](beacon.py) | drand quicknet rounds for roadmap item 6: maps rounds to times, fetches a round, and checks its BLS signature offline when `py_ecc` is installed (`--require-bls` fails without it) |
 | [`run_full.sh`](run_full.sh) | Whole production loop on one pod: bench, train, spot-check segments, chat sample. Re-running resumes |
 | [`follow.sh`](follow.sh) | Runs on a second pod during training: mirrors every checkpoint off the training pod and checks each segment as it closes |
 | [`fetch.sh`](fetch.sh) | Parallel ranged downloads from the release dataset; sourced by the other scripts |

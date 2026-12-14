@@ -47,8 +47,8 @@
   what the removal did from its general knock-on effect on later training.
 - **A static project site** that shows the record, the checks and the limits (in review: #264, #265).
 - **Signed check results and random segment choice.** Today a check result is a self-reported line.
-  Checkers would sign their result, and the segment would be picked from public randomness (for
-  example a drand beacon round), so results can't be faked in bulk or aimed at honest segments.
+  A [registered check](verify.md#registered-checks) is signed, and a drand beacon round picks its
+  segment. What is missing is people making them.
 
 ## Open research questions
 
