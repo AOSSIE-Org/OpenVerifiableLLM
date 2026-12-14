@@ -139,8 +139,9 @@ def test_cli_keygen_derive_sign_verify(tmp_path, capsys):
     segments = json.loads(capsys.readouterr().out)["segments"]
     rounds, out = tmp_path / "rounds.json", tmp_path / "receipt.json"
     rounds.write_text(json.dumps(ROUNDS))
-    assert receipt.main(["sign", "--key", str(tmp_path / "checker.key"), "--report", str(report(tmp_path, segments)),
-                         "--out", str(out), *args]) == 0
+    sign = ["sign", "--key", str(tmp_path / "checker.key"), "--report", str(report(tmp_path, segments)), *args, "--out"]
+    assert receipt.main([*sign, str(tmp_path / "no folder" / "receipt.json")]) == 1
+    assert receipt.main([*sign, str(out)]) == 0
     assert receipt.main(["verify", str(out), "--anchor", str(ANCHOR), "--rounds", str(rounds)]) == 0
     assert json.loads(capsys.readouterr().out)["verdict"] == "VALID"
     for name in ("checker.key", "checker.key.pub"):  # keygen never overwrites a key, even if its other half is gone
