@@ -1,4 +1,4 @@
-"""CPU tests for simple/beacon.py. The BLS checks run only where py_ecc is installed."""
+"""CPU tests for simple/beacon.py."""
 import io
 import json
 from pathlib import Path
@@ -44,8 +44,14 @@ def test_fetch_skips_a_relay_that_answers_another_round_or_a_bad_signature():
     assert (got["signature"], got["randomness"]) == (SIG, RAND)
 
 
+def test_without_py_ecc_the_signature_counts_as_unchecked(monkeypatch):
+    monkeypatch.setitem(sys.modules, "py_ecc.bls.hash_to_curve", None)  # makes the import fail
+    assert beacon.verify_round(ROUND, SIG) == (bytes.fromhex(RAND), False)
+    with pytest.raises(RuntimeError, match="py_ecc is needed"):
+        beacon.verify_round(ROUND, SIG, require_bls=True)
+
+
 def test_bls_accepts_the_real_signature_and_rejects_one_outside_the_subgroup():
-    pytest.importorskip("py_ecc")
     assert beacon.verify_round(ROUND, SIG, require_bls=True) == (bytes.fromhex(RAND), True)
     with pytest.raises(ValueError, match="subgroup"):
         beacon.verify_round(ROUND, FORGED, require_bls=True)
