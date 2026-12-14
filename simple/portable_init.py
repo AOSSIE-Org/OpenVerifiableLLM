@@ -79,17 +79,11 @@ def _normal16(u, std):
 
 def normal_(t, mean=0.0, std=1.0):
     """torch.nn.init.normal_ as the Linux build computes it, for the tensors `fresh()` fills."""
-    n = t.numel()
-    if t.dtype != torch.float32 or not t.is_contiguous() or n < 16 or mean != 0:
-        raise ValueError("only contiguous float32 tensors of 16 or more values, with mean 0")
-    u = torch.empty(n).uniform_().numpy()  # the same draws, in the same order, as torch's kernel
-    out = u.copy()
-    full = n - n % 16
-    out[:full] = _normal16(u[:full], f32(std))
-    if n % 16:  # torch draws 16 more uniforms and recomputes the last 16 values
-        out[n - 16:] = _normal16(torch.empty(16).uniform_().numpy(), f32(std))
+    if t.dtype != torch.float32 or not t.is_contiguous() or t.numel() % 16 or mean != 0:
+        raise ValueError("only contiguous float32 tensors, a multiple of 16 values and mean 0")
+    u = torch.empty(t.numel()).uniform_().numpy()  # the same draws, in the same order, as torch's kernel
     with torch.no_grad():
-        return t.copy_(torch.from_numpy(out).view_as(t))
+        return t.copy_(torch.from_numpy(_normal16(u, f32(std))).view_as(t))
 
 
 def fresh():
