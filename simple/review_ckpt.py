@@ -44,23 +44,26 @@ def strings(obj, out):
     return out
 
 
+def unexpected(names):
+    """Names outside the allowlist, or listed twice: torch.load and this review could read different copies."""
+    count = Counter(names)
+    return [n for n in names if not MEMBER.match(n) or count[n] > 1]
+
+
 def review(path, entry, model_keys):
     problems = []
     data = path.read_bytes()
     sha = hashlib.sha256(data).hexdigest()
     with zipfile.ZipFile(path) as z:
         names = z.namelist()
-    # A repeated name is also unexpected: this review and torch.load could read different copies.
-    seen = Counter(names)
-    bad_members = [n for n in names if not MEMBER.match(n) or seen[n] > 1]
+    bad_members = unexpected(names)
     if bad_members:
         problems.append(f"unexpected zip members {bad_members[:5]}")
     prefixes = {n.split("/", 1)[0] for n in names}
     ck = torch.load(path, map_location="cpu", weights_only=True)
-    ck = ck if isinstance(ck, dict) else {f"<{type(ck).__name__}>": None}
     if set(ck) != {"control", "model", "opt"}:
         problems.append(f"top-level keys {sorted(ck)}")
-    ctl, model, opt = (v if isinstance(v, dict) else {} for v in (ck.get("control"), ck.get("model"), ck.get("opt")))
+    ctl = ck.get("control", {})
     excl = ctl.get("exclude")  # recorded by a fork: {phase: [[target_start, count], ...]}
     if excl is not None and not (isinstance(excl, dict) and set(excl) <= {"wikipedia", "conversation"} and all(
             isinstance(r, list) and len(r) == 2 and all(type(v) is int for v in r) for rs in excl.values() for r in rs)):
@@ -70,13 +73,12 @@ def review(path, entry, model_keys):
     elif ctl["phase"] not in ("wikipedia", "conversation") or not HEX64.match(ctl["batches"]) \
             or len(ctl["pos"]) != 2 or not all(type(v) is int for v in ctl["pos"]):
         problems.append("control values")
+    model = ck.get("model", {})
     if sorted(model) != sorted(model_keys) or not all(torch.is_tensor(v) for v in model.values()):
         problems.append("model state names/types")
-    if set(opt) != {"state", "param_groups"} or not isinstance(opt["state"], dict) \
-            or not isinstance(opt["param_groups"], list) \
-            or not all(isinstance(x, dict) for x in [*opt["state"].values(), *opt["param_groups"]]):
+    opt = ck.get("opt", {})
+    if set(opt) != {"state", "param_groups"}:
         problems.append("optimizer keys")
-        opt = {}
     else:
         for s in opt["state"].values():
             if set(s) != ADAM_STATE or not all(torch.is_tensor(v) for v in s.values()):
@@ -105,7 +107,7 @@ def review(path, entry, model_keys):
     # Binding to the committed chain entry (same checks the verifier makes).
     if ctl != entry["control"]:
         problems.append("control differs from chain")
-    elif not problems:  # loading needs a well-formed checkpoint; any problem already means FAIL
+    else:
         m, _ = ovl.fresh()
         opt_obj = ovl.load_checkpoint(path.parent, entry, m)  # exits on a state-digest mismatch
         del opt_obj
@@ -121,8 +123,7 @@ def review_model(path, entry, model_keys):
     data = path.read_bytes()
     with zipfile.ZipFile(path) as z:
         names = z.namelist()
-        seen = Counter(names)
-        bad = [n for n in names if not MEMBER.match(n) or seen[n] > 1]
+        bad = unexpected(names)
         pkl = z.read(next(n for n in names if n.endswith("/data.pkl")))
     if bad:
         problems.append(f"unexpected zip members {bad[:5]}")
@@ -145,6 +146,19 @@ def review_model(path, entry, model_keys):
             "result": "PASS" if not problems else "FAIL", "problems": problems}
 
 
+def passed(review_file, path, entry, model_keys):
+    """Print the file's JSON line; True if it passed. A file that breaks the review gets a FAIL line, not a traceback."""
+    try:
+        r = review_file(path, entry, model_keys)
+        line = json.dumps(r, sort_keys=True)
+    except Exception as e:
+        r = {"file": path.name, "chain_entry": entry["index"], "result": "FAIL",
+             "problems": [f"{type(e).__name__}: {e}"[:300]]}
+        line = json.dumps(r, sort_keys=True)
+    print(line, flush=True)
+    return r["result"] == "PASS"
+
+
 def main():
     run = Path(sys.argv[1])
     chain = ovl.read_chain(run)
@@ -159,17 +173,13 @@ def main():
         path = run / f"ckpt-{entry['index']:05d}.pt"
         if not path.exists():
             continue
-        r = review(path, entry, model_keys)
         reviewed += 1
-        failed |= r["result"] != "PASS"
-        print(json.dumps(r, sort_keys=True), flush=True)
+        failed |= not passed(review, path, entry, model_keys)
     for name, kind in (("base-model.pt", "base"), ("conversation-model.pt", "final")):
         entry = next((e for e in chain if e["kind"] == kind), None)
         if entry and (run / name).exists():
-            r = review_model(run / name, entry, model_keys)
             reviewed += 1
-            failed |= r["result"] != "PASS"
-            print(json.dumps(r, sort_keys=True), flush=True)
+            failed |= not passed(review_model, run / name, entry, model_keys)
     if not reviewed:
         sys.exit(f"nothing to review in {run}: no ckpt-*.pt, base-model.pt or conversation-model.pt "
                  "matches an entry in chain.jsonl")

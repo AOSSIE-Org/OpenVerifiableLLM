@@ -89,23 +89,44 @@ class CheckpointReviewTests(unittest.TestCase):
         self.assertEqual((code, result["result"]), (1, "FAIL"))
         self.assertIn("weights differ from the committed chain entry", result["problems"])
 
-    def test_bool_control_and_non_dict_checkpoints_fail(self):
-        for ck in ({**self.ck, "control": {**self.ctl, "epoch": False}},  # False == 0, so it also equals the chain
-                   ["control", "model", "opt"], {**self.ck, "control": []}, {**self.ck, "model": []},
-                   {**self.ck, "opt": []}, {**self.ck, "opt": {"state": [], "param_groups": []}},
-                   {**self.ck, "opt": {**self.ck["opt"], "param_groups": [1]}}):
-            self.assertEqual(self.review(ck=ck)[1]["result"], "FAIL")
+    def test_malformed_checkpoints_get_a_fail_line(self):
+        ck, ctl, opt = self.ck, self.ctl, self.ck["opt"]
+        for bad in (["control", "model", "opt"], {**ck, 1: 2}, {**ck, "control": []}, {**ck, "model": []},
+                    {**ck, "opt": []}, {**ck, "opt": {**opt, "param_groups": [{}]}},
+                    {**ck, "control": {**ctl, "global_step": torch.zeros(1)}},
+                    {**ck, "control": {**ctl, "exclude": {"wikipedia": 5}}}):
+            code, result = self.review(ck=bad)
+            self.assertEqual((code, result["result"]), (1, "FAIL"))
+
+    def test_false_where_the_chain_has_0_fails(self):  # they are equal, so only the type check sees it
+        for field, good, bad, problem in (("epoch", 0, False, "control fields"), ("pos", [0, 0], [False, 0], "control values"),
+                                          ("exclude", {"wikipedia": [[0, 1]]}, {"wikipedia": [[False, 1]]}, "exclude field")):
+            entry = {**self.entry, "control": {**self.ctl, field: good}}
+            code, result = self.review(ck={**self.ck, "control": {**self.ctl, field: bad}}, entry=entry)
+            self.assertEqual((code, result["result"], result["problems"]), (1, "FAIL", [problem]))
+
+    def test_an_unreadable_file_does_not_stop_the_review(self):
+        torch.save(self.ck["model"], self.run / "base-model.pt")
+        write_chain(self.run, [{**self.entry, "kind": "base"}])
+        for data in (b"", b"not a zip", (self.run / "base-model.pt").read_bytes()[:-1000]):
+            (self.run / "ckpt-00000.pt").write_bytes(data)
+            code, out = run_main(self.run)
+            self.assertEqual((code, [json.loads(line)["result"] for line in out.splitlines()]), (1, ["FAIL", "PASS"]))
 
     def test_repeated_zip_member_fails(self):
-        path = self.run / "ckpt-00000.pt"
-        torch.save(self.ck, path)
-        with zipfile.ZipFile(path, "a") as z:
-            name = next(n for n in z.namelist() if n.endswith("/data.pkl"))
-            z.writestr(name, z.read(name))
-        write_chain(self.run, [self.entry])
-        code, out = run_main(self.run)
-        self.assertEqual(code, 1)
-        self.assertTrue(json.loads(out)["problems"][0].startswith("unexpected zip members"))
+        for file, obj, kind in (("ckpt-00000.pt", self.ck, "initial"), ("base-model.pt", self.ck["model"], "base")):
+            path = self.run / file
+            torch.save(obj, path)
+            with zipfile.ZipFile(path, "a") as z:
+                name = next(n for n in z.namelist() if n.endswith("/data.pkl"))
+                data = z.read(name)
+                with self.assertWarns(UserWarning):  # zipfile: "Duplicate name"
+                    z.writestr(name, data)
+            write_chain(self.run, [{**self.entry, "kind": kind}])
+            code, out = run_main(self.run)
+            self.assertEqual(code, 1)
+            self.assertTrue(json.loads(out)["problems"][0].startswith("unexpected zip members"))
+            path.unlink()
 
     def test_extra_top_level_key_fails(self):
         code, result = self.review(ck={**self.ck, "extra": torch.zeros(1)})
