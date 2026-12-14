@@ -14,6 +14,7 @@ folder `release/simple-run/`. The terms (segment, boundary, chain entry, anchor)
 - [3. One segment, by hand](#3-one-segment-by-hand)
 - [Check the timestamps by hand](#check-the-timestamps-by-hand)
 - [What a check proves, and what it relies on](#what-a-check-proves-and-what-it-relies-on)
+- [Registered checks](#registered-checks)
 
 ## 1. Consistency check, without a GPU
 
@@ -132,11 +133,48 @@ A check relies on:
   catch one forged segment with probability 1 − ((N−1)/N)^M. For N = 37, that is about 110 checks
   for 95% and 169 for 99%. So far there are 0 independent checks.
 - **Honest reporting.** A check result is a self-reported line. It is not signed, and nothing proves
-  that the checker picked the segment at random. Signed results and segment choice from public
-  randomness are on the [roadmap](roadmap.md).
+  that the checker picked the segment at random. A [registered check](#registered-checks) is signed,
+  and public randomness picks its segment.
 - **Cost.** A full check costs as much compute as the training. Each boundary stores the model and
   optimizer state (284 MB here). For large models, assurance comes from many people each checking a
   random sample.
 
 The timestamps prove that the record existed by 2026-10-20 14:38:43 UTC. They do not prove when or
 how the training happened.
+
+## Registered checks
+
+A one-click check can be repeated until it picks a convenient segment, and a bad result can be kept
+quiet. In a registered check you first commit to a key and a number of checks, then a public
+[drand](https://drand.love) round picks the segments, and you sign the result. You need a full clone of
+this repository (not `--depth 1`), `pip install cryptography py_ecc`, and the release's `anchor.json`.
+
+```bash
+# 1. Make a key and a registration, then open a pull request that adds only checkers/KEY_FP.json
+python simple/receipt.py keygen --out ~/.ovl/checker.key
+python simple/checkers.py register --key ~/.ovl/checker.key --anchor anchor.json --m 1
+# 2. Once it is merged, the ledger gives your round R. It starts after the merge, so nobody knew it then
+git pull
+python simple/checkers.py ledger --anchor anchor.json
+python simple/beacon.py R --require-bls      # put the signature in rounds.json: {"R": "SIGNATURE"}
+# 3. The ledger now gives your segment S. Recompute it on an RTX 5090, as in section 3
+python simple/checkers.py ledger --anchor anchor.json --rounds rounds.json
+SEGMENTS="S" bash simple/verify_segment.sh
+# 4. Copy /workspace/hf/release/simple-run/local-verifications.jsonl from the pod and sign it, MATCH or MISMATCH
+python simple/receipt.py sign --key ~/.ovl/checker.key --anchor anchor.json --round R --signature SIGNATURE \
+    --report local-verifications.jsonl --out receipt.json
+```
+
+Send `receipt.json` to the maintainers within 14 days of the merge. Receipts are published with the
+release record on Hugging Face, next to `verifications.jsonl`. After 14 days the ledger lists a check
+without a receipt as MISSING, with its segment, so a result can't be dropped unseen.
+
+To read the ledger, put the receipts in a folder and name the keys you count as independent people:
+
+```bash
+python simple/checkers.py ledger --anchor anchor.json --rounds rounds.json --receipts DIR --independent KEY_FP --require-bls
+```
+
+It lists every registered check with its status. `max_forged_segments` means: if more segments than
+that were forged, those people's checks would have caught one with at least 95% probability. The ledger
+relies on GitHub for the merge time, and on you for who is independent.
