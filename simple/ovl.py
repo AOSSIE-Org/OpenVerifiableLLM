@@ -623,6 +623,12 @@ def check_anchor_timestamps(anchor, data):
 def cmd_verify(a):
     run = Path(a.run)
     chain = read_chain(run)
+    n = len(chain) - 1  # segment k replays entry k to entry k + 1
+    if any(not 0 <= k < n for k in a.segment or []):
+        sys.exit(f"--segment out of range: valid segments are 0..{n - 1}" if n else
+                 "--segment out of range: this chain has no segments")
+    if a.random < 0:
+        sys.exit("--random must not be negative")
     anchor = Path(a.anchor) if a.anchor else run / "anchor.json"
     checks = []
     if anchor.exists():
