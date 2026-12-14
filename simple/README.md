@@ -101,3 +101,27 @@ GGUF's description records the SHA-256 of the `.pt` file it came from.
 
 Running the exported tensors with llama.cpp's GPT-2 computation reproduces the PyTorch model's
 greedy output token for token on a test prompt.
+
+## Check one segment without the full data
+
+A Wikipedia segment reads 3–4% of the 22 GB of prepared data. `segment_data.py` downloads only those
+720–890 MB and checks every 16 MiB chunk against a manifest of chunk hashes. `ovl.py verify` then runs
+unchanged on the result. It still needs an RTX 5090, set up as in
+[verify.md](../docs/verify.md#3-one-segment-by-hand).
+
+```bash
+REPO=AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence
+REV=96dc282a9803616c6b30bb31bfc3a0b91a7191e6   # the revision checker_pod.sh checks
+# the record and the one checkpoint segment 8 starts from
+python -c "from huggingface_hub import snapshot_download as d; d('$REPO', repo_type='dataset', revision='$REV', local_dir='pub', allow_patterns=['release/simple-run/*.json*', 'release/simple-run/anchor.*', 'release/simple-run/ckpt-00008.pt'])"
+RUN=pub/release/simple-run
+python simple/segment_data.py fetch --run $RUN --manifest MANIFEST.json --segment 8 --out SLICE \
+    --source https://huggingface.co/datasets/$REPO/resolve/$REV/prepared/8de1d60065b1e8e084c31c202e47367f28c8b89f11b4e895873f775bc0f7ba68
+python simple/ovl.py verify --data SLICE --run $RUN --segment 8
+```
+
+The release doesn't publish a manifest yet. Anyone with the full data builds one with
+`segment_data.py manifest --data PREP --out MANIFEST.json` (about 100 KB). `fetch` refuses a manifest that
+isn't tied to chain entry 0 and to the file hashes in `stream.json`. Only the full files can show that its
+chunk hashes are right: `segment_data.py manifest --data PREP --check MANIFEST.json` does that on a CPU,
+once for everyone who uses the manifest.

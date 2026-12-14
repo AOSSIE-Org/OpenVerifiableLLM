@@ -1,9 +1,9 @@
 """Only the prepared data one segment reads, fetched by byte range and checked chunk by chunk.
 
-A segment reads about 1/37 of the prepared data. `fetch` downloads just those bytes, from the
-published files or a local copy, and checks every chunk against a manifest of chunk hashes before
-writing it. The result has the prepared data's layout, with zeros where nothing is read, and
-`ovl.py verify` runs on it unchanged.
+A Wikipedia segment of the release reads 3-4% of the prepared data (720-890 MB of 22 GB), a
+conversation segment 5 MB. `fetch` downloads just those bytes, from the published files or a local
+copy, and checks every chunk against a manifest of chunk hashes before writing it. The result has the
+prepared data's layout, with zeros where nothing is read, and `ovl.py verify` runs on it unchanged.
 
   python simple/segment_data.py manifest --data PREP --out MANIFEST.json     # from the full data
   python simple/segment_data.py manifest --data PREP --check MANIFEST.json   # anyone can redo it
