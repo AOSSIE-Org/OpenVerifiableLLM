@@ -108,18 +108,19 @@ def registry(repo=".", ref="main", merge=github_merge):
     """(registrations, rejected): the first commit on ref's first-parent history that added each
     checkers/KEY_FP.json, with its pull request's merge time. Network errors are raised, never
     skipped, so a registration can't drop out of the ledger."""
+    # Git before 2.31 lists no files for a merge commit. It doesn't know --diff-merges=first-parent, so it fails here.
     log = _git(repo, "log", "--first-parent", "--diff-merges=first-parent", "--no-renames", "--reverse",
                "--diff-filter=A", "--name-only", "--format=%x00%H", ref, "--", "checkers/").decode()
     regs, rejected, seen = [], [], set()
     for block in log.split("\0")[1:]:
-        sha, *paths = block.split()
+        sha, *paths = block.split("\n")  # not split(): a folder name may contain a space
         for path in paths:
             fp = REG_PATH.fullmatch(path)
             if not fp or fp[1] in seen:
                 continue
             seen.add(fp[1])
             try:
-                if _git(repo, "diff", "--no-renames", "--name-only", f"{sha}^1", sha).decode().split() != [path]:
+                if _git(repo, "diff", "--no-renames", "--name-only", f"{sha}^1", sha).decode() != path + "\n":
                     raise Invalid("the commit that added it also changes other files")
                 pr, merged_at = merge(sha)
                 regs.append({"key_fp": fp[1], "commit": sha, "pr": pr, "merged_at": merged_at,

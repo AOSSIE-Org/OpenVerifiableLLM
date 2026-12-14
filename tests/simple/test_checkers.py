@@ -137,6 +137,15 @@ def test_registry_lists_merge_commits_and_renames_whatever_the_git_config_says(t
     assert ([r["commit"] for r in regs], [x["commit"] for x in rejected]) == ([merged], [swap])
 
 
+def test_a_folder_name_with_a_space_is_not_another_keys_registration(tmp_path, key):
+    _, commit = git_repo(tmp_path / "repo")
+    path, text = reg_file(key)
+    commit((f"checkers/x {path}", text))
+    real = commit((path, text))
+    regs, rejected = checkers.registry(tmp_path / "repo", "main", lambda sha: (1, MERGED))[:2]
+    assert ([r["commit"] for r in regs], rejected) == ([real], [])
+
+
 def test_github_merge_takes_only_a_pull_request_merged_into_main(monkeypatch):
     sha = "a" * 40
     pr = {"number": 5, "merge_commit_sha": sha, "merged_at": "2026-12-01T00:00:00Z", "base": {"ref": "main"}}

@@ -13,8 +13,8 @@ verifications.jsonl, not in this repository.
 Limits of this first version:
 - VALID means the round's signature equals the one in ROUNDS.json ({"round": "signature hex"}).
   verify does not check that file against drand.
-- The checker chooses the round and the key. Until checks are registered before the round exists,
-  a checker could try rounds or keys until one draws the segment they want.
+- The checker chooses the round and the key, and could try them until one draws the segment they
+  want. `checkers.py ledger` counts only registered checks, whose round nobody can choose.
 """
 import argparse
 import base64
