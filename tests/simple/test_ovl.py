@@ -13,6 +13,7 @@ from unittest import mock
 os.environ["OVL_DEVICE"] = "cpu"
 os.environ["OVL_TIMESTAMP"] = "0"
 
+import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -448,6 +449,122 @@ class ForkBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "recipe.*not found"):
             ovl.cmd_fork(self.args(0))
         self.assertFalse(Path(self.args(0).out).exists())
+
+
+class ForkBaseCheckpointTests(unittest.TestCase):
+    """Forking when all remaining Wikipedia documents are excluded must still emit base-model.pt."""
+
+    TINY_RECIPE = {
+        "batch_size": 1,
+        "boundary_every": 1,
+        "context": 4,
+        "init": "normal-0.02-tied-v1",
+        "seed": 1234,
+        "weight_decay": "0.01",
+        "conversation_epochs": 1,
+        "schedule": {"peak": "0.0006", "floor": "0.00006", "warmup": 1, "wikipedia_updates": 2,
+                     "conversation": "0.0001"},
+        "model": {"attn_impl": "manual", "dropout": 0, "embed_dim": 8, "max_seq_len": 4,
+                  "num_heads": 2, "num_layers": 1, "vocab_size": 16},
+    }
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.prep = self.root / "prep"
+        for phase, docs in [("wikipedia", [("1", [1, 2, 3, 4]), ("2", [5, 6, 7, 8])]),
+                            ("conversation", [("c1", [1, 2, 3, 4])])]:
+            d = self.prep / phase
+            d.mkdir(parents=True)
+            toks = np.array([t for _, ts in docs for t in ts], dtype="<u2")
+            mask = np.ones_like(toks, dtype="u1")
+            toks.tofile(d / "tokens.u16")
+            mask.tofile(d / "mask.u8")
+            off, tgt = 0, 0
+            lines = []
+            for pid, ts in docs:
+                lines.append(json.dumps({"identity": [phase, pid], "offset": off, "tokens": len(ts),
+                                         "target_start": tgt, "targets": len(ts)}))
+                off += len(ts)
+                tgt += len(ts)
+            (d / "documents.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+            (d / "stream.json").write_text(json.dumps({"targets": tgt}), encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_fork_excluding_all_remaining_wikipedia_saves_base_and_verifies(self):
+        with mock.patch.dict(ovl.RECIPE, self.TINY_RECIPE):
+            orig = self.root / "orig"
+            ovl.cmd_train(argparse.Namespace(data=str(self.prep), out=str(orig)))
+            fork = self.root / "fork"
+            ovl.cmd_fork(argparse.Namespace(run=str(orig), data=str(self.prep), at=1,
+                                            exclude_page=["2"], out=str(fork)))
+            ovl.cmd_train(argparse.Namespace(data=str(self.prep), out=str(fork)))
+
+            chain = ovl.read_chain(fork)
+            self.assertEqual([e["kind"] for e in chain],
+                             ["initial", "progress", "fork", "base", "transition", "final"])
+            self.assertTrue((fork / "base-model.pt").is_file())
+            self.assertTrue((fork / "conversation-model.pt").is_file())
+
+            fork_entry, base_entry = chain[2], chain[3]
+            self.assertEqual(base_entry["control"], fork_entry["control"])
+            self.assertEqual(base_entry["state"], fork_entry["state"])
+            self.assertEqual(base_entry["model"], fork_entry["model"])
+
+            for k in range(1, len(chain) - 1):
+                with self.subTest(segment=k):
+                    self.assertTrue(ovl.verify_segment(str(self.prep), str(fork), chain, k))
+
+    def test_resume_from_saved_base_does_not_duplicate_base_boundary(self):
+        with mock.patch.dict(ovl.RECIPE, self.TINY_RECIPE):
+            orig = self.root / "orig"
+            ovl.cmd_train(argparse.Namespace(data=str(self.prep), out=str(orig)))
+            fork = self.root / "fork"
+            ovl.cmd_fork(argparse.Namespace(run=str(orig), data=str(self.prep), at=1,
+                                            exclude_page=["2"], out=str(fork)))
+
+            def stop_at_transition(data, model, opt, on_boundary, start=None, start_kind=None):
+                def wrapped(kind, ctl, o):
+                    if kind == "transition":
+                        return ovl.STOP
+                    return on_boundary(kind, ctl, o)
+                return real_run_phases(data, model, opt, wrapped, start, start_kind)
+
+            real_run_phases = ovl.run_phases
+            with mock.patch.object(ovl, "run_phases", stop_at_transition):
+                ovl.cmd_train(argparse.Namespace(data=str(self.prep), out=str(fork)))
+
+            mid_chain = ovl.read_chain(fork)
+            self.assertEqual([e["kind"] for e in mid_chain], ["initial", "progress", "fork", "base"])
+
+            ovl.cmd_train(argparse.Namespace(data=str(self.prep), out=str(fork)))
+            chain = ovl.read_chain(fork)
+            self.assertEqual([e["kind"] for e in chain],
+                             ["initial", "progress", "fork", "base", "transition", "final"])
+            for k in range(1, len(chain) - 1):
+                with self.subTest(segment=k):
+                    self.assertTrue(ovl.verify_segment(str(self.prep), str(fork), chain, k))
+
+
+    def test_fork_at_initial_excluding_all_wikipedia_saves_base_and_verifies(self):
+        with mock.patch.dict(ovl.RECIPE, self.TINY_RECIPE):
+            orig = self.root / "orig"
+            ovl.cmd_train(argparse.Namespace(data=str(self.prep), out=str(orig)))
+            fork = self.root / "fork0"
+            ovl.cmd_fork(argparse.Namespace(run=str(orig), data=str(self.prep), at=0,
+                                            exclude_page=["1", "2"], out=str(fork)))
+            ovl.cmd_train(argparse.Namespace(data=str(self.prep), out=str(fork)))
+
+            chain = ovl.read_chain(fork)
+            self.assertEqual([e["kind"] for e in chain],
+                             ["initial", "fork", "base", "transition", "final"])
+            self.assertTrue((fork / "base-model.pt").is_file())
+            self.assertTrue((fork / "conversation-model.pt").is_file())
+            for k in range(len(chain) - 1):
+                with self.subTest(segment=k):
+                    self.assertTrue(ovl.verify_segment(str(self.prep), str(fork), chain, k))
 
 
 if __name__ == "__main__":

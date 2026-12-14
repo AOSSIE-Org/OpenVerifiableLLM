@@ -357,7 +357,7 @@ def initial_control():
             "batches": hashlib.sha256(b"ovl.simple.batches.v2").hexdigest()}
 
 
-def run_phases(data, model, opt, on_boundary, start=None):
+def run_phases(data, model, opt, on_boundary, start=None, start_kind=None):
     """Drive every stage from `start`; call on_boundary(kind, control, opt) at each boundary.
     on_boundary may return STOP to end early (segment verification)."""
     ctl = start or initial_control()
@@ -371,7 +371,7 @@ def run_phases(data, model, opt, on_boundary, start=None):
             ctl = {**ctl, "phase": phase, "epoch": epoch, "phase_step": 0, "cursor": 0, "pos": [0, 0]}
             if on_boundary("transition", ctl, opt) == STOP:
                 return ctl
-        total, t0, loss = targets(data, phase), time.time(), None
+        total, t0, loss, ended = targets(data, phase), time.time(), None, False
         ranges = excluded(ctl)
         for b, after in prefetch(data, phase, ctl["pos"], frozenset(s for s, _ in ranges)):
             loss, cursor, bh = step(model, opt, b, ctl)
@@ -388,10 +388,16 @@ def run_phases(data, model, opt, on_boundary, start=None):
             if end or ctl["phase_step"] % RECIPE["boundary_every"] == 0:
                 kind = ("final" if (phase, epoch) == plan[-1] else "base" if phase == "wikipedia" else "epoch") \
                     if end else "progress"
+                if end:
+                    ended = True
                 if on_boundary(kind, ctl, opt) == STOP:
                     return ctl
         if next_target(ctl["cursor"], ranges) != total:
             raise SystemExit(f"{phase}: covered {ctl['cursor']} of {total} targets")
+        if not ended and phase == "wikipedia" and start_kind != "base":
+            kind = "final" if (phase, epoch) == plan[-1] else "base"
+            if on_boundary(kind, ctl, opt) == STOP:
+                return ctl
     return ctl
 
 
@@ -487,7 +493,7 @@ def cmd_train(a):
         if TIMESTAMP:
             stamping.append(stamp.stamp_async(out, entry))
 
-    run_phases(a.data, model, opt, boundary, start)
+    run_phases(a.data, model, opt, boundary, start, chain[-1]["kind"] if chain else None)
     for t in stamping:
         t.join(timeout=120)
     print("training complete", flush=True)
@@ -560,7 +566,7 @@ def verify_segment(data, run, chain, k):
                       and want["model"] == model_digest(model.state_dict()))  # the weights `--weights` checks
         return STOP
     t0 = time.time()
-    run_phases(data, model, opt, compare, chain[k]["control"])
+    run_phases(data, model, opt, compare, chain[k]["control"], chain[k]["kind"])
     ok = seen.get("ok", False)
     print(f"segment {k}->{k + 1} ({chain[k + 1]['kind']}): {'MATCH' if ok else 'MISMATCH'} "
           f"in {time.time() - t0:.0f} s", flush=True)
