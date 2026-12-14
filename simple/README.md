@@ -45,6 +45,8 @@ silently reduces the requested sample size.
 | [`stamp.py`](stamp.py) | RFC 3161 timestamps (FreeTSA and DigiCert) for each chain entry while training runs; `--check` verifies them. `OVL_TIMESTAMP=0` turns stamping off |
 | [`verify_segment.sh`](verify_segment.sh) | Downloads the release's data, record and the needed checkpoints, then checks `K` random segments (or `SEGMENTS="7 8"`) |
 | [`checker_pod.sh`](checker_pod.sh) | One-click check for a fresh RTX 5090 pod: fetches the release code at a pinned revision, runs `verify_segment.sh`, prints one result line to share |
+| [`receipt.py`](receipt.py) | Check receipts (roadmap item 6): `keygen`, `derive` the segments a drand round, the release and the checker's key give, `sign` the result from a `verify` report, and `verify` a receipt. VALID means the round's signature matches a rounds file you supply. The checker still chooses the round and the key, so it can try them until one draws the segment it wants |
+| [`checkers.py`](checkers.py) | Registered checks (roadmap item 6): `register` a key and m checks by a pull request adding `checkers/KEY_FP.json`; its merge time picks the drand round. `ledger` lists every registered check as MATCH, MISMATCH, CONFLICT, PENDING or MISSING (no receipt 14 days after the merge), and bounds the forged segments the independent MATCHes could miss |
 | [`checker_template.md`](checker_template.md) | The description and start command of the public RunPod template |
 | [`beacon.py`](beacon.py) | drand quicknet rounds for roadmap item 6: maps rounds to times, fetches a round, and checks its BLS signature offline when `py_ecc` is installed (`--require-bls` fails without it) |
 | [`run_full.sh`](run_full.sh) | Whole production loop on one pod: bench, train, spot-check segments, chat sample. Re-running resumes |
@@ -57,8 +59,6 @@ silently reduces the requested sample size.
 | [`review_ckpt.py`](review_ckpt.py) | Inspects checkpoints before publication: exact hashes, zip members, restricted load, allowed strings |
 | [`export_safetensors.py`](export_safetensors.py) | Exports a released model to safetensors with every weight unchanged; `verify --weights` accepts the result |
 | [`export_gguf.py`](export_gguf.py), [`Modelfile`](Modelfile) | Export a released model to GGUF for llama.cpp and Ollama, and the Ollama build file with the training chat format |
-| [`receipt.py`](receipt.py) | Check receipts (roadmap item 6): `keygen`, `derive` the segments a drand round, the release and the checker's key give, `sign` the result from a `verify` report, and `verify` a receipt. VALID means the round's signature matches a rounds file you supply. The checker still chooses the round and the key, so it can try them until one draws the segment it wants |
-| [`checkers.py`](checkers.py) | Registered checks (roadmap item 6): `register` a key and m checks by a pull request adding `checkers/KEY_FP.json`; its merge time picks the drand round. `ledger` lists every registered check as MATCH, MISMATCH, CONFLICT, PENDING or MISSING (no receipt 14 days after the merge), and bounds the forged segments the independent MATCHes could miss |
 
 ## Requirements
 
