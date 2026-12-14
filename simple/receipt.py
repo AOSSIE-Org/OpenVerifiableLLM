@@ -342,7 +342,7 @@ def main(argv=None):
                                  load_rounds(a.rounds) if a.rounds else None, a.allow_unverified_beacon)
         print(json.dumps(out, indent=2))
         return 0
-    except Invalid as e:
+    except (Invalid, OSError) as e:
         print(f"FAIL: {e}", file=sys.stderr)
         return 1
 
