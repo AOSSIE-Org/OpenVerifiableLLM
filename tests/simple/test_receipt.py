@@ -84,19 +84,32 @@ def test_segment_the_round_did_not_draw_fails(key, tmp_path):
     st["predicate"]["results"] = [{"segment": [s, s + 1], "outcome": "MATCH"}]
     with pytest.raises(receipt.Invalid, match="for the segments round"):
         receipt.verify_receipt(receipt.seal(key, receipt.STATEMENT_TYPE, st), ANCHOR, rounds=ROUNDS)
-    s = drawn(key)[0]  # the drawn segment, but not written as integers
-    st["predicate"]["results"] = [{"segment": [float(s), float(s + 1)], "outcome": "MATCH"}]
-    with pytest.raises(receipt.Invalid, match="for the segments round"):
-        receipt.verify_receipt(receipt.seal(key, receipt.STATEMENT_TYPE, st), ANCHOR, rounds=ROUNDS)
 
 
-def test_round_or_j_outside_u64_fails_cleanly(key, tmp_path):
+@pytest.mark.parametrize("change, why", [
+    (lambda st, p: st.update(_type="x"), "not a check receipt for this anchor"),
+    (lambda st, p: st.update(predicateType="x"), "not a check receipt for this anchor"),
+    (lambda st, p: st.update(subject=[]), "not a check receipt for this anchor"),
+    (lambda st, p: p.update(schema="x"), "not a check receipt for this anchor"),
+    (lambda st, p: p["release"].update(anchor_sha256="0" * 64), "not a check receipt for this anchor"),
+    (lambda st, p: p["checker"].update(key_fp="0" * 64), "unknown key fingerprint"),
+    (lambda st, p: p["challenge"].update(beacon_chain_hash="0" * 64), "unknown key fingerprint, beacon"),
+    (lambda st, p: p["challenge"].update(selection="x"), "unknown key fingerprint, beacon or selection"),
+    (lambda st, p: p["challenge"].update(j=0), "bad round"),
+    (lambda st, p: p["challenge"].update(j=2**64), "bad round"),  # seed_for packs j in 8 bytes
+    (lambda st, p: p["challenge"].update(j=True), "bad round"),
+    (lambda st, p: p["challenge"].update(round=2**64), "bad round"),
+    (lambda st, p: p["challenge"].update(signature=SIG[:-2]), "47 bytes"),
+    (lambda st, p: p["challenge"].pop("k"), "malformed"),
+    (lambda st, p: p["results"][0].update(outcome="PASS"), "for the segments round"),
+    (lambda st, p: p["results"][0].update(segment=[float(x) for x in p["results"][0]["segment"]]), "for the segments round"),
+    (lambda st, p: p["results"].append({"segment": [0, 1], "outcome": "SKIPPED"}), "for the segments round"),
+])
+def test_a_wrong_field_fails_even_if_the_signature_is_right(key, tmp_path, change, why):
     st = statement(receipt.sign_receipt(key, ANCHOR, ROUND, SIG, report(tmp_path, drawn(key))))
-    for field, value in (("j", 0), ("j", 2**64), ("round", 2**64), ("j", True)):  # seed_for packs j in 8 bytes
-        bad = json.loads(json.dumps(st))
-        bad["predicate"]["challenge"][field] = value
-        with pytest.raises(receipt.Invalid, match="bad round"):
-            receipt.verify_receipt(receipt.seal(key, receipt.STATEMENT_TYPE, bad), ANCHOR, rounds=ROUNDS)
+    change(st, st["predicate"])
+    with pytest.raises(receipt.Invalid, match=why):
+        receipt.verify_receipt(receipt.seal(key, receipt.STATEMENT_TYPE, st), ANCHOR, rounds=ROUNDS)
 
 
 def test_rounds_file_with_another_signature_fails(key, tmp_path):
@@ -110,6 +123,12 @@ def test_sign_refuses_a_report_for_another_run_or_segment(key, tmp_path):
         receipt.sign_receipt(key, ANCHOR, ROUND, SIG, report(tmp_path, drawn(key), chain_head="0" * 64))
     with pytest.raises(receipt.Invalid, match="but the round drew"):
         receipt.sign_receipt(key, ANCHOR, ROUND, SIG, report(tmp_path, [(drawn(key)[0] + 1) % 37]))
+    with pytest.raises(receipt.Invalid, match="but the round drew"):
+        receipt.sign_receipt(key, ANCHOR, ROUND, SIG, report(tmp_path, drawn(key), match="yes"))
+    failed_elsewhere = report(tmp_path, drawn(key))
+    failed_elsewhere.write_text(failed_elsewhere.read_text().replace('"PASS"', '"FAIL"'))
+    with pytest.raises(receipt.Invalid, match="other than the drawn segments"):
+        receipt.sign_receipt(key, ANCHOR, ROUND, SIG, failed_elsewhere)
 
 
 def test_cli_keygen_derive_sign_verify(tmp_path, capsys):
@@ -124,4 +143,8 @@ def test_cli_keygen_derive_sign_verify(tmp_path, capsys):
                          "--out", str(out), *args]) == 0
     assert receipt.main(["verify", str(out), "--anchor", str(ANCHOR), "--rounds", str(rounds)]) == 0
     assert json.loads(capsys.readouterr().out)["verdict"] == "VALID"
-    assert receipt.main(["keygen", "--out", str(tmp_path / "checker.key")]) == 1
+    for name in ("checker.key", "checker.key.pub"):  # keygen never overwrites a key, even if its other half is gone
+        assert receipt.main(["keygen", "--out", str(tmp_path / "checker.key")]) == 1
+        (tmp_path / name).rename(tmp_path / f"{name}.moved")
+        assert receipt.main(["keygen", "--out", str(tmp_path / "checker.key")]) == 1
+        (tmp_path / f"{name}.moved").rename(tmp_path / name)
