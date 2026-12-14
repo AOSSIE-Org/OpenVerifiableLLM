@@ -7,6 +7,9 @@ checker's key and j.
   python simple/receipt.py sign --key KEY --anchor RUN/anchor.json --round R --signature SIG_HEX --report REPORT.jsonl
   python simple/receipt.py verify RECEIPT.json --anchor RUN/anchor.json --rounds ROUNDS.json
 
+A receipt is a result, so it is published with the release record on Hugging Face, next to
+verifications.jsonl, not in this repository.
+
 Limits of this first version:
 - VALID means the round's signature equals the one in ROUNDS.json ({"round": "signature hex"}).
   verify does not check that file against drand.
