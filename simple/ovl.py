@@ -625,6 +625,15 @@ def cmd_verify(a):
     chain = read_chain(run)
     anchor = Path(a.anchor) if a.anchor else run / "anchor.json"
     checks = []
+    # A fork has entries 0..K of its source run but only the checkpoints from K on, so it can replay only
+    # segments K and later. The chain links fix the fork entry's position; nothing checks its from_entry.
+    first = next((e["index"] - 1 for e in chain[1:] if e["kind"] == "fork"), 0)
+    if first:
+        source = f"segments 0..{first - 1} are the source run's and the fork has no checkpoints for them; verify them in that run"
+        if any(k < first for k in a.segment or []):
+            sys.exit(source)
+        if a.all or a.random:
+            print(f"WARNING: {source}", flush=True)
     if anchor.exists():
         data = anchor.read_bytes()
         try:
@@ -664,9 +673,9 @@ def cmd_verify(a):
         ok = state_digest(model, opt) == chain[0]["state"]
         print(f"initialization: {'MATCH' if ok else 'MISMATCH'}", flush=True)
         report["checks"].append({"initialization": ok})
-        segments = range(len(chain) - 1) if a.all else list(a.segment or [])
+        segments = range(first, len(chain) - 1) if a.all else list(a.segment or [])
         if a.random:
-            pool = [k for k in range(len(chain) - 1) if k not in segments]
+            pool = [k for k in range(first, len(chain) - 1) if k not in segments]
             segments = list(segments) + [pool.pop(secrets.randbelow(len(pool))) for _ in range(min(a.random, len(pool)))]
         for k in sorted(segments):
             report["checks"].append({"segment": [k, k + 1], "match": verify_segment(a.data, run, chain, k)})
