@@ -88,19 +88,18 @@ class SegmentDataTests(unittest.TestCase):
         add("transition", "conversation", 0, [0, 0], 0)
         for pos, n in boundaries(self.prep, "conversation", 2):
             add("progress", "conversation", 0, pos, n)
+        add("fork", "conversation", 0, pos, 0)
         self.chain[0]["data"] = data
 
     def tearDown(self):
         self.recipe.stop()
         self.tmp.cleanup()
 
-    def batches(self, data, k):
-        ctl = self.chain[k]["control"]
-        return list(itertools.islice(ovl.fast_batches(Path(data) / ctl["phase"], ctl["pos"]), self.steps[k + 1]))
-
     def assertSameBatches(self, k, out):
-        full, part = self.batches(self.prep, k), self.batches(out, k)
-        self.assertEqual(len(full), self.steps[k + 1])
+        ctl, n = self.chain[k]["control"], self.steps[k + 1]
+        full = list(itertools.islice(ovl.fast_batches(self.prep / ctl["phase"], ctl["pos"]), n))
+        part = list(ovl.fast_batches(Path(out) / ctl["phase"], ctl["pos"]))[:n]  # verify's loader also reads ahead
+        self.assertEqual(len(full), n)
         self.assertEqual([a for _, a in part], [a for _, a in full])
         for (x, _), (y, _) in zip(part, full, strict=True):
             for name in x:
@@ -114,7 +113,13 @@ class SegmentDataTests(unittest.TestCase):
                 out = self.root / f"slice-{k}"
                 fetched = sd.fetch(self.chain, self.man, k, str(self.prep), out)
                 self.assertLess(fetched, total)
-                self.assertSameBatches(k, out)
+                if self.chain[k + 1]["kind"] == "fork":  # verify checks a fork entry without data
+                    self.assertEqual(fetched, 0)
+                else:
+                    self.assertSameBatches(k, out)
+        for k in (-1, len(self.chain) - 1):
+            with self.subTest(segment=k), self.assertRaisesRegex(sd.Invalid, "out of range"):
+                sd.fetch(self.chain, self.man, k, str(self.prep), self.root / "none")
 
     def test_a_changed_chunk_is_refused(self):
         bad = self.root / "bad"
@@ -125,6 +130,10 @@ class SegmentDataTests(unittest.TestCase):
         with self.assertRaisesRegex(sd.Invalid, "tokens.u16: chunk 1 differs"):
             for k in range(len(self.chain) - 1):
                 sd.fetch(self.chain, self.man, k, str(bad), self.root / f"bad-{k}")
+        stream = bad / "wikipedia" / "stream.json"
+        stream.write_bytes(stream.read_bytes() + b" ")
+        with self.assertRaisesRegex(sd.Invalid, "not the one chain entry 0 records"):
+            sd.fetch(self.chain, self.man, 0, str(bad), self.root / "bad-stream")
 
     def test_the_manifest_must_belong_to_the_chain_and_its_stream_files(self):
         other = json.loads(json.dumps(self.man))
@@ -135,6 +144,12 @@ class SegmentDataTests(unittest.TestCase):
         other["phases"]["wikipedia"]["files"]["mask.u8"]["bytes"] += 1
         with self.assertRaisesRegex(sd.Invalid, "wikipedia files are not the ones"):
             sd.fetch(self.chain, other, 0, str(self.prep), self.root / "y")
+        other = json.loads(json.dumps(self.man))
+        other["phases"]["wikipedia"]["files"]["tokens.u16"]["chunks"] = []
+        with self.assertRaisesRegex(sd.Invalid, "differs from the manifest"):
+            sd.fetch(self.chain, other, 0, str(self.prep), self.root / "w")
+        with self.assertRaisesRegex(sd.Invalid, "not a segment-data manifest"):
+            sd.fetch(self.chain, {**self.man, "schema": "x"}, 0, str(self.prep), self.root / "w")
         for chunk in (0, -64, 63, 64.0, True):  # checks nothing, divides by zero, or splits a token
             other = {**self.man, "chunk_bytes": chunk}
             with self.subTest(chunk=chunk), self.assertRaisesRegex(sd.Invalid, "positive even number"):
@@ -166,8 +181,9 @@ class SegmentDataTests(unittest.TestCase):
         self.assertEqual(sd.main(["manifest", "--data", str(self.prep), "--check", str(path)]), 0)
         man = json.loads(path.read_text())
         man["phases"]["wikipedia"]["files"]["tokens.u16"]["chunks"][0] = "0" * 64
-        path.write_text(json.dumps(man))
-        self.assertEqual(sd.main(["manifest", "--data", str(self.prep), "--check", str(path)]), 1)
+        for bad in (json.dumps(man), "[]", "{"):
+            path.write_text(bad)
+            self.assertEqual(sd.main(["manifest", "--data", str(self.prep), "--check", str(path)]), 1)
 
     def test_http_byte_ranges(self):
         for ranges in (True, False):

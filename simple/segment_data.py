@@ -19,6 +19,7 @@ trust, covers every segment check that uses this manifest.
 """
 import argparse
 import hashlib
+import http.client
 import json
 from pathlib import Path
 import re
@@ -82,10 +83,13 @@ class Source:
         req = urllib.request.Request(f"{self.where}/{rel}")
         if end is not None:
             req.add_header("Range", f"bytes={start}-{end - 1}")
-        with urllib.request.urlopen(req, timeout=300) as r:
-            if end is not None and r.status != 206:
-                raise Invalid(f"{rel}: the server ignored the byte range")
-            return r.read()
+        try:
+            with urllib.request.urlopen(req, timeout=300) as r:
+                if end is not None and r.status != 206:
+                    raise Invalid(f"{rel}: the server ignored the byte range")
+                return r.read()
+        except http.client.HTTPException as e:  # not an OSError, for example when the connection drops
+            raise OSError(f"{rel}: {e!r}") from e
 
 
 class Slice:
@@ -212,8 +216,11 @@ def main(argv=None):
         print(f"segment {a.segment}: fetched {n:,} of {total:,} bytes, every chunk checked against "
               f"manifest {sha(raw)[:16]}")
         return 0
-    except (Invalid, OSError, ValueError, KeyError) as e:
+    except (Invalid, OSError) as e:
         print(f"FAIL: {e}", file=sys.stderr)
+        return 1
+    except (ValueError, LookupError, TypeError, AttributeError) as e:
+        print(f"FAIL: malformed manifest, chain or stream.json ({type(e).__name__}: {e})", file=sys.stderr)
         return 1
 
 
