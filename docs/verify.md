@@ -147,7 +147,8 @@ how the training happened.
 A one-click check can be repeated until it picks a convenient segment, and a bad result can be kept
 quiet. In a registered check you first commit to a key and a number of checks, then a public
 [drand](https://drand.love) round picks the segments, and you sign the result. You need a full clone of
-this repository (not `--depth 1`), `pip install cryptography py_ecc`, and the release's `anchor.json`.
+this repository (not `--depth 1`), `pip install cryptography==50.0.1 py_ecc==8.0.0`, and the release's
+`anchor.json`.
 
 ```bash
 # 1. Make a key and a registration, then open a pull request that adds only checkers/KEY_FP.json
