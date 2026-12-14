@@ -231,8 +231,8 @@ class WeightsMatchTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.verify(self.states[1])
 
-    def test_training_checkpoint_or_empty_dict_is_not_a_state_dict(self):
-        for obj in ({"control": {}, "model": self.states[3], "opt": {}}, {}):
+    def test_other_saved_objects_are_not_a_state_dict(self):
+        for obj in ({"control": {}, "model": self.states[3], "opt": {}}, {}, [torch.zeros(1)]):
             with self.assertRaisesRegex(SystemExit, "is not a model state dict"):
                 self.verify(obj)
 
