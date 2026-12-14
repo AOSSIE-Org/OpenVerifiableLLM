@@ -1,181 +1,127 @@
-"""Offline CPU tests for simple/cite.py."""
-from contextlib import closing
+"""cite.py on two short articles, with a real byte-level tokenizer."""
 import hashlib
 import json
-import sqlite3
-import struct
 import sys
-import time
 from pathlib import Path
 
+import numpy as np
 import pytest
+from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "simple"))
 import cite  # noqa: E402
-import data as data_mod  # noqa: E402
-from data import OFFSET  # noqa: E402
+from data import EOS, OFFSET  # noqa: E402
 
-CLAIM_1 = " ".join(str(i) for i in range(0, 100))
-CLAIM_2 = " ".join(str(i) for i in range(100, 150))
-TOTAL = 180
+ARTICLES = {"12": "Anarchism is a political philosophy. It is old. It is a movement.",
+            "39": "Albedo is \u201creflected\u201d light \u2014 na\u00efve \U0001f30d. It is old."}
 
 
-@pytest.fixture(scope="module")
-def prep(tmp_path_factory):
-    base = tmp_path_factory.mktemp("prep")
-    data_dir, run_dir = base / "data", base / "run"
-    wiki = data_dir / "wikipedia"; wiki.mkdir(parents=True); run_dir.mkdir(parents=True)
-    tok_bytes = struct.pack(f"<{TOTAL}H", *range(OFFSET, OFFSET + TOTAL))
-    mask_bytes = b"\x01" * TOTAL
-    (wiki / "tokens.u16").write_bytes(tok_bytes)
-    (wiki / "mask.u8").write_bytes(mask_bytes)
-    sha = hashlib.sha256(tok_bytes).hexdigest()
-    docs = [{"identity": [sha, str(i + 1), f"rev{i + 1}"], "offset": off, "tokens": n, "target_start": off, "targets": n}
-            for i, (off, n) in enumerate([(0, 100), (100, 50), (150, 30)])]
-    docs_bytes = ("\n".join(json.dumps(d) for d in docs) + "\n").encode("utf-8")
-    (wiki / "documents.jsonl").write_bytes(docs_bytes)
-    s_bytes = json.dumps({"files": [
-        {"path": "documents.jsonl", "sha256": hashlib.sha256(docs_bytes).hexdigest()},
-        {"path": "tokens.u16", "sha256": sha},
-        {"path": "mask.u8", "sha256": hashlib.sha256(mask_bytes).hexdigest()},
-    ]}).encode()
-    (wiki / "stream.json").write_bytes(s_bytes)
-    chain = [{"kind": "initial", "index": 0, "previous": None, "data": {"wikipedia": hashlib.sha256(s_bytes).hexdigest()}},
-             {"index": 1, "previous": None, "control": {"phase": "wikipedia", "cursor": 0, "exclude": {"wikipedia": [[100, 50]]}}},
-             {"index": 2, "previous": None, "control": {"phase": "wikipedia", "cursor": 100}}]
-    for i in range(1, len(chain)):
-        chain[i]["previous"] = hashlib.sha256(json.dumps(chain[i - 1], sort_keys=True).encode()).hexdigest()
-    (run_dir / "chain.jsonl").write_text("\n".join(json.dumps(e) for e in chain) + "\n", encoding="utf-8")
-    return data_dir, run_dir
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
 
 
-def _cite(prep, claim, threshold=0.0):
-    data_dir, run_dir = prep
-    if not (data_dir / cite.INDEX_DB).exists(): cite.main(["index", "--data", str(data_dir), "--run", str(run_dir)])
-    out = data_dir / "out.json"
-    cite.main(["cite", "--data", str(data_dir), "--run", str(run_dir), "--claim", claim, "--threshold", str(threshold), "--out", str(out)])
-    return json.loads(out.read_text(encoding="utf-8"))
+@pytest.fixture
+def release(tmp_path):
+    """(PREP, RUN, tokens, tokenizer). Segment 0 stops inside article 12, segment 1 at its end; article 39 is excluded."""
+    tok = Tokenizer(models.BPE())
+    tok.pre_tokenizer, tok.decoder = pre_tokenizers.ByteLevel(add_prefix_space=False), decoders.ByteLevel()
+    tok.train_from_iterator(ARTICLES.values(), trainers.BpeTrainer(
+        vocab_size=290, show_progress=False, initial_alphabet=pre_tokenizers.ByteLevel.alphabet()))
+    wiki, run = tmp_path / "prep" / "wikipedia", tmp_path / "run"
+    for d in (wiki, tmp_path / "prep" / "tokenizer", run):
+        d.mkdir(parents=True)
+    tok.save(str(tmp_path / "prep" / "tokenizer" / "tokenizer.json"))
+    tokens, rows = [], []
+    for page, text in ARTICLES.items():
+        ids = [i + OFFSET for i in tok.encode(text).ids] + [EOS]
+        rows.append({"identity": ["ab" * 32, page, f"9{page}"], "offset": len(tokens), "tokens": len(ids),
+                     "target_start": len(tokens), "targets": len(ids)})
+        tokens += ids
+    (wiki / "tokens.u16").write_bytes(np.array(tokens, "<u2").tobytes())
+    (wiki / "documents.jsonl").write_bytes("".join(json.dumps(r) + "\n" for r in rows).encode())
+    (wiki / "stream.json").write_text(json.dumps({
+        "files": [{"path": n, "sha256": sha((wiki / n).read_bytes())} for n in ("documents.jsonl", "tokens.u16")],
+        "tokenizer_sha256": sha((tmp_path / "prep" / "tokenizer" / "tokenizer.json").read_bytes())}))
+    first, second = rows
+    chain = []
+    for i, cursor in enumerate((0, 10, first["tokens"])):
+        chain.append({"index": i, "kind": "initial" if i == 0 else "boundary", "state": f"{i}" * 64,
+                      "previous": sha(json.dumps(chain[-1], sort_keys=True).encode()) if chain else None,
+                      "control": {"phase": "wikipedia", "cursor": cursor}})
+        if i == 0:
+            chain[0]["data"] = {"wikipedia": sha((wiki / "stream.json").read_bytes())}
+        if i == 2:
+            chain[2]["control"]["exclude"] = {"wikipedia": [[second["target_start"], second["targets"]]]}
+    (run / "chain.jsonl").write_text("".join(json.dumps(e) + "\n" for e in chain))
+    return tmp_path / "prep", run, tokens, tok
 
 
-def _verify(prep, record, name="rec.json"):
-    data_dir, run_dir = prep; path = data_dir / name
-    path.write_text(json.dumps(record), encoding="utf-8")
-    cite.main(["verify", "--data", str(data_dir), "--run", str(run_dir), "--record", str(path)])
+def text(tok, ids):
+    return tok.decode([i - OFFSET for i in ids if i >= OFFSET])
 
 
-def test_unit_helpers():
-    assert cite.OFFSET is data_mod.OFFSET
-    assert cite.CITATION_TYPE == "ovllm.citation/v0" and "check-receipt" not in cite.CITATION_TYPE
-    assert cite.decode_token_ids([OFFSET, OFFSET + 1, 0, 1]) == "0 1"
-    assert cite._cosine_similarity("hello, world!", "hello world") == pytest.approx(1.0)
-    assert cite._cosine_similarity("a b", "c d") == 0.0 and cite._cosine_similarity("", "a") == 0.0
+def run_cli(monkeypatch, capsys, release, *args):
+    monkeypatch.setattr(sys, "argv", ["cite.py", "--data", str(release[0]), "--run", str(release[1]), *args])
+    cite.main()
+    return capsys.readouterr().out
 
 
-def test_index_and_benchmark(prep):
-    data_dir, run_dir = prep; db = data_dir / cite.INDEX_DB; db.unlink(missing_ok=True)
-    t0 = time.monotonic()
-    cite.main(["index", "--data", str(data_dir), "--run", str(run_dir)])
-    for claim in (CLAIM_1, CLAIM_2, "zzz yyy"): _cite(prep, claim)
-    assert time.monotonic() - t0 < 60 and db.exists()
-    with closing(sqlite3.connect(str(db))) as con:
-        n_docs, n_chunks = con.execute("SELECT n_docs, n_chunks FROM meta").fetchone()
-    assert n_docs == 3 and n_chunks > 0
+def test_every_quote_gets_the_fewest_tokens_that_hold_it(release):
+    _, _, tokens, tok = release
+    end = tokens.index(EOS) + 1
+    for ids, article in ((tokens[:end], ARTICLES["12"]), (tokens[end:], ARTICLES["39"])):
+        assert text(tok, ids) == article
+        for start in range(len(article)):
+            for stop in range(start + 1, len(article) + 1):
+                quote = article[start:stop]
+                a, b = cite.quote_span(ids, tok, quote)
+                assert quote in text(tok, ids[a:b])
+                assert quote not in text(tok, ids[a + 1:b]) and quote not in text(tok, ids[:b - 1])
+    assert cite.quote_span(tokens[:end], tok, "") is None
 
 
-def test_cite_grounded_excluded_and_unsupported(prep):
-    r1 = _cite(prep, CLAIM_1)
-    assert r1["status"] == "GROUNDED" and r1["citations"][0]["page_id"] == "1" and r1["citations"][0]["token_offset"] == 0
-    _verify(prep, r1, "ok1.json")
-    r2 = _cite(prep, CLAIM_2)
-    assert r2["status"] == "EXCLUDED" and r2["citations"][0]["membership_status"] == "excluded" and "warning" in r2["citations"][0]
-    _verify(prep, r2, "ok2.json")
-    assert _cite(prep, CLAIM_1, threshold=1.0)["status"] == "GROUNDED"
-    for bad_q in ("zzz yyy", "AND OR: / - *"):
-        ru = _cite(prep, bad_q)
-        assert ru["status"] == "UNSUPPORTED" and ru["citations"] == []
-        _verify(prep, ru, "oku.json")
+def test_citation_names_the_segments_that_trained_on_the_quote(release, monkeypatch, capsys):
+    def segments(page, quote):
+        out = json.loads(run_cli(monkeypatch, capsys, release, "--article", page, "--quote", quote))
+        assert quote in text(release[3], release[2][slice(*out["tokens"])])
+        return out["membership_status"], out["segments"]
+    assert segments("12", "Anarch") == ("trained", [0])
+    assert segments("12", "a movement.") == ("trained", [1])
+    assert segments("12", ARTICLES["12"]) == ("trained", [0, 1])
+    assert segments("39", "na\u00efve \U0001f30d") == ("excluded", [])
+    for page, quote, why in (("12", "anarchism", "doesn't contain"), ("13", "It is old.", "no article")):
+        with pytest.raises(SystemExit, match=why):
+            run_cli(monkeypatch, capsys, release, "--article", page, "--quote", quote)
 
 
-@pytest.mark.parametrize("patch", [
-    {"source_sha256": "deadbeef" * 8},
-    {"revision_id": "rev999"},
-    {"token_offset": TOTAL + 99, "token_length": 10},
-    {"token_offset": 100, "token_length": 50, "text_span": CLAIM_2},
-    {"_drop": "stream_genesis_hash"},
-    {"membership_status": "excluded"},
-    {"segments": [999]},
-])
-def test_verify_tampered_fails_closed(prep, patch):
-    rec = _cite(prep, CLAIM_1); c = rec["citations"][0]
-    c.pop(patch["_drop"], None) if "_drop" in patch else c.update(patch)
-    with pytest.raises(SystemExit) as exc: _verify(prep, rec, "tamper.json")
-    assert exc.value.code == 1
+def test_check_accepts_the_citation_and_nothing_else(release, monkeypatch, capsys, tmp_path):
+    record = tmp_path / "citation.json"
+    good = json.loads(run_cli(monkeypatch, capsys, release, "--article", "39", "--quote", "\u201creflected\u201d"))
+    record.write_text(json.dumps(good), encoding="utf-16")  # what `>` writes in Windows PowerShell
+    assert run_cli(monkeypatch, capsys, release, "--check", str(record)).startswith("PASS")
+    changes = [{k: "x"} for k in good if k not in ("quote", "article")]
+    changes += [{"article": {**good["article"], "revision_id": "1"}}, {"note": "reviewed by AOSSIE"}]
+    for change in changes:
+        record.write_text(json.dumps({**good, **change}))
+        with pytest.raises(SystemExit, match=f"FAIL: wrong {next(iter(change))}"):
+            run_cli(monkeypatch, capsys, release, "--check", str(record))
+    for malformed in ("", "[]", "{}", '{"article": {"page_id": "39"}, "quote": 5}'):
+        record.write_text(malformed)
+        with pytest.raises(SystemExit, match="is not a citation"):
+            run_cli(monkeypatch, capsys, release, "--check", str(record))
+    record.write_text(json.dumps(good))  # a citation is for one run: the same chain with one more entry is another
+    lines = (release[1] / "chain.jsonl").read_text().splitlines()
+    last = json.loads(lines[-1])
+    lines.append(json.dumps({**last, "index": 3, "previous": sha(json.dumps(last, sort_keys=True).encode())}))
+    (release[1] / "chain.jsonl").write_text("\n".join(lines))
+    with pytest.raises(SystemExit, match="FAIL: wrong chain_head_sha256$"):
+        run_cli(monkeypatch, capsys, release, "--check", str(record))
 
 
-def test_verify_inconsistent_status_fails_closed(prep):
-    rec = _cite(prep, "zzz yyy"); rec["status"] = "GROUNDED"
-    with pytest.raises(SystemExit): _verify(prep, rec, "empty_grounded.json")
-
-
-def test_cli_edge_errors_fail_cleanly(prep, tmp_path):
-    data_dir, run_dir = prep
-    for args in (
-        ["cite", "--data", str(data_dir), "--run", str(run_dir), "--claim", "hello", "--threshold", "nan"],
-        ["cite", "--data", str(data_dir), "--run", str(run_dir), "--claim", "hello", "--tokenizer", str(tmp_path / "missing.json")],
-    ):
-        with pytest.raises(SystemExit): cite.main(args)
-    with closing(sqlite3.connect(str(data_dir / cite.INDEX_DB))) as con, con:
-        con.execute("UPDATE meta SET stream_genesis_hash = ?", ("0" * 64,))
-    try:
-        with pytest.raises(SystemExit):
-            cite.main(["cite", "--data", str(data_dir), "--run", str(run_dir), "--claim", "0"])
-    finally:
-        (data_dir / cite.INDEX_DB).unlink(missing_ok=True)
-
-
-def test_hardened_mask_verify_semantics_and_index_genesis(prep, tmp_path):
-    data_dir, run_dir = prep
-    # Index without --run still records stream_genesis_hash in meta
-    idx = tmp_path / "idx"
-    cite.main(["index", "--data", str(data_dir), "--out-dir", str(idx)])
-    with closing(sqlite3.connect(str(idx / cite.INDEX_DB))) as con:
-        assert con.execute("SELECT stream_genesis_hash FROM meta").fetchone()[0] is not None
-
-    rec = _cite(prep, "0 1")
-    # Tampered claim_text, threshold, or similarity_score fails verify
-    for field, val in (("claim_text", "unrelated mars text"), ("threshold", 0.99)):
-        bad = {**rec, field: val}
-        with pytest.raises(SystemExit):
-            _verify(prep, bad, "bad_rec.json")
-    bad_sim = {**rec, "citations": [{**rec["citations"][0], "similarity_score": 0.99}]}
-    with pytest.raises(SystemExit):
-        _verify(prep, bad_sim, "bad_sim.json")
-    # GROUNDED status with only excluded citations fails verify
-    excl_rec = _cite(prep, CLAIM_2)
-    with pytest.raises(SystemExit):
-        _verify(prep, {**excl_rec, "status": "GROUNDED"}, "bad_grounded.json")
-    # Mask == 0 spans cannot be cited as trained
-    import shutil
-    m_data = tmp_path / "mdata"
-    m_run = tmp_path / "mrun"
-    shutil.copytree(data_dir, m_data)
-    shutil.copytree(run_dir, m_run)
-    (m_data / cite.INDEX_DB).unlink(missing_ok=True)
-    m_path = m_data / "wikipedia" / "mask.u8"
-    s_path = m_data / "wikipedia" / "stream.json"
-    masked = b"\x00" * 100 + m_path.read_bytes()[100:]
-    m_path.write_bytes(masked)
-    sm = json.loads(s_path.read_bytes())
-    for f in sm["files"]:
-        if f["path"] == "mask.u8":
-            f["sha256"] = hashlib.sha256(masked).hexdigest()
-    new_sb = json.dumps(sm).encode()
-    s_path.write_bytes(new_sb)
-    ch_path = m_run / "chain.jsonl"
-    ch = [json.loads(l) for l in ch_path.read_text(encoding="utf-8").splitlines()]
-    ch[0]["data"]["wikipedia"] = hashlib.sha256(new_sb).hexdigest()
-    for i in range(1, len(ch)):
-        ch[i]["previous"] = hashlib.sha256(json.dumps(ch[i - 1], sort_keys=True).encode()).hexdigest()
-    ch_path.write_text("\n".join(json.dumps(e) for e in ch) + "\n", encoding="utf-8")
-    res_m = _cite((m_data, m_run), CLAIM_1)
-    assert res_m["citations"] == [] and res_m["status"] == "UNSUPPORTED"
+@pytest.mark.parametrize("name", ["wikipedia/stream.json", "wikipedia/documents.jsonl", "wikipedia/tokens.u16",
+                                  "tokenizer/tokenizer.json"])
+def test_a_changed_file_is_refused(release, monkeypatch, capsys, name):
+    path = release[0] / name
+    path.write_bytes(path.read_bytes() + b"\n")
+    with pytest.raises(SystemExit, match="differs from"):
+        run_cli(monkeypatch, capsys, release, "--article", "12", "--quote", "Anarchism")
