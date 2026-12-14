@@ -14,7 +14,7 @@ import bench_sizes  # noqa: E402
 import ovl  # noqa: E402
 
 
-@pytest.mark.parametrize("batches", [70, 5])
+@pytest.mark.parametrize("batches", [70, 30, 5])
 def test_times_on_cpu_and_stops_cleanly_on_a_short_stream(tmp_path, monkeypatch, capsys, batches):
     n = batches * ovl.RECIPE["batch_size"] * ovl.RECIPE["context"]
     (tmp_path / "wikipedia").mkdir()
@@ -31,5 +31,5 @@ def test_times_on_cpu_and_stops_cleanly_on_a_short_stream(tmp_path, monkeypatch,
         bench_sizes.main()
         assert json.loads(capsys.readouterr().out)["embed_dim"] == 64
     else:
-        with pytest.raises(SystemExit, match="ended after 5 updates"):
+        with pytest.raises(SystemExit, match=f"ended after {batches} updates"):
             bench_sizes.main()
