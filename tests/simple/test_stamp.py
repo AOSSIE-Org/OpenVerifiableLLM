@@ -49,11 +49,12 @@ class StampMainTests(unittest.TestCase):
 
     def test_broken_chain_link_fails_before_any_check(self):
         e0 = {"index": 0, "kind": "initial", "previous": None}
-        e1 = {"index": 1, "kind": "progress", "previous": "f" * 64}
-        (self.run / "chain.jsonl").write_text(f"{json.dumps(e0)}\n{json.dumps(e1)}\n")
-        code, out, err = self._run_stamp(["--check"])
-        self.assertNotEqual(code, 0)
-        self.assertIn("chain link broken at entry 1", err)
+        for entries, broken in (([e0, {"index": 1, "kind": "progress", "previous": "f" * 64}], 1),
+                                ([{**e0, "index": 1}], 0), ([5], 0)):
+            (self.run / "chain.jsonl").write_text("".join(json.dumps(e) + "\n" for e in entries))
+            code, out, err = self._run_stamp(["--check"])
+            self.assertNotEqual(code, 0)
+            self.assertIn(f"chain link broken at entry {broken}", err)
 
 
 if __name__ == "__main__":
