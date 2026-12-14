@@ -32,20 +32,20 @@ def fp_of(key):
     return receipt.fingerprint(receipt.public_hex(key))
 
 
-def reg(key, m=1, merged_at=MERGED):
+def reg(key, m=1, merged_at=MERGED, k=1):
     return {"key_fp": fp_of(key), "commit": "c" * 40, "pr": 1, "merged_at": merged_at,
-            "envelope": checkers.register(key, ANCHOR, 1, m)}
+            "envelope": checkers.register(key, ANCHOR, k, m)}
 
 
-def signed(key, tmp_path, j=1, rnd=ROUND, sig=SIG, match=True):
+def signed(key, tmp_path, j=1, rnd=ROUND, sig=SIG, match=True, k=1):
     """(name, bytes) of key's receipt for check j, signed from a verify report with that outcome."""
     head = receipt.release_of(ANCHOR)["chain_head_sha256"]
-    segments = receipt.select(receipt.seed_for(hashlib.sha256(bytes.fromhex(sig)).digest(), head, fp_of(key), j), 37, 1)
+    segments = receipt.select(receipt.seed_for(hashlib.sha256(bytes.fromhex(sig)).digest(), head, fp_of(key), j), 37, k)
     line = {"result": "PASS" if match else "FAIL", "chain_head": json.loads(ANCHOR.read_text())["final_state"],
             "checks": [{"segment": [s, s + 1], "match": match} for s in segments]}
     report = tmp_path / "local-verifications.jsonl"
     report.write_text(json.dumps(line) + "\n")
-    return f"{fp_of(key)[:8]}-{j}-{rnd}", json.dumps(receipt.sign_receipt(key, ANCHOR, rnd, sig, report, j)).encode()
+    return f"{fp_of(key)[:8]}-{j}-{rnd}", json.dumps(receipt.sign_receipt(key, ANCHOR, rnd, sig, report, j, k)).encode()
 
 
 def git_repo(path):
@@ -82,6 +82,7 @@ def key():
 def test_bound_matches_the_hypergeometric_table():
     assert [checkers.max_forged(37, [1] * d) for d in (0, 1, 2, 10, 30, 50, 100)] == [37, 35, 28, 9, 3, 2, 1]
     assert checkers.max_forged(37, [37]) == 0
+    assert checkers.max_forged(20, [1]) == 18  # 19 forged: missed with probability 1/20, which is not above 0.05
 
 
 def test_registration_is_signed_and_names_its_release(key):
@@ -94,8 +95,12 @@ def test_registration_is_signed_and_names_its_release(key):
     env["payload"] = base64.b64encode(receipt.canonical(dict(body, m=1))).decode()
     with pytest.raises(receipt.Invalid, match="signature verification failed"):
         checkers.read_registration(env, fp_of(key), release)
-    with pytest.raises(receipt.Invalid, match="bad k"):
-        checkers.register(key, ANCHOR, 38, 1)
+    other_schema = receipt.seal(key, checkers.REG_TYPE, dict(body, schema="x"))
+    with pytest.raises(receipt.Invalid, match="not a checker registration"):
+        checkers.read_registration(other_schema, fp_of(key), release)
+    for k, m in ((38, 1), (0, 1), (1, 0), (1, checkers.MAX_M + 1)):
+        with pytest.raises(receipt.Invalid, match="bad k"):
+            checkers.register(key, ANCHOR, k, m)
 
 
 def test_registry_takes_each_keys_first_merged_registration(tmp_path, key):
@@ -166,10 +171,10 @@ def test_github_merge_takes_only_a_pull_request_merged_into_main(monkeypatch):
 def test_ledger_lists_every_registered_check(tmp_path, key):
     regs, fp = [reg(key, m=2)], fp_of(key)
     first = signed(key, tmp_path, j=1)
-    out = checkers.ledger(ANCHOR, regs, [first], ROUNDS, MERGED + DAY, {fp})
+    out = checkers.ledger(ANCHOR, regs, [first], ROUNDS, MERGED + 14 * DAY - 1, {fp})
     assert [c["status"] for c in out["keys"][0]["checks"]] == ["MATCH", "PENDING"]
     assert (out["verdict"], out["keys"][0]["round"], out["rejected"]) == ("INCOMPLETE", ROUND, [])
-    out = checkers.ledger(ANCHOR, regs, [first], ROUNDS, MERGED + 15 * DAY, {fp})
+    out = checkers.ledger(ANCHOR, regs, [first], ROUNDS, MERGED + 14 * DAY, {fp})
     assert out["keys"][0]["checks"][1]["status"] == "MISSING" and len(out["keys"][0]["checks"][1]["segments"]) == 1
     late = signed(key, tmp_path, j=2)
     out = checkers.ledger(ANCHOR, regs, [first, late], ROUNDS, MERGED + 15 * DAY, {fp})
@@ -179,12 +184,13 @@ def test_ledger_lists_every_registered_check(tmp_path, key):
         checkers.ledger(ANCHOR, regs, [first, late], ROUNDS, MERGED, {fp, "0" * 64})
 
 
-def test_receipts_for_another_round_or_an_unregistered_key_do_not_count(tmp_path, key):
+def test_receipts_for_a_check_that_was_not_registered_do_not_count(tmp_path, key):
     other_round = signed(key, tmp_path, rnd=ROUND + 1, sig=SIG_NEXT_ROUND)  # VALID for receipt.py
     assert receipt.verify_receipt(json.loads(other_round[1]), ANCHOR, ROUNDS)["verdict"] == "VALID"
     stranger = signed(Ed25519PrivateKey.generate(), tmp_path)
-    out = checkers.ledger(ANCHOR, [reg(key)], [other_round, stranger], ROUNDS, MERGED, {fp_of(key)})
-    assert [x["reason"][:30] for x in out["rejected"]] == ["its registration assigns round", "its key has no registration fo"]
+    other_j, other_k = signed(key, tmp_path, j=2), signed(key, tmp_path, k=2)
+    out = checkers.ledger(ANCHOR, [reg(key)], [other_round, other_j, other_k, stranger], ROUNDS, MERGED, {fp_of(key)})
+    assert [x["reason"][:30] for x in out["rejected"]] == ["its registration assigns round"] * 3 + ["its key has no registration fo"]
     assert out["keys"][0]["checks"][0]["status"] == "PENDING"
 
 
@@ -200,6 +206,9 @@ def test_a_round_missing_from_the_rounds_file_is_listed(tmp_path, key):
     out = checkers.ledger(ANCHOR, [reg(key)], [signed(key, tmp_path)], {}, MERGED, {fp_of(key)})
     assert (out["rounds_needed"], out["verdict"], out["keys"][0]["checks"][0]["segments"]) == ([ROUND], "INCOMPLETE", None)
     assert "not in the rounds file" in out["rejected"][0]["reason"]
+    other = reg(Ed25519PrivateKey.generate(), merged_at=MERGED + 3)  # nobody counts on this key, but its round is missing
+    out = checkers.ledger(ANCHOR, [reg(key), other], [signed(key, tmp_path)], {str(ROUND): SIG}, MERGED, {fp_of(key)})
+    assert (out["rounds_needed"], out["verdict"]) == ([ROUND + 1], "INCOMPLETE")
 
 
 def test_cli_register_then_ledger(tmp_path, monkeypatch, capsys):
