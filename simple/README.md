@@ -14,6 +14,7 @@ see [verify](../docs/verify.md).
 | Check one training segment of the release | `bash simple/verify_segment.sh` | RTX 5090 |
 | Do that in one click on a fresh pod | the RunPod template in [`checker_template.md`](checker_template.md), which runs [`checker_pod.sh`](checker_pod.sh) | RTX 5090 pod |
 | Chat with a trained model | `python simple/ovl.py chat --run RUN --tokenizer PREP/tokenizer/tokenizer.json "..."` | any CPU |
+| Find which segments trained on a sentence | `python simple/cite.py --data PREP --run RUN --article PAGE_ID --quote "..."` | any CPU |
 | Check the release's timestamps | `python simple/stamp.py RUN --check` | `openssl` |
 | Train a model from scratch | `bash simple/run_full.sh` | RTX 5090 pod |
 | Rebuild the training data from the raw dump | `bash simple/rebuild_prep.sh` | CPU, ~150 GB disk, ~1 day |
@@ -47,6 +48,7 @@ silently reduces the requested sample size.
 | [`run_full.sh`](run_full.sh) | Whole production loop on one pod: bench, train, spot-check segments, chat sample. Re-running resumes |
 | [`follow.sh`](follow.sh) | Runs on a second pod during training: mirrors every checkpoint off the training pod and checks each segment as it closes |
 | [`fetch.sh`](fetch.sh) | Parallel ranged downloads from the release dataset; sourced by the other scripts |
+| [`cite.py`](cite.py) | Cites a quote from one Wikipedia article: its revision, its token positions and the segments that trained on it, all checked against entry 0 of the chain. `--check FILE` recomputes a citation |
 | [`rebuild_prep.sh`](rebuild_prep.sh) | Rebuilds the prepared token streams from the raw Wikipedia dump and compares them with the published `preparation.json` |
 | [`hwmap_check.sh`](hwmap_check.sh) | Recomputes one short published segment (32→33) on whatever GPU it runs on and reports MATCH or MISMATCH |
 | [`loo_eval.py`](loo_eval.py) | Compares an original run with a fork that removed documents: loss on the removed text against control articles |
