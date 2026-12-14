@@ -303,7 +303,8 @@ def verify_receipt(envelope, anchor_path, rounds=None, allow_unverified_beacon=F
     if not known and not allow_unverified_beacon:
         raise Invalid(f"round {rnd} is not in the rounds file (pass --rounds, or --allow-unverified-beacon)")
     return {"verdict": "VALID" if known else "WELL_FORMED", "checker_key_fp": key_fp, "round": rnd, "j": j,
-            "selection": ch["selection"], "position": position, "results": results, "envelope_id": hashlib.sha256(canonical(envelope)).hexdigest()}
+            "selection": ch["selection"], "position": position, "results": results,
+            "envelope_id": hashlib.sha256(canonical(envelope)).hexdigest()}
 
 
 def main(argv=None):
