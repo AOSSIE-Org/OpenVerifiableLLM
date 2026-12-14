@@ -135,6 +135,10 @@ def main():
         sys.exit(0 if check(a.run, chain) else 1)
     for e in chain:
         stamp_entry(a.run, e)
+    missing = [f"entry {e['index']} {name}" for e in chain for name in TSA
+               if not (Path(a.run) / "timestamps" / f"entry-{e['index']:05d}.{name}.tsr").exists()]
+    if missing:
+        sys.exit("missing timestamps: " + ", ".join(missing))
 
 
 if __name__ == "__main__":
