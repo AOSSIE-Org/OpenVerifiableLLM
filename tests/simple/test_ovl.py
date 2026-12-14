@@ -276,9 +276,10 @@ class WeightsMatchTests(unittest.TestCase):
         self.assertIsNone(report["checks"][0]["chain_entry"])
 
     def test_bad_segment_or_random_fails_before_any_check(self):
-        # The chain has 4 entries, so segments 0..2.
-        for segment, random, error in (([3], 0, r"valid segments are 0\.\.2"), ([-1], 0, "--segment out of range"),
-                                       ([0], -1, "--random must not")):
+        chain = ovl.read_chain(self.run)  # 4 entries, so segments 0..2
+        for n, segment, random, error in ((4, [3], 0, r"valid segments are 0\.\.2"), (4, [-1], 0, "--segment out of range"),
+                                          (1, [0], 0, "this chain has no segments"), (4, [0], -1, "--random must not")):
+            write_chain(self.run, chain[:n])
             a = argparse.Namespace(run=str(self.run), data=str(self.run / "no-data"), weights=None, segment=segment,
                                    random=random, all=False, anchor=None, no_anchor=True)
             with self.assertRaisesRegex(SystemExit, error):
