@@ -625,6 +625,15 @@ def cmd_verify(a):
     chain = read_chain(run)
     anchor = Path(a.anchor) if a.anchor else run / "anchor.json"
     checks = []
+    # A fork has entries 0..K of its source run but only the checkpoints from K on, so it can replay only
+    # segments K and later. The chain links fix the fork entry's position; nothing checks its from_entry.
+    first = next((e["index"] - 1 for e in chain[1:] if e["kind"] == "fork"), 0)
+    if first:
+        source = f"segments 0..{first - 1} are the source run's and the fork has no checkpoints for them; verify them in that run"
+        if any(k < first for k in a.segment or []):
+            sys.exit(source)
+        if a.all or a.random:
+            print(f"WARNING: {source}", flush=True)
     if anchor.exists():
         data = anchor.read_bytes()
         try:
@@ -647,15 +656,8 @@ def cmd_verify(a):
     else:
         print("WARNING: --no-anchor: the chain is not compared with a timestamped anchor", flush=True)
     report = {"time": time.time(), "environment": environment(), "chain_head": chain[-1]["state"], "checks": checks}
-    # A fork keeps entries 0..K of its source run but only the checkpoints from K on, so its own
-    # segments start at K (the last fork's from_entry). Earlier segments are checked in the source run.
-    first = max((e["fork"]["from_entry"] for e in chain if e["kind"] == "fork"), default=0)
     if a.data:
         check_recipe_and_data(chain, a.data)  # fail before any GPU time is spent
-        inherited = sorted(k for k in a.segment or [] if k < first)
-        if inherited:
-            sys.exit(f"--segment {' '.join(map(str, inherited))}: this fork shares entries 0..{first} with its "
-                     f"source run and has no checkpoints before {first}; verify those segments in the source run")
     env = chain[0].get("environment", {})
     if a.data and env and env != report["environment"]:
         print(f"WARNING: environment differs from training: {env} vs {report['environment']}", flush=True)

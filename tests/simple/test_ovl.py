@@ -460,11 +460,21 @@ class ForkBoundaryTests(unittest.TestCase):
 
     def test_verify_fork_checks_only_its_own_segments(self):
         # Entries 0..1 are the source run's; the fork holds ckpt-00001 and ckpt-00002, not ckpt-00000.
-        self.assertEqual(self.verify_fork(all_=True), [1])
-        self.assertEqual(self.verify_fork(random=5), [1])
+        with mock.patch("builtins.print") as out:
+            self.assertEqual(self.verify_fork(all_=True), [1])
+            self.assertEqual(self.verify_fork(random=5), [1])
+        self.assertEqual(sum("WARNING: segments 0..0 are the source run's" in str(c) for c in out.mock_calls), 2)
         self.assertEqual(self.verify_fork(segment=[1]), [1])
-        with self.assertRaisesRegex(SystemExit, r"--segment 0: .*entries 0\.\.1 .*source run"):
+        with self.assertRaisesRegex(SystemExit, r"^segments 0\.\.0 are the source run's"):
             self.verify_fork(segment=[0, 1])
+
+    def test_an_edited_from_entry_does_not_change_what_verify_replays(self):
+        self.verify_fork(segment=[1])
+        out = self.args(1).out
+        fork = ovl.read_chain(out)
+        fork[-1]["fork"]["from_entry"] = 99
+        write_chain(out, fork)
+        self.assertEqual(self.verify_fork(all_=True), [1])
 
     def test_missing_recipe_fails_before_creating_output(self):
         (self.run / "recipe.json").unlink()
