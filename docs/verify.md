@@ -178,3 +178,11 @@ python simple/checkers.py ledger --anchor anchor.json --rounds rounds.json --rec
 It lists every registered check with its status. `max_forged_segments` means: if more segments than
 that were forged, those people's checks would have caught one with at least 95% probability. The ledger
 relies on GitHub for the merge time, and on you for who is independent.
+
+**Campaigns.** Checks drawn one by one often hit the same segment, which is why one forged segment in 37
+takes 110 of them to catch with 95% probability. In a campaign it takes 36, because the checks share one
+shuffled order of all segments and each takes its own place in it. A maintainer opens one with
+`python simple/checkers.py campaign --anchor anchor.json --close UNIX_TIME` and merges that file alone,
+before the close. Every registration merged after it and before the close joins. The steps are the same,
+except that the round starts after the close, the 14 days count from the close, and the ledger gives each
+check a `position` to pass to `receipt.py sign` as `--position P`.

@@ -7,6 +7,7 @@ reported or not.
   # open a pull request that adds only checkers/KEY_FP.json; once it is merged:
   python simple/checkers.py ledger --anchor RUN/anchor.json --rounds ROUNDS.json --receipts DIR \\
         [--independent KEY_FP ...]
+  python simple/checkers.py campaign --anchor RUN/anchor.json --close UNIX_TIME   # for a maintainer
   python simple/checkers.py plan --segments 37 --forged 1      # how many checks a bound needs
 
 The ledger prints each key's round R and, once R is in ROUNDS.json, the segments of each check j.
@@ -23,9 +24,9 @@ Rules:
 - A receipt counts only if `receipt.py verify` finds it VALID, its key is registered for this
   release, and its round, j and k are the registered ones.
 
-Campaign (optional, one per release): a maintainer merges checkers/campaigns/ANCHOR_SHA256.json,
-{"schema", "release", "close": UNIX_TIME}, before that close time. Every registration merged after the
-campaign file and before the close joins it, so independent checkers stop drawing the same segments:
+Campaign (optional, one per release): a maintainer writes checkers/campaigns/ANCHOR_SHA256.json with
+`campaign` and merges it, alone, before its close time. Every registration merged after the campaign
+file and before the close joins it, so independent checkers stop drawing the same segments:
 - Round: R is the first drand round after close + 60 s, for every check in the campaign.
 - Positions: the campaign's checks are listed by (merged_at, key_fp, j), and each takes the next k
   entries of one permutation of all segments that R seeds (receipt.campaign_segments). Positions are
@@ -289,6 +290,9 @@ def main(argv=None):
     r.add_argument("--key", required=True); r.add_argument("--anchor", required=True)
     r.add_argument("--k", type=int, default=1); r.add_argument("--m", type=int, required=True)
     r.add_argument("--dir", default="checkers")
+    c = sub.add_parser("campaign", help="write checkers/campaigns/ANCHOR_SHA256.json, to merge before the close")
+    c.add_argument("--anchor", required=True); c.add_argument("--close", type=int, required=True, metavar="UNIX_TIME")
+    c.add_argument("--dir", default="checkers")
     g = sub.add_parser("ledger", help="every registered check of a release and its status")
     g.add_argument("--anchor", required=True)
     g.add_argument("--rounds", help='JSON {"round": "signature hex"}; see beacon.py ROUND --require-bls')
@@ -308,12 +312,18 @@ def main(argv=None):
             print(json.dumps({"segments": a.segments, "forged": a.forged, "k": a.k, "alpha": a.alpha,
                               "independent_checks": ind, "campaign_checks": camp}))
             return 0
-        if a.cmd == "register":
-            env = register(receipt.load_key(a.key), a.anchor, a.k, a.m)
-            path = Path(a.dir) / f"{env['signatures'][0]['keyid']}.json"
+        if a.cmd in ("register", "campaign"):
+            if a.cmd == "register":
+                body = register(receipt.load_key(a.key), a.anchor, a.k, a.m)
+                path = Path(a.dir) / f"{body['signatures'][0]['keyid']}.json"
+            else:
+                if a.close <= time.time():
+                    raise Invalid("the close time must be in the future")
+                body = {"schema": CAMPAIGN_SCHEMA, "release": receipt.release_of(a.anchor), "close": a.close}
+                path = Path(a.dir) / "campaigns" / f"{body['release']['anchor_sha256']}.json"
             path.parent.mkdir(parents=True, exist_ok=True)
             with open(path, "x", encoding="utf-8") as f:
-                f.write(json.dumps(env, indent=2) + "\n")
+                f.write(json.dumps(body, indent=2) + "\n")
             print(f"wrote {path}; open a pull request that adds only this file")
             return 0
         regs, rejected, campaigns = registry(a.repo, a.ref, lambda sha: github_merge(sha, a.github))

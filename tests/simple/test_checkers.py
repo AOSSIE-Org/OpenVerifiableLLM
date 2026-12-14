@@ -274,6 +274,14 @@ def test_checks_needed_for_the_release():
         checkers.checks_needed(37, 0)
 
 
+def test_cli_campaign(tmp_path):
+    args = ["campaign", "--anchor", str(ANCHOR), "--dir", str(tmp_path), "--close"]
+    assert checkers.main([*args, str(MERGED)]) == 1  # in the past
+    assert checkers.main([*args, "4102444800"]) == 0
+    name, text = campaign_file(close=4102444800)
+    assert json.loads((tmp_path / name.removeprefix("checkers/")).read_text()) == json.loads(text)
+
+
 def test_cli_plan(capsys):
     assert checkers.main(["plan", "--segments", "37", "--forged", "1"]) == 0
     out = json.loads(capsys.readouterr().out)
