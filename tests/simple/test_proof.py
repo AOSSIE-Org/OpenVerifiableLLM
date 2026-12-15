@@ -326,6 +326,49 @@ class TestMembershipProof(unittest.TestCase):
         self.assertEqual(proof["membership_status"], "unreached")
         self.assertEqual(proof["segments"], [])
 
+    def test_build_membership_proof_missing_target_fields(self):
+        base_doc = {
+            "identity": [
+                "859cf6cc1d13007d165025247cacaf463ff8a4ad700b19e476f7626e24169116",
+                "12",
+                "1372193622",
+            ],
+            "target_start": 0,
+            "targets": 100,
+        }
+        for missing_key in ("target_start", "targets"):
+            bad_doc = dict(base_doc)
+            del bad_doc[missing_key]
+            with self.assertRaises(ValueError):
+                mp.build_membership_proof(bad_doc, self.chain, True, self.stream_hash)
+
+    def test_build_membership_proof_invalid_target_field_types_and_negative(self):
+        invalid_cases = [
+            {"target_start": True, "targets": 100},
+            {"target_start": False, "targets": 100},
+            {"target_start": 0, "targets": True},
+            {"target_start": 0, "targets": False},
+            {"target_start": "0", "targets": 100},
+            {"target_start": 0, "targets": "100"},
+            {"target_start": None, "targets": 100},
+            {"target_start": 0, "targets": None},
+            {"target_start": 1.5, "targets": 100},
+            {"target_start": 0, "targets": 1.5},
+            {"target_start": 0, "targets": -1},
+        ]
+        for overrides in invalid_cases:
+            bad_doc = {
+                "identity": [
+                    "859cf6cc1d13007d165025247cacaf463ff8a4ad700b19e476f7626e24169116",
+                    "12",
+                    "1372193622",
+                ],
+                **overrides,
+            }
+            with self.assertRaises(ValueError):
+                mp.build_membership_proof(bad_doc, self.chain, True, self.stream_hash)
+        
+
 
 if __name__ == "__main__":
     unittest.main()
