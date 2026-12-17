@@ -8,12 +8,16 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "simple" / "segment_slice.py"
 PYTHON = sys.executable
+
+sys.path.insert(0, str(ROOT / "simple"))
+import segment_slice  # noqa: E402 - simple is added to sys.path for this test
 
 DOCUMENT_COUNT = 33
 TOKENS_PER_DOCUMENT = 2
@@ -162,6 +166,23 @@ class SegmentSliceTests(unittest.TestCase):
         }
         self.evidence.write_text(json.dumps(evidence), encoding="utf-8")
 
+    def _refresh_fixture_trust(self):
+        stream_path = self.data / "source" / "wikipedia-stream.json"
+        chain_path = self.data / "chain.jsonl"
+        anchor_path = self.data / "release" / "simple-run" / "anchor.json"
+        stream_hash = hashlib.sha256(stream_path.read_bytes()).hexdigest()
+        chain = [json.loads(line) for line in chain_path.read_text(encoding="utf-8").splitlines()]
+        chain[0]["data"]["wikipedia"] = stream_hash
+        for index, entry in enumerate(chain):
+            entry["previous"] = hashlib.sha256(json.dumps(chain[index - 1], sort_keys=True).encode()).hexdigest() if index else None
+        chain_path.write_text("".join(json.dumps(entry) + "\n" for entry in chain), encoding="utf-8")
+        anchor = json.loads(anchor_path.read_text(encoding="utf-8"))
+        anchor["chain_entries"] = len(chain)
+        anchor["chain_head_sha256"] = hashlib.sha256(json.dumps(chain[-1], sort_keys=True).encode()).hexdigest()
+        anchor_path.write_text(json.dumps(anchor), encoding="utf-8")
+        evidence = {"sourceHashes": {"release/simple-run/anchor.json": hashlib.sha256(anchor_path.read_bytes()).hexdigest()}}
+        self.evidence.write_text(json.dumps(evidence), encoding="utf-8")
+
     def _run(self):
         return subprocess.run(
             [
@@ -182,6 +203,113 @@ class SegmentSliceTests(unittest.TestCase):
             env=dict(os.environ),
             cwd=ROOT,
         )
+
+    def _run_timestamp_verification(self, missing=None, side_effect=None):
+        chain = [json.loads(line) for line in (self.data / "chain.jsonl").read_text(encoding="utf-8").splitlines()]
+        anchor_path = self.data / "release" / "simple-run" / "anchor.json"
+        for name in segment_slice.stamp.TSA:
+            proof = anchor_path.with_name(f"{anchor_path.stem}.{name}.tsr")
+            if name != missing:
+                proof.write_bytes(b"mock timestamp proof")
+        trusted_digest = hashlib.sha256(anchor_path.read_bytes()).hexdigest()
+        with mock.patch.object(segment_slice.stamp, "system_ca", return_value="mock-system-ca.pem"):
+            with mock.patch.object(segment_slice.stamp, "freetsa_certs", return_value=(Path("mock-ca.pem"), Path("mock-tsa.crt"))):
+                with mock.patch.object(segment_slice.stamp, "verify_reply", return_value=(True, "test-time"), side_effect=side_effect) as verify:
+                    segment_slice.verify_release_anchor(chain, anchor_path, trusted_digest, verify_timestamps=True)
+                    return verify
+
+    def test_release_timestamps_valid(self):
+        verify = self._run_timestamp_verification()
+        self.assertEqual(verify.call_count, len(segment_slice.stamp.TSA))
+
+    def test_invalid_release_timestamp_fails(self):
+        with self.assertRaisesRegex(RuntimeError, "does not verify"):
+            self._run_timestamp_verification(side_effect=[(True, "test-time"), (False, "test-time")])
+
+    def test_missing_release_timestamp_fails(self):
+        missing = next(iter(segment_slice.stamp.TSA))
+        with self.assertRaisesRegex(RuntimeError, "Missing release timestamp proof"):
+            self._run_timestamp_verification(missing=missing)
+
+    def test_certifi_ca_fallback(self):
+        chain = [json.loads(line) for line in (self.data / "chain.jsonl").read_text(encoding="utf-8").splitlines()]
+        anchor_path = self.data / "release" / "simple-run" / "anchor.json"
+        for name in segment_slice.stamp.TSA:
+            anchor_path.with_name(f"{anchor_path.stem}.{name}.tsr").write_bytes(b"mock timestamp proof")
+        trusted_digest = hashlib.sha256(anchor_path.read_bytes()).hexdigest()
+        fake_certifi = mock.Mock()
+        fake_certifi.where.return_value = "mock-certifi.pem"
+        with mock.patch.dict(sys.modules, {"certifi": fake_certifi}):
+            with mock.patch.object(segment_slice.stamp, "system_ca", return_value=None):
+                with mock.patch.object(segment_slice.stamp, "freetsa_certs", return_value=(Path("mock-ca.pem"), Path("mock-tsa.crt"))):
+                    with mock.patch.object(segment_slice.stamp, "verify_reply", return_value=(True, "test-time")):
+                        segment_slice.verify_release_anchor(chain, anchor_path, trusted_digest, verify_timestamps=True)
+                        self.assertEqual(segment_slice.stamp.system_ca(), "mock-certifi.pem")
+                        self.assertEqual(fake_certifi.where.call_count, 1)
+
+    def test_non_object_chain_entry_fails_cleanly(self):
+        path = self.data / "chain.jsonl"
+        original = path.read_bytes()
+        lines = original.splitlines()
+        lines[5] = b"[]"
+        path.write_bytes(b"\n".join(lines) + b"\n")
+        try:
+            result = self._run()
+        finally:
+            path.write_bytes(original)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Invalid chain entry at line 6", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_non_object_document_row_fails_cleanly(self):
+        path = self.data / "segment-30-31-documents.jsonl"
+        original = path.read_bytes()
+        lines = original.splitlines(keepends=True)
+        lines[0] = b"[]" + b" " * (len(lines[0]) - 3) + b"\n"
+        path.write_bytes(b"".join(lines))
+        try:
+            result = self._run()
+        finally:
+            path.write_bytes(original)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Invalid document row 0", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_malformed_document_json_fails_cleanly(self):
+        path = self.data / "segment-30-31-documents.jsonl"
+        original = path.read_bytes()
+        lines = original.splitlines(keepends=True)
+        lines[0] = b"{" + b" " * (len(lines[0]) - 2) + b"\n"
+        path.write_bytes(b"".join(lines))
+        try:
+            result = self._run()
+        finally:
+            path.write_bytes(original)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Invalid document row 0: malformed JSON", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_invalid_manifest_bytes_fails_cleanly(self):
+        path = self.data / "source" / "wikipedia-stream.json"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest["files"][0]["bytes"] = "not-an-integer"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        self._refresh_fixture_trust()
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("manifest files entry 0 bytes", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_invalid_boundary_cursor_fails_cleanly(self):
+        path = self.data / "chain.jsonl"
+        chain = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        chain[30]["control"]["cursor"] = "invalid"
+        path.write_text("".join(json.dumps(entry) + "\n" for entry in chain), encoding="utf-8")
+        self._refresh_fixture_trust()
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("start control cursor", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
 
     def test_valid_segment_passes(self):
         result = self._run()

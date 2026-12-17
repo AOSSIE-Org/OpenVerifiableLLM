@@ -19,6 +19,19 @@ def check(ok, message):
 
 
 
+def require_object(value, context):
+    check(isinstance(value, dict), f"Invalid {context}: expected a JSON object.")
+    return value
+
+
+def require_nonnegative_int(value, context):
+    check(
+        isinstance(value, int) and not isinstance(value, bool) and value >= 0,
+        f"Invalid {context}: expected a non-negative integer.",
+    )
+    return value
+
+
 def load_trusted_anchor_sha256(evidence_path):
     # Load the expected anchor digest from repository-held release evidence.
     check(evidence_path.is_file(), f"Missing trusted evidence file: {evidence_path}")
@@ -195,7 +208,8 @@ def main(argv=None):
         chain_path.read_text(encoding="utf-8").splitlines(), start=1
     ):
         try:
-            chain.append(json.loads(line))
+            parsed = json.loads(line)
+            chain.append(require_object(parsed, f"chain entry at line {line_number}"))
         except json.JSONDecodeError as err:
             raise RuntimeError(
                 f"Invalid JSON in chain.jsonl at line {line_number}: {err.msg}"
@@ -245,17 +259,37 @@ def main(argv=None):
         manifest_hash == expected_manifest_hash,
         "Wikipedia stream manifest hash does not match chain[0].data.wikipedia.",
     )
-    meta = json.loads(manifest_bytes.decode("utf-8"))
-    full_bytes = sum(int(x["bytes"]) for x in meta["files"])
+    try:
+        meta = json.loads(manifest_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as err:
+        raise RuntimeError(f"Invalid Wikipedia stream manifest: {err}") from err
+    require_object(meta, "Wikipedia stream manifest")
+    manifest_files = meta.get("files")
+    check(isinstance(manifest_files, list) and bool(manifest_files), "Invalid Wikipedia stream manifest: files must be a non-empty list.")
+    full_bytes = 0
+    for file_index, file_entry in enumerate(manifest_files):
+        require_object(file_entry, f"manifest files entry {file_index}")
+        full_bytes += require_nonnegative_int(file_entry.get("bytes"), f"manifest files entry {file_index} bytes")
 
     start_entry = chain[args.start]
     end_entry = chain[args.end]
-    start = start_entry["control"]
-    end = end_entry["control"]
+    start = require_object(start_entry.get("control"), f"chain entry {args.start} control")
+    end = require_object(end_entry.get("control"), f"chain entry {args.end} control")
 
-    doc_start, first = map(int, start["pos"])
-    doc_end, end_window = map(int, end["pos"])
-    token_start, token_end = int(start["cursor"]), int(end["cursor"])
+    for label, control in (("start", start), ("end", end)):
+        pos = control.get("pos")
+        check(isinstance(pos, list) and len(pos) == 2, f"Invalid {label} control pos: expected two integers.")
+        for value in pos:
+            require_nonnegative_int(value, f"{label} control pos")
+        require_nonnegative_int(control.get("cursor"), f"{label} control cursor")
+        require_nonnegative_int(control.get("global_step"), f"{label} control global_step")
+        check(isinstance(control.get("phase"), str), f"Invalid {label} control phase: expected a string.")
+        batches_hash = control.get("batches")
+        check(isinstance(batches_hash, str) and len(batches_hash) == 64 and all(c in "0123456789abcdef" for c in batches_hash), f"Invalid {label} control batches hash.")
+
+    doc_start, first = start["pos"]
+    doc_end, end_window = end["pos"]
+    token_start, token_end = start["cursor"], end["cursor"]
 
     check(start["phase"] == end["phase"] == "wikipedia", "Wrong chain phase.")
     check(first == 0 and end_window == 0, "Expected document-window boundary positions.")
@@ -301,11 +335,15 @@ def main(argv=None):
             line = f.readline()
             if not line:
                 break
-            d = json.loads(line)
-            n_tok = int(d["tokens"])
-            targets = int(d["targets"])
-            source_offset = int(d["offset"])
-            target_start = int(d["target_start"])
+            try:
+                d = json.loads(line)
+            except (UnicodeDecodeError, json.JSONDecodeError) as err:
+                raise RuntimeError(f"Invalid document row {documents}: malformed JSON: {err}") from err
+            require_object(d, f"document row {documents}")
+            n_tok = require_nonnegative_int(d.get("tokens"), f"document row {documents} tokens")
+            targets = require_nonnegative_int(d.get("targets"), f"document row {documents} targets")
+            source_offset = require_nonnegative_int(d.get("offset"), f"document row {documents} offset")
+            target_start = require_nonnegative_int(d.get("target_start"), f"document row {documents} target_start")
             check(n_tok > 0, f"Empty document row {documents}.")
             check(source_offset == expected_offset, f"Token offset gap at row {documents}.")
             check(target_start == expected_target, f"Target cursor gap at row {documents}.")
