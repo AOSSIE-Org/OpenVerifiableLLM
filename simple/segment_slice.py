@@ -105,18 +105,12 @@ def verify_release_anchor(chain, anchor_path, trusted_anchor_sha256, verify_time
             snapshot = Path(temp_dir) / "anchor.json"
             snapshot.write_bytes(anchor_bytes)
 
-            local_certs = anchor_path.parent / "freetsa-certs"
-            ca_file = local_certs / "cacert.pem"
-            tsa_file = local_certs / "tsa.crt"
-            if ca_file.is_file() and tsa_file.is_file():
-                certs = (ca_file, tsa_file)
-            else:
-                try:
-                    certs = stamp.freetsa_certs(temp_dir)
-                except OSError as err:
-                    raise RuntimeError(
-                        f"Could not obtain FreeTSA verification certificates: {err}"
-                    ) from err
+            try:
+                certs = stamp.freetsa_certs(temp_dir)
+            except OSError as err:
+                raise RuntimeError(
+                    f"Could not obtain FreeTSA verification certificates: {err}"
+                ) from err
 
             for name in stamp.TSA:
                 tsr = anchor_path.with_name(f"{anchor_path.stem}.{name}.tsr")

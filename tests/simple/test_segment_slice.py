@@ -218,6 +218,29 @@ class SegmentSliceTests(unittest.TestCase):
                     segment_slice.verify_release_anchor(chain, anchor_path, trusted_digest, verify_timestamps=True)
                     return verify
 
+    def test_slice_supplied_freetsa_certs_are_ignored(self):
+        chain = [json.loads(line) for line in (self.data / "chain.jsonl").read_text(encoding="utf-8").splitlines()]
+        anchor_path = self.data / "release" / "simple-run" / "anchor.json"
+        for name in segment_slice.stamp.TSA:
+            anchor_path.with_name(f"{anchor_path.stem}.{name}.tsr").write_bytes(b"mock timestamp proof")
+        trusted_digest = hashlib.sha256(anchor_path.read_bytes()).hexdigest()
+        local_certs = anchor_path.parent / "freetsa-certs"
+        local_certs.mkdir(exist_ok=True)
+        (local_certs / "cacert.pem").write_text("untrusted CA", encoding="utf-8")
+        (local_certs / "tsa.crt").write_text("untrusted TSA", encoding="utf-8")
+        try:
+            with mock.patch.object(segment_slice.stamp, "system_ca", return_value="mock-system-ca.pem"):
+                with mock.patch.object(segment_slice.stamp, "freetsa_certs", return_value=(Path("trusted-ca.pem"), Path("trusted-tsa.crt"))) as fetch:
+                    with mock.patch.object(segment_slice.stamp, "verify_reply", return_value=(True, "test-time")) as verify:
+                        segment_slice.verify_release_anchor(chain, anchor_path, trusted_digest, verify_timestamps=True)
+                        fetch.assert_called_once()
+                        freetsa_call = next(call for call in verify.call_args_list if call.args[1] == "freetsa")
+                        self.assertEqual(freetsa_call.args[3], (Path("trusted-ca.pem"), Path("trusted-tsa.crt")))
+        finally:
+            (local_certs / "cacert.pem").unlink(missing_ok=True)
+            (local_certs / "tsa.crt").unlink(missing_ok=True)
+            local_certs.rmdir()
+
     def test_release_timestamps_valid(self):
         verify = self._run_timestamp_verification()
         self.assertEqual(verify.call_count, len(segment_slice.stamp.TSA))
