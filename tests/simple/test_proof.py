@@ -7,16 +7,24 @@ release/simple-run/chain.jsonl and published prepared Wikipedia streams.
 
 import hashlib
 import json
+import os
 import shutil
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 # Add repo root to path
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / "simple"))
 import proof as mp  # noqa: E402
+
+
+def link(entry):
+    return hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
 
 
 class TestMembershipProof(unittest.TestCase):
@@ -325,6 +333,81 @@ class TestMembershipProof(unittest.TestCase):
         proof = mp.build_membership_proof(doc, self.chain, True, self.stream_hash)
         self.assertEqual(proof["membership_status"], "unreached")
         self.assertEqual(proof["segments"], [])
+
+
+    # main() must tie the chain to its anchor, as `ovl.py verify` does (#397).
+
+    def write_anchor(self, chain):
+        (self.run_dir / "anchor.json").write_text(
+            json.dumps({"chain_entries": len(chain), "chain_head_sha256": link(chain[-1])}),
+            encoding="utf-8",
+        )
+
+    def run_main(self, *extra):
+        argv = ["proof.py", "--data", str(self.data_dir), "--run", str(self.run_dir),
+                "--article", "12", *extra]
+        out, err = StringIO(), StringIO()
+        with mock.patch.object(sys, "argv", argv), redirect_stdout(out), redirect_stderr(err):
+            mp.main()
+        return json.loads(out.getvalue()), err.getvalue()
+
+    def test_main_anchored_chain_passes(self):
+        self.write_anchor(self.chain)
+        proof, err = self.run_main("--no-timestamps")
+        self.assertEqual(proof["membership_status"], "trained")
+        self.assertEqual(proof["anchor"]["chain_entries"], 3)
+        self.assertEqual(proof["anchor"]["chain_head_sha256"], link(self.chain[-1]))
+        self.assertIsNone(proof["anchor"]["timestamps"])
+        self.assertIn("chain head MATCH (3 entries)", err)
+
+    def test_main_rewritten_chain_fails(self):
+        # Anchor the honest chain, then rewrite entry 0 to exclude page 12 and recompute every link.
+        # read_chain() and the data commitment both still pass; only the anchor can catch this.
+        self.write_anchor(self.chain)
+        forged = json.loads(json.dumps(self.chain))
+        forged[0]["control"]["exclude"] = {"wikipedia": [[0, 9037]]}
+        for i in range(1, len(forged)):
+            forged[i]["previous"] = link(forged[i - 1])
+        (self.run_dir / "chain.jsonl").write_text(
+            "\n".join(json.dumps(e, sort_keys=True) for e in forged) + "\n", encoding="utf-8"
+        )
+        mp.read_chain(self.run_dir)  # the links alone don't show the rewrite
+        with self.assertRaisesRegex(SystemExit, "chain head differs"):
+            self.run_main("--no-timestamps")
+
+    def test_main_missing_anchor_fails_closed(self):
+        with self.assertRaisesRegex(SystemExit, "not found.*--no-anchor"):
+            self.run_main("--no-timestamps")
+
+    def test_main_no_anchor_opt_out_warns(self):
+        proof, err = self.run_main("--no-anchor")
+        self.assertEqual(proof["membership_status"], "trained")
+        self.assertIsNone(proof["anchor"])
+        self.assertIn("WARNING: --no-anchor", err)
+
+    def test_main_explicit_anchor_path(self):
+        self.write_anchor(self.chain[:2])  # anchor of an older head: must not match
+        os.rename(self.run_dir / "anchor.json", self.root / "other-anchor.json")
+        with self.assertRaisesRegex(SystemExit, "chain head differs"):
+            self.run_main("--anchor", str(self.root / "other-anchor.json"), "--no-timestamps")
+
+    def test_main_anchor_and_no_anchor_are_exclusive(self):
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as e:
+            self.run_main("--anchor", "a.json", "--no-anchor")
+        self.assertEqual(e.exception.code, 2)
+
+    def test_main_checks_timestamps_by_default(self):
+        self.write_anchor(self.chain)
+        with mock.patch("ovl.check_anchor_timestamps", return_value={"freetsa": "t"}) as ts:
+            proof, _ = self.run_main()
+        ts.assert_called_once()
+        self.assertEqual(proof["anchor"]["timestamps"], {"freetsa": "t"})
+
+    def test_main_failed_timestamps_fail(self):
+        self.write_anchor(self.chain)
+        with mock.patch("ovl.check_anchor_timestamps", side_effect=SystemExit("timestamp does not verify")):
+            with self.assertRaisesRegex(SystemExit, "does not verify"):
+                self.run_main()
 
 
 if __name__ == "__main__":

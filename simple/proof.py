@@ -6,6 +6,10 @@ cryptographic chain commitments.
 
 Usage:
     python simple/proof.py --data PREP --run RUN --article 12
+
+The chain is compared with RUN/anchor.json (or --anchor) and its RFC 3161
+timestamps first, as `ovl.py verify` does. --no-anchor and --no-timestamps
+skip those checks.
 """
 
 import argparse
@@ -15,7 +19,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ovl import read_chain
+from ovl import check_anchor, read_chain
 
 
 def find_article(data_dir, article_id):
@@ -200,9 +204,29 @@ def main():
     p.add_argument(
         "--article", required=True, help="Wikipedia page ID (e.g. 12)"
     )
+    anchored = p.add_mutually_exclusive_group()
+    anchored.add_argument(
+        "--anchor", help="Anchor file to compare the chain with (default: RUN/anchor.json)"
+    )
+    anchored.add_argument(
+        "--no-anchor",
+        action="store_true",
+        help="Don't compare the chain with an anchor (only for a run that has none yet)",
+    )
+    p.add_argument(
+        "--no-timestamps",
+        action="store_true",
+        help="Skip the anchor's RFC 3161 timestamp check",
+    )
     a = p.parse_args()
 
     chain = read_chain(a.run)
+    # The links in chain.jsonl only show that the entries follow each other. Anyone can rewrite
+    # them, so tie the chain to its timestamped anchor before proving anything from it, as verify does.
+    # Progress lines go to stderr so stdout stays the proof JSON.
+    anchor = check_anchor(
+        a.run, chain, a.anchor, a.no_anchor, a.no_timestamps, out=sys.stderr
+    )
     doc = find_article(a.data, a.article)
     if not doc:
         sys.exit(
@@ -213,6 +237,17 @@ def main():
     if not bound:
         sys.exit(f"data commitment check failed: {data_hash}")
     proof = build_membership_proof(doc, chain, bound, data_hash)
+    # What the proof is tied to: the anchored chain head, or null with --no-anchor.
+    proof["anchor"] = None
+    if anchor:
+        proof["anchor"] = {
+            "path": anchor["anchor"],
+            "chain_entries": len(chain),
+            "chain_head_sha256": hashlib.sha256(
+                json.dumps(chain[-1], sort_keys=True).encode()
+            ).hexdigest(),
+            "timestamps": anchor["timestamps"],
+        }
 
     print(json.dumps(proof, indent=2, ensure_ascii=False))
 
