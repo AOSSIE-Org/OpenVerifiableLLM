@@ -364,6 +364,21 @@ def run_phases(data, model, opt, on_boundary, start=None):
     if start is None and on_boundary("initial", ctl, opt) == STOP:
         return ctl
     plan = stages()
+    batches = list(
+    prefetch(
+        data,
+        phase,
+        ctl["pos"],
+        frozenset(s for s, _ in ranges),
+    )
+)
+    for b, after in batches:
+        ranges = excluded(ctl)
+        loss_cur, bh = step(model, opt, b, ctl)
+
+    if on_boundary("transition", ctl, opt):
+        return ctl
+    
     for phase, epoch in plan[plan.index((ctl["phase"], ctl["epoch"])):]:
         if (phase, epoch) != (ctl["phase"], ctl["epoch"]):
             if phase != ctl["phase"]:
