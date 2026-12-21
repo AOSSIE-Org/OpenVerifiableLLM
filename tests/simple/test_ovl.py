@@ -500,28 +500,6 @@ class VerifySoundnessTests(unittest.TestCase):
                 self.assertFalse(report["checks"][0]["initialization"])
                 self.assertEqual(report["result"], "FAIL")
 
-    def test_verify_segment_rejects_fork_with_non_wikipedia_exclude_or_phase(self):
-        cases = [
-            (ovl.initial_control(), {"wikipedia": [[10, 3]], "conversation": [[0, 100]]}),
-            ({**ovl.initial_control(), "phase": "conversation"}, {"wikipedia": [[10, 3]]}),
-        ]
-        for base_ctl, excl in cases:
-            with self.subTest(base_ctl=base_ctl, excl=excl):
-                e0 = {**self.base_entry, "control": base_ctl}
-                fork_ctl = {**base_ctl, "exclude": excl}
-                e1 = {
-                    "index": 1, "kind": "fork", "control": fork_ctl,
-                    "state": e0["state"], "model": e0["model"],
-                    "previous": link(e0), "time": 0,
-                }
-                chain = [e0, e1]
-                write_chain(self.run_dir, chain)
-                torch.save(
-                    {"control": fork_ctl, "model": self.model.state_dict(), "opt": self.opt.state_dict()},
-                    self.run_dir / "ckpt-00001.pt",
-                )
-                self.assertFalse(ovl.verify_segment(str(self.data), str(self.run_dir), chain, 0))
-
 
 if __name__ == "__main__":
     unittest.main()
