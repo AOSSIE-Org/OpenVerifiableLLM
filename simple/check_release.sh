@@ -26,8 +26,9 @@ else
   BASE=$(command -v python3 || command -v python) || fail "Python 3.12 or newer not found"
   "$BASE" -c 'import sys; sys.exit(sys.version_info < (3, 12))' || fail "needs Python 3.12 or newer, found $("$BASE" -V)"
   # The marker is written last, so an install that stopped halfway is redone, not skipped.
-  if [ ! -f "$WORK/venv/.ovl-installed" ]; then
+  if [ ! -f "$WORK/venv/.ovl-installed" ] || [ ! -x "$WORK/venv/bin/python" ]; then
     echo "== Python environment in $WORK/venv"
+    rm -f "$WORK/venv/.ovl-installed"
     "$BASE" -m venv "$WORK/venv"
     "$WORK/venv/bin/python" -m pip install -q --upgrade pip
     # On Linux the default PyTorch download includes CUDA (several GB); this check needs only the CPU.

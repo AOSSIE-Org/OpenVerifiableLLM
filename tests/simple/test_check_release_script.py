@@ -62,4 +62,14 @@ class CheckReleaseInstall(unittest.TestCase):
         code, err, pip = self.run_script("Darwin")
         self.assertEqual(code, 7, err)
         self.assertIn("-m pip install -q numpy huggingface_hub", pip)
-        self.assertEqual(self.run_script("Darwin")[2], [])
+        code, err, pip = self.run_script("Darwin")
+        self.assertEqual(code, 7, err)
+        self.assertEqual(pip, [])
+
+    def test_missing_python_is_rebuilt_and_a_failed_rebuild_is_retried(self):
+        self.assertEqual(self.run_script("Darwin")[0], 7)
+        (self.dir / "work" / "venv" / "bin" / "python").unlink()
+        self.assertEqual(self.run_script("Darwin", fail="1")[0], 9)
+        code, err, pip = self.run_script("Darwin")
+        self.assertEqual(code, 7, err)
+        self.assertIn("-m pip install -q numpy huggingface_hub", pip)
