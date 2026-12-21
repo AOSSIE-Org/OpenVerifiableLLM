@@ -637,13 +637,28 @@ def check_anchor_timestamps(anchor, data):
     return stamped
 
 
+def _write_verification_report(run, chain, report):
+    with (run / "local-verifications.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps(report, sort_keys=True) + "\n")
+    print(f"verify {report['result']}: {len(report['checks'])} checks; "
+          f"{sum('segment' in c for c in report['checks'])} of {len(chain) - 1} segments", flush=True)
+
+
+def _fail_missing_data(run):
+    chain = read_chain(run)
+    report = {"time": time.time(), "environment": environment(), "chain_head": chain[-1]["state"],
+              "checks": [], "result": "FAIL"}
+    _write_verification_report(run, chain, report)
+    sys.exit("--segment, --all and --random replay training and need --data")
+
+
 def cmd_verify(a):
     random_count = 0 if a.random is None else a.random
     if random_count < 0:
         sys.exit("--random must not be negative")
-    if (a.segment is not None or a.all or random_count > 0) and not a.data:
-        sys.exit("--segment, --all and --random replay training and need --data")
     run = Path(a.run)
+    if (a.segment is not None or a.all or random_count > 0) and not a.data:
+        _fail_missing_data(run)
     chain = read_chain(run)
     n = len(chain) - 1  # segment k replays entry k to entry k + 1
     if any(not 0 <= k < n for k in a.segment or []):
@@ -697,10 +712,7 @@ def cmd_verify(a):
         for k in sorted(segments):
             report["checks"].append({"segment": [k, k + 1], "match": verify_segment(a.data, run, chain, k)})
     report["result"] = "PASS" if report["checks"] and all(c.get("match", c.get("initialization")) for c in report["checks"]) else "FAIL"
-    with (run / "local-verifications.jsonl").open("a", encoding="utf-8") as f:
-        f.write(json.dumps(report, sort_keys=True) + "\n")
-    print(f"verify {report['result']}: {len(report['checks'])} checks; "
-          f"{sum('segment' in c for c in report['checks'])} of {len(chain) - 1} segments", flush=True)
+    _write_verification_report(run, chain, report)
     if report["result"] != "PASS":
         sys.exit(1)
 
@@ -776,7 +788,7 @@ def main():
         if a.random < 0:
             sys.exit("--random must not be negative")
         if not a.data:
-            sys.exit("--segment, --all and --random replay training and need --data")
+            _fail_missing_data(Path(a.run))
     {"train": cmd_train, "fork": cmd_fork, "verify": cmd_verify, "bench": cmd_bench, "chat": cmd_chat}[a.cmd](a)
 
 

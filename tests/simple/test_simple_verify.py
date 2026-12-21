@@ -40,7 +40,7 @@ class SimpleVerifyZeroCheckTests(unittest.TestCase):
             cmd.extend(extra_args)
         env = dict(os.environ)
         env["PYTHONPATH"] = f"{ROOT / 'simple'}"
-        env.setdefault("OVL_DEVICE", "cpu")
+        env["OVL_DEVICE"] = "cpu"
         res = subprocess.run(cmd, capture_output=True, text=True, env=env)
         return res.returncode, res.stdout, res.stderr
 
@@ -68,19 +68,24 @@ class SimpleVerifyZeroCheckTests(unittest.TestCase):
             self.assertEqual(len(last_record.get("checks", [])), 0, "Checks array must be empty")
 
     def test_all_flag_without_data_fails_closed(self):
-        """Invoking --all without --data exits nonzero before running checks."""
+        """Invoking --all without --data records FAIL and exits nonzero before replay."""
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             self._setup_run_dir(d)
             code, out, err = self._run_verify(d, ["--all"])
 
             self.assertNotIn("verify PASS", out, "--all without --data must not report PASS")
+            self.assertIn("verify FAIL", out, "--all without --data must report FAIL")
             self.assertNotEqual(code, 0, "--all without --data must exit nonzero")
             self.assertIn("need --data", err)
-            self.assertFalse((d / "local-verifications.jsonl").exists())
+
+            verif_file = d / "local-verifications.jsonl"
+            last_record = json.loads(verif_file.read_text().splitlines()[-1])
+            self.assertEqual(last_record.get("result"), "FAIL")
+            self.assertEqual(last_record.get("checks"), [])
 
     def test_segment_flag_without_data_fails_closed(self):
-        """Invoking --segment without --data must exit nonzero before running checks."""
+        """Invoking --segment without --data records FAIL and exits nonzero before replay."""
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             self._setup_run_dir(d)
@@ -88,8 +93,13 @@ class SimpleVerifyZeroCheckTests(unittest.TestCase):
 
             self.assertNotEqual(code, 0, "--segment without --data must exit nonzero")
             self.assertNotIn("verify PASS", out)
+            self.assertIn("verify FAIL", out)
             self.assertIn("need --data", err)
-            self.assertFalse((d / "local-verifications.jsonl").exists())
+
+            verif_file = d / "local-verifications.jsonl"
+            last_record = json.loads(verif_file.read_text().splitlines()[-1])
+            self.assertEqual(last_record.get("result"), "FAIL")
+            self.assertEqual(last_record.get("checks"), [])
 
     def test_legitimate_weights_verification_passes(self):
         """Legitimate verification with matching weights passes and exits 0."""
@@ -181,7 +191,7 @@ class SimpleVerifyZeroCheckTests(unittest.TestCase):
             self.assertIn("verify PASS: 1 checks", out)
 
     def test_anchored_segment_selectors_without_data_fail_closed(self):
-        """Requesting --segment, --all, or --random without --data exits before anchor/replay checks."""
+        """Requesting --segment, --all, or --random without --data records FAIL before anchor/replay checks."""
         for flags in (["--segment", "0"], ["--segment"], ["--all"], ["--random", "0"], ["--random", "1"]):
             with self.subTest(flags=flags), tempfile.TemporaryDirectory() as tmp:
                 d = Path(tmp)
@@ -190,8 +200,12 @@ class SimpleVerifyZeroCheckTests(unittest.TestCase):
                 self.assertNotEqual(code, 0, f"{flags} without --data must exit nonzero")
                 self.assertNotIn("verify PASS", out, f"{flags} without --data must not report PASS")
                 self.assertNotIn("chain head MATCH", out, f"{flags} without --data must fail before anchor checks")
+                self.assertIn("verify FAIL", out, f"{flags} without --data must report FAIL")
                 self.assertIn("need --data", err, f"{flags} should explain that --data is required")
-                self.assertFalse((d / "local-verifications.jsonl").exists())
+                verif_file = d / "local-verifications.jsonl"
+                last_record = json.loads(verif_file.read_text().splitlines()[-1])
+                self.assertEqual(last_record.get("result"), "FAIL")
+                self.assertEqual(last_record.get("checks"), [])
 
     def test_negative_random_fails(self):
         """A negative --random count fails cleanly with the #381 message."""
