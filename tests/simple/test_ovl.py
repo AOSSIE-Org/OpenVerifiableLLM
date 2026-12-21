@@ -450,5 +450,64 @@ class ForkBoundaryTests(unittest.TestCase):
         self.assertFalse(Path(self.args(0).out).exists())
 
 
+class ForkExclusionVerificationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.run_dir = self.root / "run"
+        self.run_dir.mkdir()
+        self.data = self.root / "data"
+        self.model, self.opt = ovl.fresh()
+        self.state = ovl.state_digest(self.model, self.opt)
+        self.model_hash = ovl.model_digest(self.model.state_dict())
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def verify_fork(self, base_ctl, excl):
+        e0 = {
+            "index": 0, "kind": "initial", "control": base_ctl,
+            "state": self.state, "model": self.model_hash,
+            "previous": None, "time": 0,
+        }
+        fork_ctl = {**base_ctl, "exclude": excl}
+        e1 = {
+            "index": 1, "kind": "fork", "control": fork_ctl,
+            "state": self.state, "model": self.model_hash,
+            "previous": link(e0), "time": 0,
+        }
+        chain = [e0, e1]
+        write_chain(self.run_dir, chain)
+        torch.save(
+            {"control": fork_ctl, "model": self.model.state_dict(), "opt": self.opt.state_dict()},
+            self.run_dir / "ckpt-00001.pt",
+        )
+        return ovl.verify_segment(str(self.data), str(self.run_dir), chain, 0)
+
+    def test_valid_range_starting_at_cursor_matches(self):
+        base_ctl = {**ovl.initial_control(), "cursor": 100}
+        self.assertTrue(self.verify_fork(base_ctl, {"wikipedia": [[100, 5]]}))
+
+    def test_rejects_empty_wrong_phase_non_positive_or_malformed_exclusions(self):
+        wiki_ctl = {**ovl.initial_control(), "cursor": 100}
+        conv_ctl = {**ovl.initial_control(), "phase": "conversation", "cursor": 100}
+        cases = [
+            ("empty mapping", wiki_ctl, {}),
+            ("empty range list", wiki_ctl, {"wikipedia": []}),
+            ("zero length", wiki_ctl, {"wikipedia": [[100, 0]]}),
+            ("negative length", wiki_ctl, {"wikipedia": [[100, -5]]}),
+            ("start before cursor", wiki_ctl, {"wikipedia": [[99, 5]]}),
+            ("wrong phase key", wiki_ctl, {"conversation": [[100, 5]]}),
+            ("extra phase key", wiki_ctl, {"wikipedia": [[100, 5]], "conversation": [[0, 100]]}),
+            ("non-wikipedia base phase", conv_ctl, {"wikipedia": [[100, 5]]}),
+            ("bool in range", wiki_ctl, {"wikipedia": [[True, 5]]}),
+            ("short range", wiki_ctl, {"wikipedia": [[100]]}),
+            ("long range", wiki_ctl, {"wikipedia": [[100, 5, 1]]}),
+        ]
+        for label, base_ctl, excl in cases:
+            with self.subTest(label=label, excl=excl):
+                self.assertFalse(self.verify_fork(base_ctl, excl))
+
+
 if __name__ == "__main__":
     unittest.main()
