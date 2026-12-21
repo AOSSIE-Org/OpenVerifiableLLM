@@ -168,6 +168,17 @@ def test_export_refuses_the_source_through_another_path(tmp_path):
     assert source.read_bytes() == before
 
 
+@pytest.mark.parametrize("filename", ["recipe.json", "tokenizer.json"])
+def test_export_refuses_json_inputs_and_preserves_bytes(tmp_path, filename):
+    make_run(tmp_path)
+    target = tmp_path / filename
+    before = target.read_bytes()
+    (tmp_path / "sub").mkdir()
+    for out in [target, tmp_path / "sub" / ".." / filename]:
+        assert_clean_failure(run_export(tmp_path, out), "must not overwrite")
+        assert target.read_bytes() == before
+
+
 def test_export_refuses_a_hard_link_to_the_source(tmp_path):
     make_run(tmp_path)
     source = tmp_path / "conversation-model.pt"

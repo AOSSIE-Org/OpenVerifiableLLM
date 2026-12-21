@@ -30,18 +30,32 @@ CHAT_TEMPLATE = ("{% for m in messages %}{% if m['role'] == 'user' %}<|user|>{{ 
                  "{% if add_generation_prompt %}<|assistant|>{% endif %}")
 
 
-def tensors(sd, layers):
-    yield "token_embd.weight", sd["transformer.wte.weight"]
-    yield "position_embd.weight", sd["transformer.wpe.weight"]
+LAYER_MAP = (
+    ("ln_1", "attn_norm"),
+    ("attn.c_attn", "attn_qkv"),
+    ("attn.c_proj", "attn_output"),
+    ("ln_2", "ffn_norm"),
+    ("mlp.0", "ffn_up"),
+    ("mlp.3", "ffn_down"),
+)
+
+
+def tensor_pairs(layers):
+    yield "token_embd.weight", "transformer.wte.weight"
+    yield "position_embd.weight", "transformer.wpe.weight"
     for i in range(layers):
         p, b = f"transformer.h.{i}.", f"blk.{i}."
-        for src, dst in [("ln_1", "attn_norm"), ("attn.c_attn", "attn_qkv"), ("attn.c_proj", "attn_output"),
-                         ("ln_2", "ffn_norm"), ("mlp.0", "ffn_up"), ("mlp.3", "ffn_down")]:
-            yield b + dst + ".weight", sd[p + src + ".weight"]
-            yield b + dst + ".bias", sd[p + src + ".bias"]
-    yield "output_norm.weight", sd["transformer.ln_f.weight"]
-    yield "output_norm.bias", sd["transformer.ln_f.bias"]
-    yield "output.weight", sd["transformer.wte.weight"]  # tied with the token embedding
+        for src, dst in LAYER_MAP:
+            yield b + dst + ".weight", p + src + ".weight"
+            yield b + dst + ".bias", p + src + ".bias"
+    yield "output_norm.weight", "transformer.ln_f.weight"
+    yield "output_norm.bias", "transformer.ln_f.bias"
+    yield "output.weight", "lm_head.weight"
+
+
+def tensors(sd, layers):
+    for gguf_name, pt_name in tensor_pairs(layers):
+        yield gguf_name, sd["transformer.wte.weight" if gguf_name == "output.weight" else pt_name]
 
 
 RECIPE_FIELDS = ["vocab_size", "max_seq_len", "embed_dim", "num_layers", "num_heads"]
@@ -49,11 +63,12 @@ RECIPE_FIELDS = ["vocab_size", "max_seq_len", "embed_dim", "num_layers", "num_he
 
 def source_tensor_names(layers):
     """The checkpoint tensors the export reads, in the order `tensors` reads them."""
-    names = ["transformer.wte.weight", "transformer.wpe.weight"]
-    for i in range(layers):
-        for src in ["ln_1", "attn.c_attn", "attn.c_proj", "ln_2", "mlp.0", "mlp.3"]:
-            names += [f"transformer.h.{i}.{src}.weight", f"transformer.h.{i}.{src}.bias"]
-    return names + ["transformer.ln_f.weight", "transformer.ln_f.bias"]
+    names = []
+    for gguf_name, pt_name in tensor_pairs(layers):
+        src = "transformer.wte.weight" if gguf_name == "output.weight" else pt_name
+        if src not in names:
+            names.append(src)
+    return names
 
 
 def same_file(a, b):
@@ -84,8 +99,14 @@ def main():
     a = p.parse_args()
 
     run, out = Path(a.run), Path(a.out)
-    # Everything is checked before anything is written.
     recipe_path = run / "recipe.json"
+    weights = run / f"{a.model}-model.pt"
+    tok_path = Path(a.tokenizer)
+    for protected, label in [(recipe_path, "the recipe"), (weights, "the source checkpoint"), (tok_path, "the tokenizer")]:
+        if protected.is_file() and same_file(protected, out):
+            p.error(f"--out must not overwrite {label}")
+
+    # Everything is checked before anything is written.
     cfg = read_json(recipe_path, "recipe")
     cfg = cfg.get("model") if isinstance(cfg, dict) else None
     if not isinstance(cfg, dict):
@@ -95,11 +116,8 @@ def main():
         if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
             sys.exit(f"recipe {recipe_path}: model.{field} must be a positive integer, got {value!r}")
 
-    weights = run / f"{a.model}-model.pt"
     if not weights.is_file():
         sys.exit(f"source checkpoint {weights} not found")
-    if same_file(weights, out):
-        p.error("--out must not overwrite the source checkpoint")
     try:
         sd = torch.load(weights, map_location="cpu", weights_only=True)
     except Exception as exc:  # torch raises many types for a damaged file
@@ -111,7 +129,6 @@ def main():
         shown = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
         sys.exit(f"source checkpoint {weights} is missing tensors: {shown}")
 
-    tok_path = Path(a.tokenizer)
     tok = read_json(tok_path, "tokenizer")
     tok = tok.get("model") if isinstance(tok, dict) else None
     if not isinstance(tok, dict) or not isinstance(tok.get("vocab"), dict) or not isinstance(tok.get("merges"), list):
