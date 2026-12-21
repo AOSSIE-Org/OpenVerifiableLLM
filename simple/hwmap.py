@@ -136,46 +136,16 @@ def run_probe(data_dir, run_dir, segment=None, device="auto", note=None):
     ovl.check_recipe_and_data(chain, data_dir)
 
     target_device = resolve_device(device)
+    old_device = ovl.DEV
     ovl.DEV = target_device
     info = hardware_info(target_device)
 
     want = chain[k + 1]
     t0 = time.monotonic()
-
-    if want["kind"] == "fork":
-        model, _ = ovl.fresh()
-        ovl.load_checkpoint(run_path, want, model)
-        added = {key: v for key, v in want["control"].items() if key != "exclude"}
-        match = (
-            want["state"] == chain[k]["state"]
-            and want["model"] == chain[k]["model"]
-            and added == chain[k]["control"]
-            and "exclude" not in chain[k]["control"]
-            and all(s >= chain[k]["control"]["cursor"] for s, _ in ovl.excluded(want["control"]))
-        )
-        actual_state = want["state"]
-        actual_model = want["model"]
-    else:
-        model, _ = ovl.fresh()
-        opt = ovl.load_checkpoint(run_path, chain[k], model)
-        seen = {}
-
-        def compare(kind, ctl, o):
-            seen["kind"] = kind
-            seen["control"] = ctl
-            seen["state"] = ovl.state_digest(model, o)
-            seen["model"] = ovl.model_digest(model.state_dict())
-            return ovl.STOP
-
-        ovl.run_phases(data_dir, model, opt, compare, chain[k]["control"])
-        actual_state = seen.get("state")
-        actual_model = seen.get("model")
-        match = (
-            seen.get("kind") == want["kind"]
-            and seen.get("control") == want["control"]
-            and actual_state == want["state"]
-            and actual_model == want["model"]
-        )
+    try:
+        match, actual_state, actual_model, model = ovl.replay_segment(data_dir, run_path, chain, k)
+    finally:
+        ovl.DEV = old_device
 
     elapsed = time.monotonic() - t0
     default_note = "exact bit match" if match else "numerical or state divergence"

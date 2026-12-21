@@ -261,6 +261,87 @@ class TestHwmap(unittest.TestCase):
         )
         self.assertIn("hardware-map PASS: 1 probe entry(ies) validated", res.stdout)
 
+    def test_probe_and_verify_segment_agree_on_tiny_fork(self):
+        fork_prep = self.root / "fork_prep"
+        wiki_dir = fork_prep / "wikipedia"
+        conv_dir = fork_prep / "conversation"
+        wiki_dir.mkdir(parents=True)
+        conv_dir.mkdir(parents=True)
+
+        wiki_tokens = np.full(16, 6, dtype="<u2")
+        wiki_mask = np.ones(16, dtype=np.uint8)
+        wiki_tokens.tofile(wiki_dir / "tokens.u16")
+        wiki_mask.tofile(wiki_dir / "mask.u8")
+        wiki_docs = [
+            {"identity": ["wikipedia", "10"], "tokens": 8, "offset": 0, "target_start": 0, "targets": 8},
+            {"identity": ["wikipedia", "20"], "tokens": 8, "offset": 8, "target_start": 8, "targets": 8},
+        ]
+        (wiki_dir / "documents.jsonl").write_text(
+            "".join(json.dumps(d) + "\n" for d in wiki_docs), encoding="utf-8"
+        )
+        (wiki_dir / "stream.json").write_text(json.dumps({"targets": 16}), encoding="utf-8")
+
+        conv_tokens = np.full(8, 6, dtype="<u2")
+        conv_mask = np.ones(8, dtype=np.uint8)
+        conv_tokens.tofile(conv_dir / "tokens.u16")
+        conv_mask.tofile(conv_dir / "mask.u8")
+        (conv_dir / "documents.jsonl").write_text(
+            json.dumps({"identity": ["conversation", "1"], "tokens": 8, "offset": 0, "target_start": 0, "targets": 8})
+            + "\n",
+            encoding="utf-8",
+        )
+        (conv_dir / "stream.json").write_text(json.dumps({"targets": 8}), encoding="utf-8")
+
+        fork_recipe = {**TINY_RECIPE, "boundary_every": 1}
+        orig_dir = self.root / "orig_run"
+        fork_dir = self.root / "fork_run"
+
+        with mock.patch.object(ovl, "RECIPE", fork_recipe), \
+                mock.patch.object(ovl, "DEV", "cpu"), \
+                mock.patch.object(ovl, "TIMESTAMP", False), \
+                mock.patch.object(ovl, "stages", return_value=[("wikipedia", 0), ("conversation", 0)]):
+            with contextlib.redirect_stdout(io.StringIO()):
+                ovl.cmd_train(argparse.Namespace(data=str(fork_prep), out=str(orig_dir)))
+                ovl.cmd_fork(
+                    argparse.Namespace(
+                        run=str(orig_dir),
+                        data=str(fork_prep),
+                        out=str(fork_dir),
+                        at=1,
+                        exclude_page=["20"],
+                    )
+                )
+                ovl.cmd_train(argparse.Namespace(data=str(fork_prep), out=str(fork_dir)))
+
+            chain = ovl.read_chain(fork_dir)
+            fork_idx = next(e["index"] for e in chain if e["kind"] == "fork")
+            for k in range(fork_idx - 1, len(chain) - 1):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    verified = ovl.verify_segment(str(fork_prep), str(fork_dir), chain, k)
+                probe = hwmap.run_probe(fork_prep, fork_dir, segment=k, device="cpu")
+                self.assertTrue(verified, f"verify_segment failed on fork segment {k}")
+                self.assertEqual(probe["result"], "MATCH", f"run_probe failed on fork segment {k}")
+
+            bad_chain = [dict(e) for e in chain]
+            bad_chain[fork_idx] = {
+                **bad_chain[fork_idx],
+                "control": {**bad_chain[fork_idx]["control"], "exclude": {"wikipedia": [[0, 8]]}},
+            }
+            _link_chain(bad_chain)
+            (fork_dir / "chain.jsonl").write_text(
+                "".join(json.dumps(e, sort_keys=True) + "\n" for e in bad_chain),
+                encoding="utf-8",
+            )
+            bad_ckpt = torch.load(fork_dir / f"ckpt-{fork_idx:05d}.pt", map_location="cpu", weights_only=True)
+            bad_ckpt["control"] = bad_chain[fork_idx]["control"]
+            torch.save(bad_ckpt, fork_dir / f"ckpt-{fork_idx:05d}.pt")
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                verified_bad = ovl.verify_segment(str(fork_prep), str(fork_dir), bad_chain, fork_idx - 1)
+            probe_bad = hwmap.run_probe(fork_prep, fork_dir, segment=fork_idx - 1, device="cpu")
+            self.assertFalse(verified_bad)
+            self.assertEqual(probe_bad["result"], "MISMATCH")
+
 
 if __name__ == "__main__":
     unittest.main()

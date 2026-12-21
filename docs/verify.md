@@ -167,14 +167,17 @@ nothing to that proof or its `verify_cmd`.
 
 ### Hardware reproducibility probe
 
-To test whether a local GPU or CPU reproduces a published segment and record structured telemetry
-compatible with `hardware-map.jsonl`, run `simple/hwmap.py`:
+To run a fresh-machine GPU probe from the published Hugging Face release, use `bash simple/hwmap_check.sh`
+(it downloads the conversation stream, pinned code, and checkpoint 32, then runs `ovl.py verify`).
+
+When you already have `PREP` and `RUN` locally and want structured `hardware-map.jsonl` telemetry on
+CPU, CUDA, or MPS—or want to validate an existing `hardware-map.jsonl` file offline—use `simple/hwmap.py`:
 
 ```bash
 # Probe segment 32 on the active device and append to hardware-map.jsonl
 python simple/hwmap.py --data PREP --run RUN --segment 32 --out hardware-map.jsonl
 
-# Validate an existing hardware-map.jsonl file
+# Validate an existing hardware-map.jsonl file (no replay or --data/--run needed)
 python simple/hwmap.py --check hardware-map.jsonl
 ```
 
