@@ -27,6 +27,11 @@ os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 import argparse
+import errno
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # Native Windows has no fcntl; concurrent train locking is not enforced there.
 import hashlib
 import json
 import math
@@ -455,6 +460,23 @@ def load_checkpoint(run, entry, model):
 def cmd_train(a):
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
+    # Lock the output directory for the whole training run on POSIX.
+    # On platforms without fcntl (native Windows), no lock is enforced and .train.lock is only a marker file.
+    lock = (out / ".train.lock").open("a+")
+    try:
+        if fcntl:
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as e:
+                if e.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    sys.exit(f"another train is using {out}")
+                raise
+        _run_train(a, out)
+    finally:
+        lock.close()
+
+
+def _run_train(a, out):
     # A crash right after the file was opened can leave it empty: that is a run with no entries yet.
     chain_file = out / "chain.jsonl"
     chain = read_chain(out) if chain_file.exists() and chain_file.stat().st_size else []
@@ -568,9 +590,21 @@ def verify_segment(data, run, chain, k):
         model, _ = fresh()
         load_checkpoint(run, want, model)
         added = {key: v for key, v in want["control"].items() if key != "exclude"}
+        excl = want["control"].get("exclude")
+        cursor = chain[k]["control"].get("cursor")
+        ranges = excl.get("wikipedia") if isinstance(excl, dict) and set(excl) == {"wikipedia"} else None
+        ok_ranges = (
+            type(cursor) is int and isinstance(ranges, list) and bool(ranges)
+            and all(
+                isinstance(r, (list, tuple)) and len(r) == 2
+                and type(r[0]) is int and type(r[1]) is int
+                and r[0] >= cursor and r[1] > 0
+                for r in ranges
+            )
+        )
         ok = (want["state"] == chain[k]["state"] and want["model"] == chain[k]["model"] and
               added == chain[k]["control"] and "exclude" not in chain[k]["control"] and
-              all(s >= chain[k]["control"]["cursor"] for s, _ in excluded(want["control"])))
+              chain[k]["control"].get("phase") == "wikipedia" and ok_ranges)
         print(f"segment {k}->{k + 1} (fork): {'MATCH' if ok else 'MISMATCH'}", flush=True)
         return ok
     model, _ = fresh()
@@ -715,7 +749,9 @@ def cmd_verify(a):
         report["checks"].append({"weights": str(a.weights), "chain_entry": entry, "match": ok})
     if a.data:
         model, opt = fresh()  # regenerate the seeded initialization
-        ok = state_digest(model, opt) == chain[0]["state"]
+        ok = (chain[0].get("kind") == "initial" and chain[0].get("control") == initial_control()
+              and chain[0].get("model") == model_digest(model.state_dict())
+              and state_digest(model, opt) == chain[0]["state"])
         print(f"initialization: {'MATCH' if ok else 'MISMATCH'}", flush=True)
         report["checks"].append({"initialization": ok})
         segments = range(len(chain) - 1) if a.all else list(a.segment or [])
@@ -741,6 +777,8 @@ def cmd_bench(a):
             t0 = time.time()
         if t0 and time.time() - t0 >= a.seconds:
             break
+    if n < 51:
+        sys.exit(f"stream ended after {n} updates; need at least 51 to time after 50 warm-up steps")
     if DEV == "cuda": torch.cuda.synchronize()
     ms = 1000 * (time.time() - t0) / (n - 50)
     total = RECIPE["schedule"]["wikipedia_updates"]
