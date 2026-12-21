@@ -1,5 +1,6 @@
 """CPU-only checks of simple/review_ckpt.py using tiny fake runs (no prepared data, no GPU)."""
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -172,6 +173,41 @@ class CheckpointReviewTests(unittest.TestCase):
         uncovered = next((l for l in lines if l["file"] == "arbitrary.pt"), None)
         self.assertIsNotNone(uncovered)
         self.assertEqual(uncovered["result"], "FAIL")
+
+    def test_directory_with_valid_and_uncovered_files(self):
+        base_entry = {
+            **self.entry,
+            "index": 1,
+            "kind": "base",
+            "previous": hashlib.sha256(json.dumps(self.entry, sort_keys=True).encode()).hexdigest(),
+        }
+        torch.save(self.ck, self.run / "ckpt-00000.pt")
+        torch.save(self.ck["model"], self.run / "base-model.pt")
+        uncovered_ckpt = self.run / "ckpt-00002.pt"
+        torch.save(self.ck, uncovered_ckpt)
+        tmp_bytes = b"leftover temporary data"
+        (self.run / "ckpt.tmp").write_bytes(tmp_bytes)
+        write_chain(self.run, [self.entry, base_entry])
+
+        code, out = run_main(self.run)
+        lines = [json.loads(line) for line in out.splitlines()]
+        by_file = {r["file"]: r for r in lines}
+
+        self.assertEqual(code, 1)
+        self.assertEqual(len(lines), 4)
+        self.assertEqual(set(by_file), {"ckpt-00000.pt", "base-model.pt", "ckpt-00002.pt", "ckpt.tmp"})
+        for valid_name in ("ckpt-00000.pt", "base-model.pt"):
+            self.assertEqual((by_file[valid_name]["result"], by_file[valid_name]["problems"]), ("PASS", []))
+
+        with uncovered_ckpt.open("rb") as fh:
+            ckpt_sha = hashlib.file_digest(fh, "sha256").hexdigest()
+        self.assertEqual(by_file["ckpt-00002.pt"]["bytes"], uncovered_ckpt.stat().st_size)
+        self.assertEqual(by_file["ckpt-00002.pt"]["sha256"], ckpt_sha)
+        self.assertEqual(by_file["ckpt.tmp"]["bytes"], len(tmp_bytes))
+        self.assertEqual(by_file["ckpt.tmp"]["sha256"], hashlib.sha256(tmp_bytes).hexdigest())
+        for name in ("ckpt-00002.pt", "ckpt.tmp"):
+            self.assertEqual(by_file[name]["result"], "FAIL")
+            self.assertIn("file not covered by any chain entry", by_file[name]["problems"])
 
 
 if __name__ == "__main__":

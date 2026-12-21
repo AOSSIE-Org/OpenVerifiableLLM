@@ -158,8 +158,9 @@ def main():
     uncovered = sorted(f for f in run.iterdir() if f.is_file() and (f.suffix == ".pt" or f.name == "ckpt.tmp")
                        and f.name not in covered_names)
     for path in uncovered:
-        data = path.read_bytes()
-        r = {"file": path.name, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data),
+        with path.open("rb") as fh:
+            sha = hashlib.file_digest(fh, "sha256").hexdigest()
+        r = {"file": path.name, "sha256": sha, "bytes": path.stat().st_size,
              "result": "FAIL", "problems": ["file not covered by any chain entry"]}
         reviewed += 1
         failed = True
