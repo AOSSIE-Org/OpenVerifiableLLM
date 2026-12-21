@@ -40,9 +40,14 @@ def main():
     mps_model, _ = ovl.fresh()
     mps_model.load_state_dict(cpu_model.state_dict())
     mps_model = mps_model.to("mps")
-    mps_opt = torch.optim.AdamW(
-        mps_model.parameters(), lr=0.0006, weight_decay=0.01, betas=(0.9, 0.999), eps=1e-8
-    )
+    mps_model.lm_head.weight = mps_model.transformer["wte"].weight
+    mps_opt = ovl.optimizer(mps_model)
+
+    opt_keys = ("lr", "weight_decay", "betas", "eps", "foreach", "fused")
+    cpu_cfg = {k: cpu_opt.defaults[k] for k in opt_keys}
+    mps_cfg = {k: mps_opt.defaults[k] for k in opt_keys}
+    assert cpu_cfg == mps_cfg, f"Optimizer mismatch: {cpu_cfg} vs {mps_cfg}"
+    print(f"Optimizer cfg:  {cpu_cfg}")
 
     # Verify bit-identical initialization
     init_diff = max(
@@ -82,12 +87,12 @@ def main():
 
     # Output logits and Step 1 loss
     logits_cpu = cpu_model(x_cpu)
-    logits_mps = mps_model(x_mps).cpu()
-    diff_logits = (logits_cpu - logits_mps).abs().max().item()
+    logits_mps_dev = mps_model(x_mps)
+    diff_logits = (logits_cpu - logits_mps_dev.detach().cpu()).abs().max().item()
     print(f"Logits max diff:     {diff_logits:.10e}")
 
     l1_cpu = F.cross_entropy(logits_cpu.flatten(0, 1), targets.flatten())
-    l1_mps = F.cross_entropy(logits_mps.to("mps").flatten(0, 1), targets.to("mps").flatten()).cpu()
+    l1_mps = F.cross_entropy(logits_mps_dev.flatten(0, 1), targets.to("mps").flatten())
     expected_uniform = torch.log(torch.tensor(32000.0)).item()
     print(f"Step 1 Loss (CPU):   {l1_cpu.item():.7f} (Uniform prior ln(32000) ~ {expected_uniform:.4f})")
     print(f"Step 1 Loss (MPS):   {l1_mps.item():.7f}")
