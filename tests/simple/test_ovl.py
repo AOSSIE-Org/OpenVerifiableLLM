@@ -530,5 +530,109 @@ class ForkBoundaryTests(unittest.TestCase):
         self.assertFalse(Path(self.args(0).out).exists())
 
 
+    def test_fork_preserves_inherited_receipts_and_stamps_new_entry(self):
+        source_timestamps = self.run / "timestamps"
+        source_timestamps.mkdir()
+        expected = {}
+
+        for i in range(2):
+            for name in ovl.stamp.TSA:
+                filename = f"entry-{i:05d}.{name}.tsr"
+                payload = f"original-{i}-{name}".encode()
+                (source_timestamps / filename).write_bytes(payload)
+                expected[filename] = payload
+
+        def fake_stamp_entry(run, entry):
+            self.assertEqual(entry["index"], 2)
+            target_dir = Path(run) / "timestamps"
+            target_dir.mkdir(exist_ok=True)
+            for name in ovl.stamp.TSA:
+                filename = f"entry-00002.{name}.tsr"
+                (target_dir / filename).write_bytes(f"new-{name}".encode())
+
+        with mock.patch.object(ovl, "TIMESTAMP", True), \
+             mock.patch.object(ovl.stamp, "stamp_entry",
+                               side_effect=fake_stamp_entry) as stamp_entry:
+            ovl.cmd_fork(self.args(1))
+
+        stamp_entry.assert_called_once()
+        output_timestamps = self.root / "fork-1" / "timestamps"
+
+        for filename, payload in expected.items():
+            self.assertEqual((output_timestamps / filename).read_bytes(), payload)
+
+        for name in ovl.stamp.TSA:
+            self.assertTrue((output_timestamps / f"entry-00002.{name}.tsr").is_file())
+
+    def test_fork_does_not_copy_missing_source_timestamps(self):
+        args = self.args(1)
+
+        with mock.patch.object(ovl, "TIMESTAMP", True), \
+             mock.patch.object(ovl.stamp, "stamp_entry") as stamp_entry:
+            ovl.cmd_fork(args)
+
+        stamp_entry.assert_called_once()
+        self.assertEqual(stamp_entry.call_args.args[1]["index"], 2)
+        self.assertFalse((Path(args.out) / "timestamps").exists())
+
+class ForkExclusionVerificationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.run_dir = self.root / "run"
+        self.run_dir.mkdir()
+        self.data = self.root / "data"
+        self.model, self.opt = ovl.fresh()
+        self.state = ovl.state_digest(self.model, self.opt)
+        self.model_hash = ovl.model_digest(self.model.state_dict())
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def verify_fork(self, base_ctl, excl):
+        e0 = {
+            "index": 0, "kind": "initial", "control": base_ctl,
+            "state": self.state, "model": self.model_hash,
+            "previous": None, "time": 0,
+        }
+        fork_ctl = {**base_ctl, "exclude": excl}
+        e1 = {
+            "index": 1, "kind": "fork", "control": fork_ctl,
+            "state": self.state, "model": self.model_hash,
+            "previous": link(e0), "time": 0,
+        }
+        chain = [e0, e1]
+        write_chain(self.run_dir, chain)
+        torch.save(
+            {"control": fork_ctl, "model": self.model.state_dict(), "opt": self.opt.state_dict()},
+            self.run_dir / "ckpt-00001.pt",
+        )
+        return ovl.verify_segment(str(self.data), str(self.run_dir), chain, 0)
+
+    def test_valid_range_starting_at_cursor_matches(self):
+        base_ctl = {**ovl.initial_control(), "cursor": 100}
+        self.assertTrue(self.verify_fork(base_ctl, {"wikipedia": [[100, 5]]}))
+
+    def test_rejects_empty_wrong_phase_non_positive_or_malformed_exclusions(self):
+        wiki_ctl = {**ovl.initial_control(), "cursor": 100}
+        conv_ctl = {**ovl.initial_control(), "phase": "conversation", "cursor": 100}
+        cases = [
+            ("empty mapping", wiki_ctl, {}),
+            ("empty range list", wiki_ctl, {"wikipedia": []}),
+            ("zero length", wiki_ctl, {"wikipedia": [[100, 0]]}),
+            ("negative length", wiki_ctl, {"wikipedia": [[100, -5]]}),
+            ("start before cursor", wiki_ctl, {"wikipedia": [[99, 5]]}),
+            ("wrong phase key", wiki_ctl, {"conversation": [[100, 5]]}),
+            ("extra phase key", wiki_ctl, {"wikipedia": [[100, 5]], "conversation": [[0, 100]]}),
+            ("non-wikipedia base phase", conv_ctl, {"wikipedia": [[100, 5]]}),
+            ("bool in range", wiki_ctl, {"wikipedia": [[True, 5]]}),
+            ("short range", wiki_ctl, {"wikipedia": [[100]]}),
+            ("long range", wiki_ctl, {"wikipedia": [[100, 5, 1]]}),
+        ]
+        for label, base_ctl, excl in cases:
+            with self.subTest(label=label, excl=excl):
+                self.assertFalse(self.verify_fork(base_ctl, excl))
+
+
 if __name__ == "__main__":
     unittest.main()

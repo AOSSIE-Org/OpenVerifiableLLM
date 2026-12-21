@@ -33,6 +33,7 @@ import math
 from pathlib import Path
 import queue
 import secrets
+import shutil
 import sys
 import tempfile
 import threading
@@ -542,6 +543,18 @@ def cmd_fork(a):
              "previous": hashlib.sha256(json.dumps(chain[k], sort_keys=True).encode()).hexdigest(),
              "time": time.time(), "fork": {"from_entry": k, "documents": sorted(docs)}}
     (out / "chain.jsonl").write_text("\n".join(lines + [json.dumps(entry, sort_keys=True)]) + "\n", encoding="utf-8")
+
+    # Preserve the original timestamp evidence for inherited entries.
+    source_timestamps = src / "timestamps"
+    if source_timestamps.is_dir():
+        for i in range(k + 1):
+            for name in stamp.TSA:
+                receipt = source_timestamps / f"entry-{i:05d}.{name}.tsr"
+                if receipt.is_file():
+                    target_dir = out / "timestamps"
+                    target_dir.mkdir(exist_ok=True)
+                    shutil.copyfile(receipt, target_dir / receipt.name)
+
     read_chain(out)
     if TIMESTAMP:
         stamp.stamp_entry(out, entry)
@@ -555,9 +568,21 @@ def verify_segment(data, run, chain, k):
         model, _ = fresh()
         load_checkpoint(run, want, model)
         added = {key: v for key, v in want["control"].items() if key != "exclude"}
+        excl = want["control"].get("exclude")
+        cursor = chain[k]["control"].get("cursor")
+        ranges = excl.get("wikipedia") if isinstance(excl, dict) and set(excl) == {"wikipedia"} else None
+        ok_ranges = (
+            type(cursor) is int and isinstance(ranges, list) and bool(ranges)
+            and all(
+                isinstance(r, (list, tuple)) and len(r) == 2
+                and type(r[0]) is int and type(r[1]) is int
+                and r[0] >= cursor and r[1] > 0
+                for r in ranges
+            )
+        )
         ok = (want["state"] == chain[k]["state"] and want["model"] == chain[k]["model"] and
               added == chain[k]["control"] and "exclude" not in chain[k]["control"] and
-              all(s >= chain[k]["control"]["cursor"] for s, _ in excluded(want["control"])))
+              chain[k]["control"].get("phase") == "wikipedia" and ok_ranges)
         print(f"segment {k}->{k + 1} (fork): {'MATCH' if ok else 'MISMATCH'}", flush=True)
         return ok
     model, _ = fresh()
@@ -637,15 +662,33 @@ def check_anchor_timestamps(anchor, data):
     return stamped
 
 
+def _write_verification_report(run, chain, report):
+    with (run / "local-verifications.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps(report, sort_keys=True) + "\n")
+    print(f"verify {report['result']}: {len(report['checks'])} checks; "
+          f"{sum('segment' in c for c in report['checks'])} of {len(chain) - 1} segments", flush=True)
+
+
+def _fail_missing_data(run):
+    chain = read_chain(run)
+    report = {"time": time.time(), "environment": environment(), "chain_head": chain[-1]["state"],
+              "checks": [], "result": "FAIL"}
+    _write_verification_report(run, chain, report)
+    sys.exit("--segment, --all and --random replay training and need --data")
+
+
 def cmd_verify(a):
+    random_count = 0 if a.random is None else a.random
+    if random_count < 0:
+        sys.exit("--random must not be negative")
     run = Path(a.run)
+    if (a.segment is not None or a.all or random_count > 0) and not a.data:
+        _fail_missing_data(run)
     chain = read_chain(run)
     n = len(chain) - 1  # segment k replays entry k to entry k + 1
     if any(not 0 <= k < n for k in a.segment or []):
         sys.exit(f"--segment out of range: valid segments are 0..{n - 1}" if n else
                  "--segment out of range: this chain has no segments")
-    if a.random < 0:
-        sys.exit("--random must not be negative")
     anchor = Path(a.anchor) if a.anchor else run / "anchor.json"
     checks = []
     if anchor.exists():
@@ -688,16 +731,13 @@ def cmd_verify(a):
         print(f"initialization: {'MATCH' if ok else 'MISMATCH'}", flush=True)
         report["checks"].append({"initialization": ok})
         segments = range(len(chain) - 1) if a.all else list(a.segment or [])
-        if a.random:
+        if random_count:
             pool = [k for k in range(len(chain) - 1) if k not in segments]
-            segments = list(segments) + [pool.pop(secrets.randbelow(len(pool))) for _ in range(min(a.random, len(pool)))]
+            segments = list(segments) + [pool.pop(secrets.randbelow(len(pool))) for _ in range(min(random_count, len(pool)))]
         for k in sorted(segments):
             report["checks"].append({"segment": [k, k + 1], "match": verify_segment(a.data, run, chain, k)})
     report["result"] = "PASS" if report["checks"] and all(c.get("match", c.get("initialization")) for c in report["checks"]) else "FAIL"
-    with (run / "local-verifications.jsonl").open("a", encoding="utf-8") as f:
-        f.write(json.dumps(report, sort_keys=True) + "\n")
-    print(f"verify {report['result']}: {len(report['checks'])} checks; "
-          f"{sum('segment' in c for c in report['checks'])} of {len(chain) - 1} segments", flush=True)
+    _write_verification_report(run, chain, report)
     if report["result"] != "PASS":
         sys.exit(1)
 
@@ -757,7 +797,7 @@ def main():
     s = p.add_subparsers(dest="cmd", required=True)
     t = s.add_parser("train"); t.add_argument("--data", required=True); t.add_argument("--out", required=True)
     v = s.add_parser("verify"); v.add_argument("--run", required=True); v.add_argument("--data")
-    v.add_argument("--segment", type=int, nargs="*"); v.add_argument("--random", type=int, default=0)
+    v.add_argument("--segment", type=int, nargs="*"); v.add_argument("--random", type=int, default=None)
     v.add_argument("--all", action="store_true"); v.add_argument("--weights")
     anchored = v.add_mutually_exclusive_group()
     anchored.add_argument("--anchor"); anchored.add_argument("--no-anchor", action="store_true")
@@ -771,6 +811,11 @@ def main():
     c.add_argument("--tokens", type=int, default=200); c.add_argument("--temperature", type=float, default=0.8)
     c.add_argument("--seed", type=int, default=0)
     a = p.parse_args()
+    if a.cmd == "verify" and a.random is not None:
+        if a.random < 0:
+            sys.exit("--random must not be negative")
+        if not a.data:
+            _fail_missing_data(Path(a.run))
     {"train": cmd_train, "fork": cmd_fork, "verify": cmd_verify, "bench": cmd_bench, "chat": cmd_chat}[a.cmd](a)
 
 
