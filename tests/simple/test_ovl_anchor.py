@@ -166,6 +166,20 @@ class SystemCaTests(unittest.TestCase):
 
         fake_certifi.where.assert_called_once_with()
 
+    def test_verify_reply_fails_without_ca_bundle_before_openssl(self):
+        with mock.patch.object(ovl.stamp.Path, "is_file", return_value=False):
+            with mock.patch.dict("sys.modules", {"certifi": None}):
+                with mock.patch.object(ovl.stamp.subprocess, "run") as openssl_run:
+                    result = ovl.stamp.verify_reply(
+                        "reply.tsr",
+                        "digicert",
+                        ["-data", "anchor.json"],
+                        (None, None),
+                    )
+
+        self.assertEqual(result, (False, "CA bundle unavailable"))
+        openssl_run.assert_not_called()
+
 
 class AnchorTimestamps(unittest.TestCase):
     """A rewritten anchor.json still matches a rewritten chain; only its timestamps catch that."""
