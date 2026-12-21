@@ -638,19 +638,17 @@ def check_anchor_timestamps(anchor, data):
 
 
 def cmd_verify(a):
-    random_count = a.random or 0
+    random_count = 0 if a.random is None else a.random
     if random_count < 0:
-        sys.exit("--random must be non-negative")
-    random_supplied = getattr(a, "_random_explicit", False) or (a.random is not None and a.random != 0)
-    missing_data = (a.segment is not None or a.all or random_supplied) and not a.data
+        sys.exit("--random must not be negative")
+    if (a.segment is not None or a.all or random_count > 0) and not a.data:
+        sys.exit("--segment, --all and --random replay training and need --data")
     run = Path(a.run)
     chain = read_chain(run)
     n = len(chain) - 1  # segment k replays entry k to entry k + 1
     if any(not 0 <= k < n for k in a.segment or []):
         sys.exit(f"--segment out of range: valid segments are 0..{n - 1}" if n else
                  "--segment out of range: this chain has no segments")
-    if a.random < 0:
-        sys.exit("--random must not be negative")
     anchor = Path(a.anchor) if a.anchor else run / "anchor.json"
     checks = []
     if anchor.exists():
@@ -693,19 +691,16 @@ def cmd_verify(a):
         print(f"initialization: {'MATCH' if ok else 'MISMATCH'}", flush=True)
         report["checks"].append({"initialization": ok})
         segments = range(len(chain) - 1) if a.all else list(a.segment or [])
-        if a.random:
+        if random_count:
             pool = [k for k in range(len(chain) - 1) if k not in segments]
-            segments = list(segments) + [pool.pop(secrets.randbelow(len(pool))) for _ in range(min(a.random, len(pool)))]
+            segments = list(segments) + [pool.pop(secrets.randbelow(len(pool))) for _ in range(min(random_count, len(pool)))]
         for k in sorted(segments):
             report["checks"].append({"segment": [k, k + 1], "match": verify_segment(a.data, run, chain, k)})
-    report["result"] = ("PASS" if report["checks"] and not missing_data
-                        and all(c.get("match", c.get("initialization")) for c in report["checks"]) else "FAIL")
+    report["result"] = "PASS" if report["checks"] and all(c.get("match", c.get("initialization")) for c in report["checks"]) else "FAIL"
     with (run / "local-verifications.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(report, sort_keys=True) + "\n")
     print(f"verify {report['result']}: {len(report['checks'])} checks; "
           f"{sum('segment' in c for c in report['checks'])} of {len(chain) - 1} segments", flush=True)
-    if missing_data:
-        sys.exit("--segment, --all and --random replay training and need --data")
     if report["result"] != "PASS":
         sys.exit(1)
 
@@ -758,20 +753,12 @@ def cmd_chat(a):
     print(tok.decode([i - OFFSET for i in out if i >= OFFSET]))
 
 
-class _TrackRandom(argparse.Action):
-    """Record explicit --random usage so --random 0 without --data is still rejected."""
-
-    def __call__(self, parser, namespace, values, option_string=None):
-        setattr(namespace, self.dest, values)
-        namespace._random_explicit = True
-
-
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     s = p.add_subparsers(dest="cmd", required=True)
     t = s.add_parser("train"); t.add_argument("--data", required=True); t.add_argument("--out", required=True)
     v = s.add_parser("verify"); v.add_argument("--run", required=True); v.add_argument("--data")
-    v.add_argument("--segment", type=int, nargs="*"); v.add_argument("--random", type=int, default=0, action=_TrackRandom)
+    v.add_argument("--segment", type=int, nargs="*"); v.add_argument("--random", type=int, default=None)
     v.add_argument("--all", action="store_true"); v.add_argument("--weights")
     anchored = v.add_mutually_exclusive_group()
     anchored.add_argument("--anchor"); anchored.add_argument("--no-anchor", action="store_true")
@@ -785,6 +772,11 @@ def main():
     c.add_argument("--tokens", type=int, default=200); c.add_argument("--temperature", type=float, default=0.8)
     c.add_argument("--seed", type=int, default=0)
     a = p.parse_args()
+    if a.cmd == "verify" and a.random is not None:
+        if a.random < 0:
+            sys.exit("--random must not be negative")
+        if not a.data:
+            sys.exit("--segment, --all and --random replay training and need --data")
     {"train": cmd_train, "fork": cmd_fork, "verify": cmd_verify, "bench": cmd_bench, "chat": cmd_chat}[a.cmd](a)
 
 
