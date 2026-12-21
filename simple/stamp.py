@@ -126,13 +126,16 @@ def main():
             if not line.strip():
                 continue
             try:
-                chain.append(json.loads(line))
+                entry = json.loads(line)
             except json.JSONDecodeError as err:
                 sys.exit(f"{chain_file}: line {n} is not valid JSON ({err.msg}); the file is cut off or damaged")
+            if not isinstance(entry, dict) or not {"index", "previous"} <= entry.keys():  # as ovl.read_chain
+                sys.exit(f"{chain_file}: line {n} is not a chain entry: it must be a JSON object with index and previous")
+            chain.append(entry)
     if not chain:
         sys.exit(f"{chain_file} has no chain entries")
     for i, e in enumerate(chain):  # same links ovl.py verify checks; a stamp proves nothing for a broken chain
-        if not isinstance(e, dict) or e.get("index") != i or e.get("previous") != (entry_hash(chain[i - 1]) if i else None):
+        if e["index"] != i or e["previous"] != (entry_hash(chain[i - 1]) if i else None):
             sys.exit(f"{chain_file}: chain link broken at entry {i}")
     if a.check:
         sys.exit(0 if check(a.run, chain) else 1)
