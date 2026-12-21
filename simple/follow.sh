@@ -43,7 +43,13 @@ with (d / "chain.tmp").open(encoding="utf-8") as fh:
         except ValueError:
             break
         want = hashlib.sha256(json.dumps(good[-1], sort_keys=True).encode()).hexdigest() if good else None
-        if not isinstance(entry, dict) or entry.get("index") != len(good) or entry.get("previous") != want:
+        if (
+            not isinstance(entry, dict)
+            or not {"index", "previous"} <= entry.keys()
+            or isinstance(entry["index"], bool)
+            or entry["index"] != len(good)
+            or entry["previous"] != want
+        ):
             break
         good.append(entry)
         raw_good.append(raw if raw.endswith("\n") else raw + "\n")

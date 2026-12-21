@@ -141,6 +141,21 @@ class FollowScriptTests(unittest.TestCase):
         after = [json.loads(l) for l in (self.mirror / "chain.jsonl").read_text(encoding="utf-8").splitlines()]
         self.assertEqual(after, chain)
 
+    def test_missing_previous_key_leaves_no_chain_and_next_valid_sync_succeeds(self):
+        chain = _make_chain(2)
+        bad_first = {k: v for k, v in chain[0].items() if k != "previous"}
+        (self.mirror / "chain.tmp").write_text(json.dumps(bad_first, sort_keys=True) + "\n", encoding="utf-8")
+        self._run_sync()
+        self.assertFalse((self.mirror / "chain.jsonl").exists())
+
+        (self.mirror / "chain.tmp").write_text(
+            "".join(json.dumps(e, sort_keys=True) + "\n" for e in chain),
+            encoding="utf-8",
+        )
+        self._run_sync()
+        after = [json.loads(l) for l in (self.mirror / "chain.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(after, chain)
+
     def test_verifies_mirrored_release_weights_in_script(self):
         text = FOLLOW_SH.read_text(encoding="utf-8")
         self.assertIn("simple/ovl.py verify --run", text)
