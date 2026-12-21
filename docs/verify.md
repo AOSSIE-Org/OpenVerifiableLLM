@@ -117,22 +117,26 @@ entry as it is written. Check those with `python simple/stamp.py RUN --check`.
 
 ## Check a release file's signature
 
-Each file attached to a [GitHub release](https://github.com/AOSSIE-Org/OpenVerifiableLLM/releases),
-and the release's source archive, has a `<file>.sigstore.json` bundle next to it. The
-[`sign-release.yml`](../.github/workflows/sign-release.yml) workflow signs them with
-[Sigstore](https://www.sigstore.dev/), so the signature proves which workflow in this repository
-made the file, and the signing is logged in a public transparency log. To check a file:
+Download the file and its matching `<file>.sigstore.json` bundle from the same
+[GitHub release](https://github.com/AOSSIE-Org/OpenVerifiableLLM/releases). If the bundle is
+missing, you cannot verify a signature for that file. For source code, use the attached
+`OpenVerifiableLLM-<tag>.tar.gz` archive.
+
+The [signing workflow](../.github/workflows/sign-release.yml) uses the release tag as its
+identity on publication. For the four older releases (v1.0.0, v1.0.1, v1.0.2 and v1.1.0),
+only a manual run from `main` can add missing signatures. For example, when the v1.1.0 bundle
+is available, check it with:
 
 ```bash
 pip install sigstore
 sigstore verify github --repository AOSSIE-Org/OpenVerifiableLLM \
-  --cert-identity "https://github.com/AOSSIE-Org/OpenVerifiableLLM/.github/workflows/sign-release.yml@refs/tags/v1.1.0" \
+  --cert-identity "https://github.com/AOSSIE-Org/OpenVerifiableLLM/.github/workflows/sign-release.yml@refs/heads/main" \
   --bundle ovl-23m-chat.gguf.sigstore.json ovl-23m-chat.gguf
 ```
 
-Releases from v1.1.0 back were signed after they were published, by running the workflow by hand
-from `main`; for those, the identity ends in `@refs/heads/main` instead of the tag. This checks
-who published a file. The checks above are what show that the model matches its record.
+For a new release, replace `@refs/heads/main` with `@refs/tags/<tag>` and use the exact tag
+and file names. A signature identifies the workflow that signed those bytes. It does not prove
+how the file was built or that a model matches its training record.
 
 ## What a check proves, and what it relies on
 

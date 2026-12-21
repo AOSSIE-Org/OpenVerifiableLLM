@@ -11,38 +11,70 @@ on:
       tag:
         description: "Release tag to sign (for a release published before this workflow)"
         required: true
+        type: choice
+        options: [v1.0.0, v1.0.1, v1.0.2, v1.1.0]
 
 permissions: {}
 
 jobs:
   sign:
+    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write   # attach the signature bundles to the release
       id-token: write   # Sigstore keyless signing with this workflow's GitHub identity
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
-      GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
       - name: Download the release's files
+        id: download
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir assets
-          if [ "$(gh release view "$TAG" --json assets --jq '.assets | length')" -gt 0 ]; then
-            gh release download "$TAG" --dir assets --clobber
+          [[ "$TAG" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || exit 1
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            case "$TAG" in
+              v1.0.0|v1.0.1|v1.0.2|v1.1.0) ;;
+              *) exit 1 ;;
+            esac
           fi
-          rm -f assets/*.sigstore.json   # signed again below
-          # The source archive becomes a release file too, so the signed bytes are fixed.
-          gh release download "$TAG" --archive tar.gz --output "assets/OpenVerifiableLLM-$TAG.tar.gz" --clobber
-          ls -l assets
+          mkdir assets unsigned
+          count=$(gh release view "$TAG" --json assets --jq '.assets | length')
+          if (( count > 0 )); then
+            gh release download "$TAG" --dir assets
+          fi
+          # Preserve the exact archive bytes and all existing bundles on retries.
+          archive="assets/OpenVerifiableLLM-$TAG.tar.gz"
+          if [[ ! -f "$archive" ]]; then
+            [[ ! -f "$archive.sigstore.json" ]] || { echo "Archive missing for existing bundle" >&2; exit 1; }
+            gh release download "$TAG" --archive tar.gz --output "$archive"
+            echo "new_archive=true" >> "$GITHUB_OUTPUT"
+          fi
+          pending=false
+          for file in assets/*; do
+            [[ "$file" == *.sigstore.json || -f "$file.sigstore.json" ]] && continue
+            mv "$file" unsigned/
+            pending=true
+          done
+          echo "pending=$pending" >> "$GITHUB_OUTPUT"
 
       - uses: sigstore/gh-action-sigstore-python@790bc6befb9d733738f18d8f895854b453640ec9 # v3.5.0
+        if: steps.download.outputs.pending == 'true'
         with:
-          inputs: ./assets/*
+          inputs: ./unsigned/*
           verify: true
           verify-cert-identity: https://github.com/${{ github.repository }}/.github/workflows/sign-release.yml@${{ github.ref }}
           verify-oidc-issuer: https://token.actions.githubusercontent.com
           release-signing-artifacts: false   # attached below, for both triggers
 
-      - name: Attach the archive and the signatures to the release
-        run: gh release upload "$TAG" assets/OpenVerifiableLLM-"$TAG".tar.gz assets/*.sigstore.json --clobber
+      - name: Attach the verified archive and new signatures
+        if: steps.download.outputs.pending == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW_ARCHIVE: ${{ steps.download.outputs.new_archive }}
+        run: |
+          if [[ "$NEW_ARCHIVE" == true ]]; then
+            gh release upload "$TAG" "unsigned/OpenVerifiableLLM-$TAG.tar.gz"
+          fi
+          gh release upload "$TAG" unsigned/*.sigstore.json
