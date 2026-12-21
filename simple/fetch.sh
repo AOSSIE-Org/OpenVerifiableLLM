@@ -20,7 +20,7 @@ done
 # check_prep DIR: every prepared stream file matches the sha256 in its stream.json.
 check_prep() {
   [ -f "$1/.verified" ] && return
-  python3 - "$1" <<'PY'
+  python3 - "$1" <<'PY' || return 1
 import hashlib, json, sys
 from pathlib import Path
 prep = Path(sys.argv[1])
@@ -30,7 +30,9 @@ for phase in ("wikipedia", "conversation"):
         with open(prep / phase / f["path"], "rb") as fh:
             while chunk := fh.read(1 << 24):
                 h.update(chunk)
-        assert h.hexdigest() == f["sha256"], f"hash mismatch: {phase}/{f['path']}"
+        # Not an assert: python -O and PYTHONOPTIMIZE strip asserts, and .verified would be written.
+        if h.hexdigest() != f["sha256"]:
+            sys.exit(f"hash mismatch: {phase}/{f['path']}")
         print("ok", phase, f["path"], flush=True)
 PY
   touch "$1/.verified"
