@@ -722,6 +722,12 @@ def cmd_bench(a):
                       "minutes_per_segment": round(RECIPE["boundary_every"] * ms / 6e4, 1)}))
 
 
+def _positive_int(value, label, recipe_file):
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        sys.exit(f"{recipe_file} has an invalid {label}: {value}")
+    return value
+
+
 def _chat_config(run_dir):
     """Load model config and context length from RUN/recipe.json when present."""
     recipe_file = run_dir / "recipe.json"
@@ -734,12 +740,14 @@ def _chat_config(run_dir):
     if not isinstance(data, dict) or not isinstance(data.get("model"), dict):
         sys.exit(f"{recipe_file} is missing a valid 'model' configuration")
     model_cfg = data["model"]
-    max_seq = model_cfg.get("max_seq_len", 256)
-    if not isinstance(max_seq, int) or isinstance(max_seq, bool) or max_seq <= 0:
-        sys.exit(f"{recipe_file} has an invalid max_seq_len: {max_seq}")
-    context = data.get("context", max_seq)
-    if not isinstance(context, int) or isinstance(context, bool) or context <= 0:
-        sys.exit(f"{recipe_file} has an invalid context length: {context}")
+    max_seq = _positive_int(model_cfg.get("max_seq_len", 256), "max_seq_len", recipe_file)
+    embed_dim = _positive_int(model_cfg.get("embed_dim", 384), "embed_dim", recipe_file)
+    num_heads = _positive_int(model_cfg.get("num_heads", 6), "num_heads", recipe_file)
+    if embed_dim % num_heads != 0:
+        sys.exit(
+            f"{recipe_file} requires embed_dim ({embed_dim}) to be divisible by num_heads ({num_heads})"
+        )
+    context = _positive_int(data.get("context", max_seq), "context length", recipe_file)
     if context > max_seq:
         sys.exit(f"{recipe_file} context {context} exceeds model max_seq_len {max_seq}")
     return model_cfg, context

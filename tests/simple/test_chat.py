@@ -129,9 +129,23 @@ class ChatCommandTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "not a state dict"):
             ovl.cmd_chat(a_bad_pt)
 
-        (bad_run / "recipe.json").write_text("{bad json", encoding="utf-8")
+        recipe_path = bad_run / "recipe.json"
+        recipe_path.write_text("{bad json", encoding="utf-8")
         with self.assertRaisesRegex(SystemExit, "not valid JSON"):
             ovl.cmd_chat(a_bad_pt)
+
+        base_cfg = {"embed_dim": 16, "max_seq_len": 16, "num_layers": 1, "vocab_size": 64}
+        for bad_model, pattern in (
+            ({**base_cfg, "num_heads": 0}, "invalid num_heads"),
+            ({**base_cfg, "num_heads": 3}, "divisible by num_heads"),
+            ({**base_cfg, "embed_dim": 0, "num_heads": 2}, "invalid embed_dim"),
+        ):
+            recipe_path.write_text(json.dumps({"model": bad_model}), encoding="utf-8")
+            with self.assertRaises(SystemExit) as cm:
+                ovl.cmd_chat(a_bad_pt)
+            msg = str(cm.exception)
+            self.assertIn(str(recipe_path), msg)
+            self.assertRegex(msg, pattern)
 
     def test_context_exceeding_max_seq_len_exits_cleanly(self):
         small_run = self.run / "small_ctx"
