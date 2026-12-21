@@ -22,7 +22,7 @@ see [verify](../docs/verify.md).
 | Remove documents from a run and retrain | `python simple/ovl.py fork ...`, then `loo_eval.py` | RTX 5090 |
 | Estimate the cost of a bigger model | `python simple/bench_sizes.py --data PREP` | RTX 5090 |
 | Run the model in Ollama | `ollama run ryoari/openverifiablellm`, or build it yourself ([below](#run-the-model-in-ollama)) | any CPU |
-| Sign or verify a check receipt | `python simple/receipt.py verify RECEIPT.json --anchor RUN/anchor.json --rounds ROUNDS.json` | any CPU |
+| Sign or verify a check receipt ([example](#check-receipts)) | `python simple/receipt.py verify RECEIPT.json --anchor RUN/anchor.json --rounds ROUNDS.json` | any CPU |
 | List every registered check of a release | `python simple/checkers.py ledger --anchor RUN/anchor.json --rounds ROUNDS.json --receipts DIR` | any CPU |
 
 `RUN` is a run directory (`chain.jsonl`, `recipe.json`, models, `ckpt-*.pt`). `PREP` is the prepared
@@ -84,6 +84,66 @@ removed 3I/ATLAS articles, so pass your own when a fork removes other pages.
 
 Tests: `OVL_DEVICE=cpu OVL_TIMESTAMP=0 python -m pytest tests`.
 
+## Check receipts
+
+A check receipt says which segments a drand round drew for one checker's key, and whether each
+replayed as MATCH or MISMATCH. The checker signs it with that key. `receipt.py verify` checks the
+receipt, not the release: VALID means the key signed it, the segments are the ones the round draws
+for that key, and the round's signature is the one in your rounds file. **A VALID receipt can report
+a MISMATCH**, so read its `results`.
+
+Take the rounds file from drand, not from the receipt. Ask two relays run by different operators for
+the round the receipt names (`52db9ba7…e971` is drand's quicknet chain) and compare:
+
+```bash
+Q=52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971
+curl -s https://api.drand.sh/$Q/public/33803213         # League of Entropy
+curl -s https://drand.cloudflare.com/$Q/public/33803213  # Cloudflare
+```
+
+Both print the same `signature`. Write it to `rounds.json`:
+
+```json
+{"33803213": "96e8f240423fbf4413bc2b4307c21997415c54fcd4a41e7bb0737725f983677179567037f503ddea716ada317e63a845"}
+```
+
+`verify` compares only this string; it does not check drand's BLS signature.
+
+The example below uses a throwaway key and two report lines written by hand, in the format
+`ovl.py verify` appends to `local-verifications.jsonl`: in `match.jsonl` the drawn segment matched,
+in `mismatch.jsonl` it did not. It is not a check of the release. Hashes are shortened, and the
+JSON is shown more compactly than the commands print it.
+
+```text
+$ python simple/receipt.py keygen --out checker.key
+{"key_fp": "e78c138f…3627", "public_key": "9f1b69ca…2ec7"}
+$ python simple/receipt.py derive --anchor RUN/anchor.json --key-fp e78c138f…3627 --round 33803213 --signature 96e8f240…a845
+{"round": 33803213, "j": 1, "segments": [13]}
+$ python simple/receipt.py sign --key checker.key --anchor RUN/anchor.json --round 33803213 --signature 96e8f240…a845 --report match.jsonl --out receipt-match.json
+$ python simple/receipt.py sign --key checker.key --anchor RUN/anchor.json --round 33803213 --signature 96e8f240…a845 --report mismatch.jsonl --out receipt-mismatch.json
+$ python simple/receipt.py verify receipt-match.json --anchor RUN/anchor.json --rounds rounds.json
+{
+  "verdict": "VALID",
+  "checker_key_fp": "e78c138f…3627",
+  "round": 33803213,
+  "j": 1,
+  "results": [{"outcome": "MATCH", "segment": [13, 14]}],
+  "envelope_id": "814498b4…1475"
+}
+$ python simple/receipt.py verify receipt-mismatch.json --anchor RUN/anchor.json --rounds rounds.json
+{
+  "verdict": "VALID",
+  "checker_key_fp": "e78c138f…3627",
+  "round": 33803213,
+  "j": 1,
+  "results": [{"outcome": "MISMATCH", "segment": [13, 14]}],
+  "envelope_id": "06474ff9…382f"
+}
+```
+
+Both exit with status 0. With another signature for round 33803213 in the rounds file, `verify` prints
+`FAIL: the signature for round 33803213 differs from the rounds file` and exits with 1; without a
+rounds file, `FAIL: round 33803213 is not in the rounds file (pass --rounds, or --allow-unverified-beacon)`.
 ## drand rounds
 
 A check is assigned from a [drand](https://drand.love) quicknet round: its randomness is the SHA-256
