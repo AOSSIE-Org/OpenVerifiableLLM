@@ -28,15 +28,22 @@ other versions.
 git clone https://github.com/<your-username>/OpenVerifiableLLM
 cd OpenVerifiableLLM
 pip install --require-hashes -r requirements/preparation.lock   # the same CPU environment as CI
-pip install pytest gguf safetensors ruff
-OVL_DEVICE=cpu OVL_TIMESTAMP=0 python -m pytest -q tests        # runs on a CPU, about 25 s
+pip install --require-hashes -r requirements/ci.lock            # pytest, ruff and the export tools
+OVL_DEVICE=cpu OVL_TIMESTAMP=0 python -m pytest -q tests
 ruff check simple tests
 ```
 
-With `make`, the same steps are `make setup` and `make check` (`make help` lists the rest). Run
-`pre-commit install` once to run ruff on every commit. With `uv` instead of pip, install the lock
-with `uv pip install --index-strategy unsafe-best-match --require-hashes -r requirements/preparation.lock`:
-the lock takes PyTorch from the PyTorch index and everything else from PyPI.
+With `make`, run `make setup` and `make check`. Use `make help` to list the commands.
+To run Ruff on each commit, install the optional hook with `uv tool install pre-commit`
+and then `pre-commit install`.
+
+With `uv`, install both locks in the active environment. The preparation lock takes PyTorch
+from the PyTorch index and everything else from PyPI.
+
+```bash
+uv pip install --index-strategy unsafe-best-match --require-hashes -r requirements/preparation.lock
+uv pip install --require-hashes -r requirements/ci.lock
+```
 
 Training and segment checks need an RTX 5090. Everything in `tests/` runs on a CPU. To add a
 dependency, add it to the lock file, so that every install stays pinned by hash.
@@ -70,7 +77,7 @@ A good bug report has the exact command, your OS, Python and PyTorch versions (a
 reproducibility problems, the GPU and CUDA version), what you expected and what happened.
 
 Report a security problem privately, not in a public issue. For example, a way to make `verify`
-report a false PASS. See [MAINTAINERS.md](MAINTAINERS.md#reporting-a-vulnerability).
+report a false PASS. See [SECURITY.md](SECURITY.md).
 
 ## Discussion
 

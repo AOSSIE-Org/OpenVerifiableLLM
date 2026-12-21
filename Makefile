@@ -4,22 +4,22 @@ export OVL_DEVICE ?= cpu
 export OVL_TIMESTAMP ?= 0
 export TOKENIZERS_PARALLELISM ?= false
 
-.PHONY: help setup test lint check check-release
+.PHONY: help setup test lint check
 
-help:  ## list the commands
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
+help:
+	@echo make setup - install the locked CPU environment and test tools
+	@echo make test  - run the CPU tests
+	@echo make lint  - run Ruff
+	@echo make check - run Ruff and the CPU tests
 
-setup:  ## install the hash-locked CPU environment and the dev tools into the current Python
+setup:
 	$(PYTHON) -m pip install --require-hashes -r requirements/preparation.lock
-	$(PYTHON) -m pip install pytest pytest-cov ruff gguf safetensors pre-commit
+	$(PYTHON) -m pip install --require-hashes -r requirements/ci.lock
 
-test:  ## run the tests (CPU, about 25 s)
+test:
 	$(PYTHON) -m pytest -q tests
 
-lint:  ## run ruff, as CI does
+lint:
 	$(PYTHON) -m ruff check simple tests
 
-check: lint test  ## everything CI runs
-
-check-release:  ## check the published release on this computer (about 2 minutes)
-	bash simple/check_release.sh
+check: lint test

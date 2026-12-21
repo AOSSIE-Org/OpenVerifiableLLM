@@ -1,7 +1,7 @@
 # `pre-commit install` once, then ruff runs on every commit, as in CI.
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.3
+    rev: v0.17.5
     hooks:
       - id: ruff-check
         args: [simple, tests]
