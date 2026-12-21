@@ -143,6 +143,8 @@ def check_fork(chain):
         if (not isinstance(pair, list) or len(pair) != 2 or
                 not all(isinstance(v, int) and not isinstance(v, bool) for v in pair)):
             fail(label, f"fork entry {index} control.exclude.wikipedia must be a list of [start, count] pairs")
+    if len({start for start, _ in exclude["wikipedia"]}) != len(exclude["wikipedia"]):
+        fail(label, f"fork entry {index} control.exclude.wikipedia lists a start more than once")
     if control != {**parent_control, "exclude": exclude}:
         fail(label, f"fork entry {index} control differs from entry {k} plus the exclude")
     for start, _ in exclude["wikipedia"]:
@@ -241,7 +243,7 @@ def main():
     check_files(a.data)
     from tokenizers import Tokenizer
     tokenizer = Tokenizer.from_file(str(Path(a.data) / "tokenizer" / "tokenizer.json"))
-    removed = {s for s, _ in entry["control"]["exclude"]["wikipedia"]}
+    removed = dict(entry["control"]["exclude"]["wikipedia"])
     lo = entry["control"]["cursor"]
     hi = fork_base["control"]["cursor"]
     tok, mask = stream_arrays(Path(a.data) / "wikipedia")
@@ -250,9 +252,17 @@ def main():
         for line in f:
             d = json.loads(line)
             if d["target_start"] in removed:
+                # cmd_fork records each removed document as [target_start, targets], and the replay skips that range
+                if removed[d["target_start"]] != d["targets"]:
+                    fail("fork", f"fork entry {fork_index} excludes [{d['target_start']}, {removed[d['target_start']]}], "
+                                 f"but the document at {d['target_start']} has {d['targets']} targets")
                 gone.append(d)
             elif lo <= d["target_start"] and d["target_start"] + d["targets"] <= hi and 3000 <= d["targets"] <= 15000:
                 pool.append(d)
+    unmatched = sorted(removed.keys() - {d["target_start"] for d in gone})
+    if unmatched:
+        fail("fork", f"fork entry {fork_index} excludes a range at {unmatched[0]}, "
+                     "but no document in wikipedia/documents.jsonl starts there")
     if a.controls > len(pool):
         p.error(f"--controls requested {a.controls}, but only {len(pool)} eligible control documents are available")
     controls = random.Random(1234).sample(pool, a.controls)

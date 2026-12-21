@@ -147,7 +147,8 @@ def test_insufficient_pool_reports_requested_and_available_before_model_load(eva
 
 def test_empty_pool_is_reported_before_model_load(evaluation, monkeypatch, capsys):
     prep, fork, original, args = evaluation
-    (prep / "wikipedia/documents.jsonl").write_text("")
+    documents = prep / "wikipedia/documents.jsonl"
+    documents.write_text(documents.read_text().splitlines(keepends=True)[0])  # only the removed document
     reseal(prep, original, fork)
     for run in (original, fork):
         (run / "base-model.pt").unlink()
@@ -265,6 +266,22 @@ def test_fork_excluded_start_before_cursor(evaluation, no_loss, monkeypatch):
 
     rewrite_chain(fork, mutate)
     expect_failure(monkeypatch, args, "fork run: fork entry 1 excludes a document at -1, before the cursor 0")
+    assert not no_loss
+
+
+@pytest.mark.parametrize("ranges, match", [
+    ([[0, 2999]], r"fork run: fork entry 1 excludes \[0, 2999\], but the document at 0 has 3000 targets"),
+    ([[0, 3000], [100, 5]], "fork run: fork entry 1 excludes a range at 100, but no document in wikipedia/documents.jsonl starts there"),
+    ([[0, 3000], [0, 3000]], "fork run: fork entry 1 control.exclude.wikipedia lists a start more than once"),
+], ids=["wrong-count", "no-document", "duplicate-start"])
+def test_fork_exclusion_must_match_whole_documents(evaluation, no_loss, monkeypatch, ranges, match):
+    _, fork, _, args = evaluation
+
+    def mutate(chain):
+        next(e for e in chain if e["kind"] == "fork")["control"]["exclude"]["wikipedia"] = ranges
+
+    rewrite_chain(fork, mutate)
+    expect_failure(monkeypatch, args, match)
     assert not no_loss
 
 
