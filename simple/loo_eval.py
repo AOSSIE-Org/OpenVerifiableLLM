@@ -105,8 +105,9 @@ def main():
             result[name] = {"completions": {"chat": complete(model, tokenizer, a.chat_prompt, chat=True)}}
             del model
     ob, fb = (torch.load(models[n], map_location="cpu", weights_only=True) for n in ("original_base", "fork_base"))
-    # lm_head.weight is tied to transformer.wte.weight (load() ties them too), so a state dict holds the
-    # embedding twice. Count each parameter once, or the embedding outweighs every other layer.
+    # Both state dicts are assumed tied: training ties lm_head.weight to transformer.wte.weight and load()
+    # above does the same, so each file stores the embedding twice. Skip lm_head.weight so the embedding
+    # counts once in both norms. Outputs from before this change counted it twice (see simple/README.md).
     keys = [k for k in ob if k != "lm_head.weight"]
     diff = sum(float((ob[k].float() - fb[k].float()).norm() ** 2) for k in keys) ** 0.5
     norm = sum(float(ob[k].float().norm() ** 2) for k in keys) ** 0.5
