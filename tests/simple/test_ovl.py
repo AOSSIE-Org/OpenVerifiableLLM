@@ -478,6 +478,17 @@ class VerifySoundnessTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_verify_accepts_matching_initial_entry(self):
+        write_chain(self.run_dir, [self.base_entry])
+        a = argparse.Namespace(
+            run=str(self.run_dir), data=str(self.data), weights=None,
+            segment=None, random=0, all=False, anchor=None, no_anchor=True,
+        )
+        ovl.cmd_verify(a)
+        report = json.loads((self.run_dir / "local-verifications.jsonl").read_text().splitlines()[-1])
+        self.assertTrue(report["checks"][0]["initialization"])
+        self.assertEqual(report["result"], "PASS")
+
     def test_verify_rejects_forged_initial_kind_control_or_model(self):
         forgeries = [
             {"kind": "final"},
