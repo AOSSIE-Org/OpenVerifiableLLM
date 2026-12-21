@@ -17,47 +17,20 @@ folder `release/simple-run/`. The terms (segment, boundary, chain entry, anchor)
 
 ## 1. Consistency check, without a GPU
 
-Needs Python 3.12 or newer, `git`, `openssl`, `sha256sum` and network access. On macOS,
-`sha256sum` comes with `brew install coreutils` (as `gsha256sum`).
+Run `bash simple/check_release.sh` from a clone of this repository (about 2 minutes). It also checks
+the SHA-256 of `release-hashes.txt` against `anchor.json` and requires both model files, the chain
+and the recipe. The manual commands below skip missing files and do not authenticate the hash list.
 
-### Windows
-
-On Windows, install Python 3.12 or newer and Git for Windows. OpenSSL must also be available on your `PATH`.
-
-Use **Git Bash** to run the verification commands below. Do not run the Bash commands directly in PowerShell or CMD.
-
-If OpenSSL is installed with Git for Windows but is not available in Git Bash, add its directory to `PATH`:
+The manual check needs Python 3.12 or newer, `git`, `openssl`, `sha256sum` and network access. On
+macOS, `sha256sum` comes with `brew install coreutils` (as `gsha256sum`). Download `release/simple-run/`
+without the `ckpt-*.pt` files, then from that folder:
 
 ```bash
-for dir in /mingw64/bin /ucrt64/bin; do
-    if [ -f "$dir/openssl.exe" ]; then
-        export PATH="$dir:$PATH"
-        break
-    fi
-done
-
-command -v openssl
-```
-
-Source revisions and releases that include this change use the `certifi` CA bundle when none of the standard system CA-bundle paths is available.
-
-**Version note:** The published v1.1.0 verifier predates the `certifi` fallback introduced by this change. The Windows manual DigiCert command below can verify a timestamp using `certifi`, but automatic Windows CA-bundle fallback in `ovl.py verify` requires a release containing this change.
-
-The normal verification process checks both DigiCert and FreeTSA timestamps. Do not use `--no-timestamps` unless you intentionally want to skip timestamp verification.
-
-Download `release/simple-run/` without the `ckpt-*.pt` files, then from that folder:
-
-```bash
-pip install huggingface_hub torch numpy "certifi>=2024.2.2"
-
-if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum -c --ignore-missing release-hashes.txt
-elif command -v gsha256sum >/dev/null 2>&1; then
-    gsha256sum -c --ignore-missing release-hashes.txt
-else
-    echo "Install GNU coreutils to verify release hashes." >&2
-fi
-
+# On Linux, add --index-url https://download.pytorch.org/whl/cpu to the torch install: the default
+# download includes CUDA (several GB), and this check needs only the CPU.
+pip install torch
+pip install huggingface_hub numpy
+sha256sum -c --ignore-missing release-hashes.txt   # every downloaded file matches the hash list
 git clone -q --depth 1 --branch v1.1.0 https://github.com/AOSSIE-Org/OpenVerifiableLLM ovl-code
 OVL_DEVICE=cpu python ovl-code/simple/ovl.py verify --run . --weights conversation-model.pt
 # anchor anchor.json: chain head MATCH (38 entries)
@@ -160,6 +133,29 @@ Each verification command should print `Verification: OK` when successful. On Wi
 Runs trained with the current `simple/ovl.py` also stamp every chain entry as it is written. Check those with `python simple/stamp.py RUN --check`.
 
 
+## Check a release file's signature
+
+Download the file and its matching `<file>.sigstore.json` bundle from the same
+[GitHub release](https://github.com/AOSSIE-Org/OpenVerifiableLLM/releases). If the bundle is
+missing, you cannot verify a signature for that file. For source code, use the attached
+`OpenVerifiableLLM-<tag>.tar.gz` archive.
+
+The [signing workflow](../.github/workflows/sign-release.yml) uses the release tag as its
+identity on publication. For the four older releases (v1.0.0, v1.0.1, v1.0.2 and v1.1.0),
+only a manual run from `main` can add missing signatures. For example, when the v1.1.0 bundle
+is available, check it with:
+
+```bash
+pip install sigstore
+sigstore verify github --repository AOSSIE-Org/OpenVerifiableLLM \
+  --cert-identity "https://github.com/AOSSIE-Org/OpenVerifiableLLM/.github/workflows/sign-release.yml@refs/heads/main" \
+  --bundle ovl-23m-chat.gguf.sigstore.json ovl-23m-chat.gguf
+```
+
+For a new release, replace `@refs/heads/main` with `@refs/tags/<tag>` and use the exact tag
+and file names. A signature identifies the workflow that signed those bytes. It does not prove
+how the file was built or that a model matches its training record.
+
 ## What a check proves, and what it relies on
 
 A MATCH means: the published checkpoint k, trained under the published recipe on the published
@@ -175,7 +171,7 @@ A check relies on:
   "this code on this stack produced these weights".
 - **Enough independent checkers.** With N segments, M checkers who each pick one random segment
   catch one forged segment with probability 1 − ((N−1)/N)^M. For N = 37, that is about 110 checks
-  for 95% and 169 for 99%. So far there are 0 independent checks.
+  for 95% and 169 for 99% (proved in [`spec/OVL/Odds.lean`](../spec/OVL/Odds.lean)). So far there are 0 independent checks.
 - **Honest reporting.** A check result is a self-reported line. It is not signed, and nothing proves
   that the checker picked the segment at random. Signed results and segment choice from public
   randomness are on the [roadmap](roadmap.md).
