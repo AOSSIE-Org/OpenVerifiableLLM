@@ -119,6 +119,25 @@ class ChainLinkTests(unittest.TestCase):
         )
         self.assertEqual(ovl.read_chain(self.run), self.chain)
 
+    def test_line_that_is_not_a_json_object_is_reported_with_its_line_number(self):
+        for bad in ("null", "5", "[]", '"text"'):
+            with self.subTest(line=bad):
+                write_chain(self.run, self.chain[:1])
+                with (self.run / "chain.jsonl").open("a") as f:
+                    f.write(bad + "\n")
+                with self.assertRaisesRegex(SystemExit, r"chain\.jsonl: line 2 is not a chain entry"):
+                    ovl.read_chain(self.run)
+
+    def test_entry_missing_index_or_previous_is_reported_with_its_line_number(self):
+        for missing in ("index", "previous"):
+            with self.subTest(missing=missing):
+                write_chain(self.run, self.chain[:1])
+                broken = {k: v for k, v in self.chain[1].items() if k != missing}
+                with (self.run / "chain.jsonl").open("a") as f:
+                    f.write(json.dumps(broken, sort_keys=True) + "\n")
+                with self.assertRaisesRegex(SystemExit, r"chain\.jsonl: line 2 is not a chain entry"):
+                    ovl.read_chain(self.run)
+
 
 class LearningRateTests(unittest.TestCase):
     def test_depends_only_on_step_and_phase(self):
@@ -231,6 +250,11 @@ class WeightsMatchTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.verify(self.states[1])
 
+    def test_other_saved_objects_are_not_a_state_dict(self):
+        for obj in ({"control": {}, "model": self.states[3], "opt": {}}, {}, [torch.zeros(1)]):
+            with self.assertRaisesRegex(SystemExit, "is not a model state dict"):
+                self.verify(obj)
+
     def test_base_weights_match_although_transition_repeats_them(self):
         # The phase change records the base model's digest again, so the last match is the transition.
         kinds = ("initial", "progress", "base", "transition", "final")
@@ -274,6 +298,16 @@ class WeightsMatchTests(unittest.TestCase):
         report = json.loads((self.run / "local-verifications.jsonl").read_text().splitlines()[-1])
         self.assertEqual(report["result"], "FAIL")
         self.assertIsNone(report["checks"][0]["chain_entry"])
+
+    def test_bad_segment_or_random_fails_before_any_check(self):
+        chain = ovl.read_chain(self.run)  # 4 entries, so segments 0..2
+        for n, segment, random, error in ((4, [3], 0, r"valid segments are 0\.\.2"), (4, [-1], 0, "--segment out of range"),
+                                          (1, [0], 0, "this chain has no segments"), (4, [0], -1, "--random must not")):
+            write_chain(self.run, chain[:n])
+            a = argparse.Namespace(run=str(self.run), data=str(self.run / "no-data"), weights=None, segment=segment,
+                                   random=random, all=False, anchor=None, no_anchor=True)
+            with self.assertRaisesRegex(SystemExit, error):
+                ovl.cmd_verify(a)
 
 
 class TrainResumeTests(unittest.TestCase):
@@ -390,10 +424,15 @@ class ForkBoundaryTests(unittest.TestCase):
         self.run = self.root / "run"
         self.run.mkdir()
         self.chain = fake_chain([("initial", tiny_state(0)), ("progress", tiny_state(1))])
+        self.chain[0]["recipe"] = hashlib.sha256(json.dumps(ovl.RECIPE, sort_keys=True).encode()).hexdigest()
+        self.chain[0]["data"] = {p: hashlib.sha256(b"{}").hexdigest() for p in ("wikipedia", "conversation")}
+        self.chain[1]["previous"] = link(self.chain[0])
         write_chain(self.run, self.chain)
         (self.run / "recipe.json").write_text("{}")
         self.data = self.root / "data"
-        (self.data / "wikipedia").mkdir(parents=True)
+        for phase in ("wikipedia", "conversation"):
+            (self.data / phase).mkdir(parents=True)
+            (self.data / phase / "stream.json").write_text("{}")
         doc = {"identity": ["wikipedia", "42"], "target_start": 10, "targets": 3}
         (self.data / "wikipedia" / "documents.jsonl").write_text(json.dumps(doc) + "\n")
         for k in range(2):
@@ -449,6 +488,65 @@ class ForkBoundaryTests(unittest.TestCase):
             ovl.cmd_fork(self.args(0))
         self.assertFalse(Path(self.args(0).out).exists())
 
+    def test_other_prepared_data_fails_before_creating_output(self):
+        (self.data / "wikipedia" / "stream.json").write_text('{"targets": 1}')
+        with self.assertRaisesRegex(SystemExit, "prepared data differs"):
+            ovl.cmd_fork(self.args(0))
+        self.assertFalse(Path(self.args(0).out).exists())
+
+    def test_other_recipe_fails_before_creating_output(self):
+        self.chain[0]["recipe"] = "0" * 64
+        self.chain[1]["previous"] = link(self.chain[0])
+        write_chain(self.run, self.chain)
+        with self.assertRaisesRegex(SystemExit, "RECIPE differs"):
+            ovl.cmd_fork(self.args(0))
+        self.assertFalse(Path(self.args(0).out).exists())
+
+
+    def test_fork_preserves_inherited_receipts_and_stamps_new_entry(self):
+        source_timestamps = self.run / "timestamps"
+        source_timestamps.mkdir()
+        expected = {}
+
+        for i in range(2):
+            for name in ovl.stamp.TSA:
+                filename = f"entry-{i:05d}.{name}.tsr"
+                payload = f"original-{i}-{name}".encode()
+                (source_timestamps / filename).write_bytes(payload)
+                expected[filename] = payload
+
+        def fake_stamp_entry(run, entry):
+            self.assertEqual(entry["index"], 2)
+            target_dir = Path(run) / "timestamps"
+            target_dir.mkdir(exist_ok=True)
+            for name in ovl.stamp.TSA:
+                filename = f"entry-00002.{name}.tsr"
+                (target_dir / filename).write_bytes(f"new-{name}".encode())
+
+        with mock.patch.object(ovl, "TIMESTAMP", True), \
+             mock.patch.object(ovl.stamp, "stamp_entry",
+                               side_effect=fake_stamp_entry) as stamp_entry:
+            ovl.cmd_fork(self.args(1))
+
+        stamp_entry.assert_called_once()
+        output_timestamps = self.root / "fork-1" / "timestamps"
+
+        for filename, payload in expected.items():
+            self.assertEqual((output_timestamps / filename).read_bytes(), payload)
+
+        for name in ovl.stamp.TSA:
+            self.assertTrue((output_timestamps / f"entry-00002.{name}.tsr").is_file())
+
+    def test_fork_does_not_copy_missing_source_timestamps(self):
+        args = self.args(1)
+
+        with mock.patch.object(ovl, "TIMESTAMP", True), \
+             mock.patch.object(ovl.stamp, "stamp_entry") as stamp_entry:
+            ovl.cmd_fork(args)
+
+        stamp_entry.assert_called_once()
+        self.assertEqual(stamp_entry.call_args.args[1]["index"], 2)
+        self.assertFalse((Path(args.out) / "timestamps").exists())
 
 class ForkExclusionVerificationTests(unittest.TestCase):
     def setUp(self):
