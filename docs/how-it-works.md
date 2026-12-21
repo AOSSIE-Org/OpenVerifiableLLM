@@ -97,8 +97,10 @@ result, whatever the GPU. Entry 0's model digest starts with `2b167bcb407f94ac`.
 | macOS, Apple M5 | 2.8.0, 2.14.0 | `NO AVX`, `DEFAULT` | `5fd99716ab296a28` | MISMATCH |
 
 A MISMATCH in this table means that machine regenerates different starting weights, not that entry 0
-is wrong, and `verify` still reports it as a failure. The first operation that differs is tracked in
-#438. To add a row, run this from the repository root with `OVL_DEVICE=cpu`:
+is wrong, and `verify` still reports it as a failure. On the Linux and Windows setups the difference
+starts in torch's CPU `normal_`, whose `log`, `sin` and `cos` round differently on each CPU path and
+compiler (issue #438). Machines not in the table haven't been tested, including x86-64 CPUs with
+AVX-512. To add a row, run this from the repository root with `OVL_DEVICE=cpu`:
 
 ```sh
 python -c "import sys; sys.path.insert(0, 'simple'); import torch, ovl; m, _ = ovl.fresh(); print(torch.__version__, torch.backends.cpu.get_cpu_capability(), ovl.model_digest(m.state_dict())[:16])"
