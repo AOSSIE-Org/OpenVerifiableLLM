@@ -6,8 +6,8 @@ import json
 import os
 import sys
 import tempfile
+import errno
 import unittest
-from unittest.mock import MagicMock, patch
 from pathlib import Path
 from unittest import mock
 
@@ -452,40 +452,55 @@ class ForkBoundaryTests(unittest.TestCase):
 
 
 class TrainLockTests(unittest.TestCase):
+    @unittest.skipUnless(ovl.fcntl, "requires POSIX fcntl locking")
     def test_second_train_exits_when_folder_locked(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "run"
             out.mkdir()
-            lock_path = out / ".train.lock"
-            f = lock_path.open("a+")
-            if ovl.fcntl:
-                ovl.fcntl.flock(f.fileno(), ovl.fcntl.LOCK_EX | ovl.fcntl.LOCK_NB)
-            try:
-                args = argparse.Namespace(data="fake_data", out=str(out))
-                if ovl.fcntl:
+            with (out / ".train.lock").open("a+") as held:
+                ovl.fcntl.flock(held.fileno(), ovl.fcntl.LOCK_EX | ovl.fcntl.LOCK_NB)
+                try:
+                    args = argparse.Namespace(data="fake_data", out=str(out))
                     with self.assertRaisesRegex(SystemExit, f"another train is using {out}"):
                         ovl.cmd_train(args)
                     self.assertFalse((out / "recipe.json").exists())
                     self.assertFalse((out / "chain.jsonl").exists())
-            finally:
-                if ovl.fcntl:
-                    ovl.fcntl.flock(f.fileno(), ovl.fcntl.LOCK_UN)
-                f.close()
+                finally:
+                    ovl.fcntl.flock(held.fileno(), ovl.fcntl.LOCK_UN)
 
-    def test_train_lock_windows_fallback_creates_lock_file(self):
+    @unittest.skipUnless(ovl.fcntl, "requires POSIX fcntl locking")
+    def test_non_contention_flock_error_is_reraised(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "run"
             args = argparse.Namespace(data="fake_data", out=str(out))
-            orig_fcntl = ovl.fcntl
-            try:
-                ovl.fcntl = None
-                with patch.object(ovl, "run_phases", return_value=None), \
-                     patch.object(ovl, "fresh", return_value=(MagicMock(), MagicMock())):
+            with mock.patch.object(ovl.fcntl, "flock", side_effect=OSError(errno.ENOLCK, "no locks")):
+                with self.assertRaises(OSError) as cm:
                     ovl.cmd_train(args)
-                self.assertTrue((out / ".train.lock").exists())
-                self.assertTrue((out / "recipe.json").exists())
-            finally:
-                ovl.fcntl = orig_fcntl
+            self.assertEqual(cm.exception.errno, errno.ENOLCK)
+            self.assertFalse((out / "recipe.json").exists())
+
+    @unittest.skipUnless(ovl.fcntl, "requires POSIX fcntl locking")
+    def test_second_train_allowed_after_first_releases_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "run"
+            args = argparse.Namespace(data="fake_data", out=str(out))
+            with mock.patch.object(ovl, "run_phases", return_value=None), \
+                 mock.patch.object(ovl, "fresh", return_value=(mock.MagicMock(), mock.MagicMock())):
+                ovl.cmd_train(args)
+                ovl.cmd_train(args)
+            self.assertTrue((out / "recipe.json").exists())
+
+    def test_windows_fallback_runs_without_locking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "run"
+            args = argparse.Namespace(data="fake_data", out=str(out))
+            with mock.patch.object(ovl, "fcntl", None), \
+                 mock.patch.object(ovl, "run_phases", return_value=None), \
+                 mock.patch.object(ovl, "fresh", return_value=(mock.MagicMock(), mock.MagicMock())):
+                ovl.cmd_train(args)
+            # Without fcntl, .train.lock is only a marker file; no exclusion is enforced on Windows.
+            self.assertTrue((out / ".train.lock").exists())
+            self.assertTrue((out / "recipe.json").exists())
 
 
 if __name__ == "__main__":
