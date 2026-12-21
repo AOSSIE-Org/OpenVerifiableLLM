@@ -8,6 +8,8 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "simple" / "check_release.sh"
+# On macOS /bin/bash is always 3.2, even when a newer bash comes first on PATH.
+BASH = "/bin/bash" if os.path.exists("/bin/bash") else shutil.which("bash")
 
 # Logs its arguments. `-m venv DIR` puts a copy in DIR; installing torch fails while $FAKE_FAIL is
 # set; the download step (`python - ...`) exits 7, which ends the script right after the install.
@@ -21,7 +23,7 @@ esac
 """
 
 
-@unittest.skipIf(sys.platform == "win32" or not shutil.which("bash"), "needs bash")
+@unittest.skipIf(sys.platform == "win32" or not BASH, "needs bash")
 class CheckReleaseInstall(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -43,7 +45,7 @@ class CheckReleaseInstall(unittest.TestCase):
         log.write_text("")
         env = {**os.environ, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "FAKE_LOG": str(log), "FAKE_FAIL": fail}
         env.pop("OVL_PYTHON", None)
-        r = subprocess.run(["bash", str(SCRIPT), str(self.dir / "work")], env=env, capture_output=True, text=True)
+        r = subprocess.run([BASH, str(SCRIPT), str(self.dir / "work")], env=env, capture_output=True, text=True)
         return r.returncode, r.stderr, [x for x in log.read_text().splitlines() if x.startswith("-m pip install")]
 
     def test_macos_installs_torch_without_an_index(self):
