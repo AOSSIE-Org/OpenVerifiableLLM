@@ -1,8 +1,11 @@
 """Public randomness from the drand quicknet beacon. A round's randomness is the SHA-256 of its BLS
 signature, which can be checked offline against the network's public key (needs py_ecc).
 
-  python simple/beacon.py ROUND [--require-bls]
+  python simple/beacon.py ROUND [--allow-unverified]
   python simple/beacon.py --at UNIX_TIME
+
+A round that assigns a check must have its signature verified, so without py_ecc a round is refused
+unless the caller allows an unverified one, which is only for looking at a round.
 """
 import argparse
 import hashlib
@@ -38,9 +41,9 @@ def round_time(r):
     return GENESIS + (r - 1) * PERIOD
 
 
-def verify_round(r, signature_hex, require_bls=False):
-    """(randomness, bls_verified) for round r. Without py_ecc the signature can't be checked:
-    bls_verified is False, or RuntimeError if require_bls is set."""
+def verify_round(r, signature_hex, require_bls=True):
+    """(randomness, bls_verified) for round r. Without py_ecc the signature can't be checked: this
+    raises RuntimeError, or returns bls_verified False if require_bls=False."""
     round_time(r)
     sig = bytes.fromhex(signature_hex)
     if len(sig) != 48:
@@ -70,7 +73,7 @@ def verify_round(r, signature_hex, require_bls=False):
     return rand, True
 
 
-def fetch_round(r, relays=RELAYS, timeout=20, require_bls=False):
+def fetch_round(r, relays=RELAYS, timeout=20, require_bls=True):
     """Round r from the first relay whose answer passes verify_round; a relay that answers another
     round or a signature that fails the check is skipped."""
     round_time(r)
@@ -96,7 +99,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("round", nargs="?", type=int)
     p.add_argument("--at", type=float, help="print the round current at this unix time instead")
-    p.add_argument("--require-bls", action="store_true", help="fail unless the BLS signature was checked")
+    p.add_argument("--allow-unverified", action="store_true",
+                   help="without py_ecc, print the round with bls_verified false instead of failing; never assign a check with it")
     a = p.parse_args(argv)
     if a.at is not None:
         print(json.dumps({"round_at": round_at(a.at), "next_round": next_round(a.at)}))
@@ -104,7 +108,7 @@ def main(argv=None):
     if a.round is None:
         p.error("give a ROUND or --at")
     try:
-        got = fetch_round(a.round, require_bls=a.require_bls)
+        got = fetch_round(a.round, require_bls=not a.allow_unverified)
     except (ValueError, OSError, RuntimeError) as e:
         print(f"round {a.round}: INVALID ({e})", file=sys.stderr)
         return 1

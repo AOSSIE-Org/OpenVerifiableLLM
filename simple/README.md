@@ -10,6 +10,7 @@ see [verify](../docs/verify.md).
 
 | I want to… | Run | Needs |
 |---|---|---|
+| Check the release in one command (download, hashes, record, weights) | `bash simple/check_release.sh` | any CPU, ~2 minutes |
 | Check the released weights and record | `python simple/ovl.py verify --run RUN --weights RUN/conversation-model.pt` | any CPU |
 | Check one training segment of the release | `bash simple/verify_segment.sh` | RTX 5090 |
 | Do that in one click on a fresh pod | the RunPod template in [`checker_template.md`](checker_template.md), which runs [`checker_pod.sh`](checker_pod.sh) | RTX 5090 pod |
@@ -21,7 +22,7 @@ see [verify](../docs/verify.md).
 | Remove documents from a run and retrain | `python simple/ovl.py fork ...`, then `loo_eval.py` | RTX 5090 |
 | Estimate the cost of a bigger model | `python simple/bench_sizes.py --data PREP` | RTX 5090 |
 | Run the model in Ollama | `ollama run ryoari/openverifiablellm`, or build it yourself ([below](#run-the-model-in-ollama)) | any CPU |
-| Sign or verify a check receipt | `python simple/receipt.py verify RECEIPT.json --anchor RUN/anchor.json --rounds ROUNDS.json` | any CPU |
+| Sign or verify a check receipt ([example](#check-receipts)) | `python simple/receipt.py verify RECEIPT.json --anchor RUN/anchor.json --rounds ROUNDS.json` | any CPU |
 | List every registered check of a release | `python simple/checkers.py ledger --anchor RUN/anchor.json --rounds ROUNDS.json --receipts DIR` | any CPU |
 
 `RUN` is a run directory (`chain.jsonl`, `recipe.json`, models, `ckpt-*.pt`). `PREP` is the prepared
@@ -32,9 +33,20 @@ On a CPU, set `OVL_DEVICE=cpu`.
 `fork --at K` requires an existing, nonnegative boundary index in the source chain.
 Out-of-range indices are rejected before creating the fork output directory.
 
+If a fork excludes every remaining Wikipedia document, resuming `train` still records a
+`base` boundary and writes `base-model.pt` before conversation training. This boundary keeps
+the fork's model, optimizer and control unchanged: no Wikipedia update is needed. Resuming
+from the saved base continues to conversation training without writing another base boundary.
+Replay also supports older forks whose next recorded boundary is the conversation transition
+instead of a base; the recorded control and state digests must still match exactly.
+
 `loo_eval.py --controls N` requires a positive count no larger than the eligible
 control-document pool. Invalid counts fail before model loading; evaluation never
 silently reduces the requested sample size.
+
+`loo_eval.py --prompt` sets the completions of the base models and `--chat-prompt`
+the question asked to the conversation models. Both default to prompts about the
+removed 3I/ATLAS articles, so pass your own when a fork removes other pages.
 
 ## Files
 
@@ -43,12 +55,13 @@ silently reduces the requested sample size.
 | [`ovl.py`](ovl.py) | The loop. Commands: `train` (re-running it with the same `--out` resumes, after checking that the recipe and the prepared data are the ones entry 0 recorded), `verify` (`--weights`, `--segment`, `--random`, `--all`, `--data`; it needs the run's `anchor.json` and its two timestamps, or `--anchor FILE`; `--no-anchor` and `--no-timestamps` are only for a run that hasn't been anchored yet), `fork`, `chat`, `bench` |
 | [`model.py`](model.py), [`data.py`](data.py) | The GPT model, and the token ids, batch layout and seeding shared with the data preparation (copied unchanged from commit `3f882ad`) |
 | [`stamp.py`](stamp.py) | RFC 3161 timestamps (FreeTSA and DigiCert) for each chain entry while training runs; `--check` verifies them. `OVL_TIMESTAMP=0` turns stamping off |
+| [`check_release.sh`](check_release.sh) | The laptop check in one command: a CPU-only Python environment, the release without its checkpoints, the hash list, then `ovl.py verify` |
 | [`verify_segment.sh`](verify_segment.sh) | Downloads the release's data, record and the needed checkpoints, then checks `K` random segments (or `SEGMENTS="7 8"`) |
 | [`checker_pod.sh`](checker_pod.sh) | One-click check for a fresh RTX 5090 pod: fetches the release code at a pinned revision, runs `verify_segment.sh`, prints one result line to share |
 | [`receipt.py`](receipt.py) | Check receipts (roadmap item 6): `keygen`, `derive` the segments a drand round, the release and the checker's key give, `sign` the result from a `verify` report, and `verify` a receipt (`--position P` for a check in a campaign). VALID means the round's signature matches a rounds file you supply. A receipt alone doesn't show that the checker didn't try rounds or keys until one drew the segment they wanted; a registered check does |
 | [`checkers.py`](checkers.py) | [Registered checks](../docs/verify.md#registered-checks): `register` a key and m checks by a pull request, whose merge time picks the drand round. `ledger` lists every registered check, reported or not, and bounds the forged segments the independent MATCHes could miss. `campaign` opens a campaign, in which independent checks stop drawing the same segments, and `plan` says how many checks a bound needs |
 | [`checker_template.md`](checker_template.md) | The description and start command of the public RunPod template |
-| [`beacon.py`](beacon.py) | drand quicknet rounds for roadmap item 6: maps rounds to times, fetches a round, and checks its BLS signature offline when `py_ecc` is installed (`--require-bls` fails without it) |
+| [`beacon.py`](beacon.py) | drand quicknet rounds for roadmap item 6: maps rounds to times, fetches a round and checks its BLS signature offline with `py_ecc`. Without `py_ecc` it refuses the round ([below](#drand-rounds)) |
 | [`run_full.sh`](run_full.sh) | Whole production loop on one pod: bench, train, spot-check segments, chat sample. Re-running resumes |
 | [`follow.sh`](follow.sh) | Runs on a second pod during training: mirrors every checkpoint off the training pod and checks each segment as it closes |
 | [`fetch.sh`](fetch.sh) | Parallel ranged downloads from the release dataset; sourced by the other scripts |
@@ -64,12 +77,102 @@ silently reduces the requested sample size.
 
 - Python 3.12, PyTorch and NumPy. `chat` and `loo_eval.py` also need `tokenizers==0.23.2`, and
   `export_gguf.py` needs `gguf`. The shell scripts install what they need. For development, use the
-  hash-locked environment in [CONTRIBUTING.md](../CONTRIBUTING.md#development-setup).
+  hash-locked environment in [README.md](../README.md#setup).
 - Bit-exact training and segment checks: an RTX 5090 with the image
   `runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404` (PyTorch 2.8.0, CUDA 12.8). Other GPU
   architectures don't reproduce the bits; see [hardware](../docs/how-it-works.md#results).
 
 Tests: `OVL_DEVICE=cpu OVL_TIMESTAMP=0 python -m pytest tests`.
+
+## Check receipts
+
+A check receipt says which segments a drand round drew for one checker's key, and whether each
+replayed as MATCH or MISMATCH. The checker signs it with that key. `receipt.py verify` checks the
+receipt, not the release: VALID means the key signed it, the segments are the ones the round draws
+for that key, and the round's signature is the one in your rounds file. **A VALID receipt can report
+a MISMATCH**, so read its `results`.
+
+Take the rounds file from drand, not from the receipt. Ask two relays run by different operators for
+the round the receipt names (`52db9ba7…e971` is drand's quicknet chain) and compare:
+
+```bash
+Q=52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971
+curl -s https://api.drand.sh/$Q/public/33803213         # League of Entropy
+curl -s https://drand.cloudflare.com/$Q/public/33803213  # Cloudflare
+```
+
+Both print the same `signature`. Write it to `rounds.json`:
+
+```json
+{"33803213": "96e8f240423fbf4413bc2b4307c21997415c54fcd4a41e7bb0737725f983677179567037f503ddea716ada317e63a845"}
+```
+
+`verify` compares only this string; it does not check drand's BLS signature.
+
+The example below uses a throwaway key and two report lines written by hand, in the format
+`ovl.py verify` appends to `local-verifications.jsonl`: in `match.jsonl` the drawn segment matched,
+in `mismatch.jsonl` it did not. It is not a check of the release. Hashes are shortened, and the
+JSON is shown more compactly than the commands print it.
+
+```text
+$ python simple/receipt.py keygen --out checker.key
+{"key_fp": "e78c138f…3627", "public_key": "9f1b69ca…2ec7"}
+$ python simple/receipt.py derive --anchor RUN/anchor.json --key-fp e78c138f…3627 --round 33803213 --signature 96e8f240…a845
+{"round": 33803213, "j": 1, "segments": [13]}
+$ python simple/receipt.py sign --key checker.key --anchor RUN/anchor.json --round 33803213 --signature 96e8f240…a845 --report match.jsonl --out receipt-match.json
+$ python simple/receipt.py sign --key checker.key --anchor RUN/anchor.json --round 33803213 --signature 96e8f240…a845 --report mismatch.jsonl --out receipt-mismatch.json
+$ python simple/receipt.py verify receipt-match.json --anchor RUN/anchor.json --rounds rounds.json
+{
+  "verdict": "VALID",
+  "checker_key_fp": "e78c138f…3627",
+  "round": 33803213,
+  "j": 1,
+  "results": [{"outcome": "MATCH", "segment": [13, 14]}],
+  "envelope_id": "814498b4…1475"
+}
+$ python simple/receipt.py verify receipt-mismatch.json --anchor RUN/anchor.json --rounds rounds.json
+{
+  "verdict": "VALID",
+  "checker_key_fp": "e78c138f…3627",
+  "round": 33803213,
+  "j": 1,
+  "results": [{"outcome": "MISMATCH", "segment": [13, 14]}],
+  "envelope_id": "06474ff9…382f"
+}
+```
+
+Both exit with status 0. With another signature for round 33803213 in the rounds file, `verify` prints
+`FAIL: the signature for round 33803213 differs from the rounds file` and exits with 1; without a
+rounds file, `FAIL: round 33803213 is not in the rounds file (pass --rounds, or --allow-unverified-beacon)`.
+## drand rounds
+
+A check is assigned from a [drand](https://drand.love) quicknet round: its randomness is the SHA-256
+of the round's BLS signature. `beacon.py` fetches a round from a relay and checks that signature
+against quicknet's public key with `py_ecc`, so no relay has to be trusted:
+
+```text
+$ python simple/beacon.py --at 1794213000
+{"round_at": 33803212, "next_round": 33803213}
+$ python simple/beacon.py 33803213
+{"round": 33803213, "signature": "96e8f240…a845", "randomness": "ce27d409…652e", "bls_verified": true}
+```
+
+Without `py_ecc` (it is in `requirements/preparation.lock`), the signature can't be checked, so
+`beacon.py` and `verify_round()` refuse the round:
+
+```text
+$ python simple/beacon.py 33803213
+round 33803213: INVALID (py_ecc is needed to check the BLS signature)
+$ python simple/beacon.py 33803213 --allow-unverified
+{"round": 33803213, "signature": "96e8f240…a845", "randomness": "ce27d409…652e", "bls_verified": false}
+```
+
+`--allow-unverified` (`require_bls=False`) is only for looking at a round. Code that assigns a check
+from a round keeps the default, which fails unless `bls_verified` is true.
+
+The tests need no network. `tests/simple/test_beacon.py` holds round 33803213's real signature,
+the same signature plus a point of order 3 (on the curve but outside the prime-order subgroup), and
+the signature of round 33803214. Only the first verifies for round 33803213.
 
 ## Run the model in Ollama
 

@@ -144,6 +144,13 @@ def test_cli_keygen_derive_sign_verify(tmp_path, capsys):
     assert receipt.main([*sign, str(out)]) == 0
     assert receipt.main(["verify", str(out), "--anchor", str(ANCHOR), "--rounds", str(rounds)]) == 0
     assert json.loads(capsys.readouterr().out)["verdict"] == "VALID"
+    # A valid receipt can report a failed replay: verify still says VALID and exits 0, as simple/README.md shows.
+    failed = tmp_path / "receipt-mismatch.json"
+    assert receipt.main(["sign", "--key", str(tmp_path / "checker.key"),
+                         "--report", str(report(tmp_path, segments, match=False)), *args, "--out", str(failed)]) == 0
+    assert receipt.main(["verify", str(failed), "--anchor", str(ANCHOR), "--rounds", str(rounds)]) == 0
+    got = json.loads(capsys.readouterr().out)
+    assert (got["verdict"], [r["outcome"] for r in got["results"]]) == ("VALID", ["MISMATCH"])
     for name in ("checker.key", "checker.key.pub"):  # keygen never overwrites a key, even if its other half is gone
         assert receipt.main(["keygen", "--out", str(tmp_path / "checker.key")]) == 1
         (tmp_path / name).rename(tmp_path / f"{name}.moved")

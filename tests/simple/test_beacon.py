@@ -44,16 +44,22 @@ def test_fetch_skips_a_relay_that_answers_another_round_or_a_bad_signature():
     assert (got["signature"], got["randomness"]) == (SIG, RAND)
 
 
-def test_without_py_ecc_the_signature_counts_as_unchecked(monkeypatch):
+def test_without_py_ecc_a_round_is_refused_unless_unverified_is_allowed(monkeypatch, capsys):
     monkeypatch.setitem(sys.modules, "py_ecc.bls.hash_to_curve", None)  # makes the import fail
-    assert beacon.verify_round(ROUND, SIG) == (bytes.fromhex(RAND), False)
     with pytest.raises(RuntimeError, match="py_ecc is needed"):
-        beacon.verify_round(ROUND, SIG, require_bls=True)
+        beacon.verify_round(ROUND, SIG)
+    assert beacon.verify_round(ROUND, SIG, require_bls=False) == (bytes.fromhex(RAND), False)
+    answer = json.dumps({"round": ROUND, "signature": SIG}).encode()
+    with mock.patch("urllib.request.urlopen", lambda url, timeout: io.BytesIO(answer)):
+        assert beacon.main([str(ROUND)]) == 1
+        assert "py_ecc is needed" in capsys.readouterr().err
+        assert beacon.main([str(ROUND), "--allow-unverified"]) == 0
+        assert json.loads(capsys.readouterr().out)["bls_verified"] is False
 
 
 def test_bls_accepts_the_real_signature_and_rejects_one_outside_the_subgroup():
-    assert beacon.verify_round(ROUND, SIG, require_bls=True) == (bytes.fromhex(RAND), True)
+    assert beacon.verify_round(ROUND, SIG) == (bytes.fromhex(RAND), True)
     with pytest.raises(ValueError, match="subgroup"):
-        beacon.verify_round(ROUND, FORGED, require_bls=True)
+        beacon.verify_round(ROUND, FORGED)
     with pytest.raises(ValueError, match="does not verify"):  # a real signature, for the next round
-        beacon.verify_round(ROUND, SIG_NEXT_ROUND, require_bls=True)
+        beacon.verify_round(ROUND, SIG_NEXT_ROUND)

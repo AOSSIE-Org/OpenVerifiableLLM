@@ -18,12 +18,19 @@ folder `release/simple-run/`. The terms (segment, boundary, chain entry, anchor)
 
 ## 1. Consistency check, without a GPU
 
-Needs Python 3.12 or newer, `git`, `openssl`, `sha256sum` and network access. On macOS,
-`sha256sum` comes with `brew install coreutils` (as `gsha256sum`). Download `release/simple-run/`
+Run `bash simple/check_release.sh` from a clone of this repository (about 2 minutes). It also checks
+the SHA-256 of `release-hashes.txt` against `anchor.json` and requires both model files, the chain
+and the recipe. The manual commands below skip missing files and do not authenticate the hash list.
+
+The manual check needs Python 3.12 or newer, `git`, `openssl`, `sha256sum` and network access. On
+macOS, `sha256sum` comes with `brew install coreutils` (as `gsha256sum`). Download `release/simple-run/`
 without the `ckpt-*.pt` files, then from that folder:
 
 ```bash
-pip install huggingface_hub torch numpy
+# On Linux, add --index-url https://download.pytorch.org/whl/cpu to the torch install: the default
+# download includes CUDA (several GB), and this check needs only the CPU.
+pip install torch
+pip install huggingface_hub numpy
 sha256sum -c --ignore-missing release-hashes.txt   # every downloaded file matches the hash list
 git clone -q --depth 1 --branch v1.1.0 https://github.com/AOSSIE-Org/OpenVerifiableLLM ovl-code
 OVL_DEVICE=cpu python ovl-code/simple/ovl.py verify --run . --weights conversation-model.pt
@@ -116,6 +123,29 @@ openssl ts -verify -in anchor.freetsa.tsr -data anchor.json -CAfile cacert.pem -
 Each prints `Verification: OK`. Runs trained with the current `simple/ovl.py` also stamp every chain
 entry as it is written. Check those with `python simple/stamp.py RUN --check`.
 
+## Check a release file's signature
+
+Download the file and its matching `<file>.sigstore.json` bundle from the same
+[GitHub release](https://github.com/AOSSIE-Org/OpenVerifiableLLM/releases). If the bundle is
+missing, you cannot verify a signature for that file. For source code, use the attached
+`OpenVerifiableLLM-<tag>.tar.gz` archive.
+
+The [signing workflow](../.github/workflows/sign-release.yml) uses the release tag as its
+identity on publication. For the four older releases (v1.0.0, v1.0.1, v1.0.2 and v1.1.0),
+only a manual run from `main` can add missing signatures. For example, when the v1.1.0 bundle
+is available, check it with:
+
+```bash
+pip install sigstore
+sigstore verify github --repository AOSSIE-Org/OpenVerifiableLLM \
+  --cert-identity "https://github.com/AOSSIE-Org/OpenVerifiableLLM/.github/workflows/sign-release.yml@refs/heads/main" \
+  --bundle ovl-23m-chat.gguf.sigstore.json ovl-23m-chat.gguf
+```
+
+For a new release, replace `@refs/heads/main` with `@refs/tags/<tag>` and use the exact tag
+and file names. A signature identifies the workflow that signed those bytes. It does not prove
+how the file was built or that a model matches its training record.
+
 ## What a check proves, and what it relies on
 
 A MATCH means: the published checkpoint k, trained under the published recipe on the published
@@ -131,7 +161,7 @@ A check relies on:
   "this code on this stack produced these weights".
 - **Enough independent checkers.** With N segments, M checkers who each pick one random segment
   catch one forged segment with probability 1 − ((N−1)/N)^M. For N = 37, that is about 110 checks
-  for 95% and 169 for 99%. So far there are 0 independent checks.
+  for 95% and 169 for 99% (proved in [`spec/OVL/Odds.lean`](../spec/OVL/Odds.lean)). So far there are 0 independent checks.
 - **Honest reporting.** A check result is a self-reported line. It is not signed, and nothing proves
   that the checker picked the segment at random. A [registered check](#registered-checks) is signed,
   and public randomness picks its segment.
@@ -157,7 +187,7 @@ python simple/checkers.py register --key ~/.ovl/checker.key --anchor anchor.json
 # 2. Once it is merged, the ledger gives your round R. It starts after the merge, so nobody knew it then
 git pull
 python simple/checkers.py ledger --anchor anchor.json
-python simple/beacon.py R --require-bls      # put the signature in rounds.json: {"R": "SIGNATURE"}
+python simple/beacon.py R                    # put the signature in rounds.json: {"R": "SIGNATURE"}
 # 3. The ledger now gives your segment S. Recompute it on an RTX 5090, as in section 3
 python simple/checkers.py ledger --anchor anchor.json --rounds rounds.json
 SEGMENTS="S" bash simple/verify_segment.sh
@@ -173,12 +203,15 @@ without a receipt as MISSING, with its segment, so a result can't be dropped uns
 To read the ledger, put the receipts in a folder and name the keys you count as independent people:
 
 ```bash
-python simple/checkers.py ledger --anchor anchor.json --rounds rounds.json --receipts DIR --independent KEY_FP --require-bls
+python simple/checkers.py ledger --anchor anchor.json --rounds rounds.json --receipts DIR --independent KEY_FP
 ```
 
-It lists every registered check with its status. `max_forged_segments` means: if more segments than
-that were forged, those people's checks would have caught one with at least 95% probability. The ledger
-relies on GitHub for the merge time, and on you for who is independent.
+It lists every registered check with its status. The verdict is CLEAN only if every check of those
+keys matched and every round's BLS signature was checked. Without `py_ecc` the ledger stops;
+`--allow-unverified-beacon` lists the checks anyway, with the verdict UNVERIFIED_BEACON instead of
+CLEAN. `max_forged_segments` means: if more segments than that were forged, those people's checks
+would have caught one with at least 95% probability. The ledger relies on GitHub for the merge time,
+and on you for who is independent.
 
 **Campaigns.** Checks drawn one by one often hit the same segment, which is why one forged segment in 37
 takes 110 of them to catch with 95% probability. In a campaign it takes 36, because the checks share one

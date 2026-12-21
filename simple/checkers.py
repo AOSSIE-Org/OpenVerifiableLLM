@@ -23,6 +23,10 @@ Rules:
   MISSING after it, listed with its segments.
 - A receipt counts only if `receipt.py verify` finds it VALID, its key is registered for this
   release, and its round, j and k are the registered ones.
+- Verdict: DISPUTED if a check is MISMATCH or CONFLICT; INCOMPLETE while a check of an independent
+  key is open, a round is missing, or no such check matched; UNVERIFIED_BEACON if every one matched
+  but a round's BLS signature was not checked (only with --allow-unverified-beacon, without py_ecc);
+  otherwise CLEAN.
 
 Campaign (optional, one per release): a maintainer writes checkers/campaigns/ANCHOR_SHA256.json with
 `campaign` and merges it, alone, before its close time. Every registration merged after the campaign
@@ -192,7 +196,7 @@ def checks_needed(n, forged, alpha=0.05, k=1):
     return independent, campaign
 
 
-def ledger(anchor_path, regs, receipts, rounds, now, independent=(), alpha=0.05, require_bls=False, campaign=None):
+def ledger(anchor_path, regs, receipts, rounds, now, independent=(), alpha=0.05, require_bls=True, campaign=None):
     """Every registered check of this release with its status, a verdict, and the bound from the
     MATCH checks of the keys you count as independent. receipts: (name, JSON bytes) pairs. campaign:
     this release's entry from registry()'s campaigns, if any."""
@@ -273,7 +277,8 @@ def ledger(anchor_path, regs, receipts, rounds, now, independent=(), alpha=0.05,
                     "independent": fp in independent, "checks": checks})
     if covered:
         draws.append(len(covered))
-    verdict = "DISPUTED" if disputed else "INCOMPLETE" if open_independent or needed or not draws else "CLEAN"
+    verdict = ("DISPUTED" if disputed else "INCOMPLETE" if open_independent or needed or not draws
+               else "UNVERIFIED_BEACON" if not all(bls) else "CLEAN")
     return {"release": release, "segments": n, "now": now, "verdict": verdict,
             "campaign": None if close is None else {"close": close, "round": round_for(close), "pr": campaign["pr"],
                                                     "positions": slot},
@@ -296,13 +301,14 @@ def main(argv=None):
     c.add_argument("--dir", default="checkers")
     g = sub.add_parser("ledger", help="every registered check of a release and its status")
     g.add_argument("--anchor", required=True)
-    g.add_argument("--rounds", help='JSON {"round": "signature hex"}; see beacon.py ROUND --require-bls')
+    g.add_argument("--rounds", help='JSON {"round": "signature hex"}; see beacon.py ROUND')
     g.add_argument("--receipts", help="directory of receipt .json files")
     g.add_argument("--repo", default="."); g.add_argument("--ref", default="main")
     g.add_argument("--github", default=GITHUB_REPO, help="OWNER/NAME whose pull requests merged the registrations")
     g.add_argument("--independent", nargs="*", default=[], metavar="KEY_FP", help="keys you count for the bound")
     g.add_argument("--alpha", type=float, default=0.05); g.add_argument("--now", type=float)
-    g.add_argument("--require-bls", action="store_true", help="fail unless every round's BLS signature is checked")
+    g.add_argument("--allow-unverified-beacon", action="store_true",
+                   help="without py_ecc, list the checks anyway; the verdict is then UNVERIFIED_BEACON, never CLEAN")
     pl = sub.add_parser("plan", help="checks needed to catch forged segments, drawn independently or in a campaign")
     pl.add_argument("--segments", type=int, required=True); pl.add_argument("--forged", type=int, default=1)
     pl.add_argument("--k", type=int, default=1); pl.add_argument("--alpha", type=float, default=0.05)
@@ -330,7 +336,7 @@ def main(argv=None):
         regs, rejected, campaigns = registry(a.repo, a.ref, lambda sha: github_merge(sha, a.github))
         receipts = [(f.name, f.read_bytes()) for f in sorted(Path(a.receipts).glob("*.json"))] if a.receipts else []
         out = ledger(a.anchor, regs, receipts, receipt.load_rounds(a.rounds) if a.rounds else {},
-                     time.time() if a.now is None else a.now, set(a.independent), a.alpha, a.require_bls,
+                     time.time() if a.now is None else a.now, set(a.independent), a.alpha, not a.allow_unverified_beacon,
                      campaigns.get(receipt.release_of(a.anchor)["anchor_sha256"]))
         out["rejected"] = rejected + out["rejected"]
         print(json.dumps(out, indent=1))

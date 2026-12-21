@@ -13,6 +13,9 @@ verifications.jsonl, not in this repository.
 In a campaign (checkers.py), every registered check draws from one permutation instead, and a
 receipt names its position in it: `--position P` with derive and sign.
 
+VALID is about the receipt, not the release: a VALID receipt can report a MISMATCH. simple/README.md
+shows both, and how to get ROUNDS.json from drand rather than from the receipt.
+
 Limits of this first version:
 - VALID means the round's signature equals the one in ROUNDS.json ({"round": "signature hex"}).
   verify does not check that file against drand.

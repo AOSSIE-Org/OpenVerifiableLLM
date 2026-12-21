@@ -199,6 +199,18 @@ def test_ledger_lists_every_registered_check(tmp_path, key):
         checkers.ledger(ANCHOR, regs, [first, late], ROUNDS, MERGED, {fp, "0" * 64})
 
 
+def test_matching_checks_are_not_clean_while_a_round_is_unverified(tmp_path, key, monkeypatch):
+    regs, fp, done = [reg(key, m=2)], fp_of(key), MERGED + 15 * DAY
+    every_check = [signed(key, tmp_path, j=1), signed(key, tmp_path, j=2)]
+    assert checkers.ledger(ANCHOR, regs, every_check, ROUNDS, done, {fp})["verdict"] == "CLEAN"
+    monkeypatch.setitem(sys.modules, "py_ecc.bls.hash_to_curve", None)  # as if py_ecc were not installed
+    with pytest.raises(RuntimeError, match="py_ecc is needed"):
+        checkers.ledger(ANCHOR, regs, every_check, ROUNDS, done, {fp})
+    out = checkers.ledger(ANCHOR, regs, every_check, ROUNDS, done, {fp}, require_bls=False)
+    assert [c["status"] for c in out["keys"][0]["checks"]] == ["MATCH", "MATCH"]
+    assert (out["verdict"], out["beacon_bls_verified"]) == ("UNVERIFIED_BEACON", False)
+
+
 def test_receipts_for_a_check_that_was_not_registered_do_not_count(tmp_path, key):
     other_round = signed(key, tmp_path, rnd=ROUND + 1, sig=SIG_NEXT_ROUND)  # VALID for receipt.py
     assert receipt.verify_receipt(json.loads(other_round[1]), ANCHOR, ROUNDS)["verdict"] == "VALID"
