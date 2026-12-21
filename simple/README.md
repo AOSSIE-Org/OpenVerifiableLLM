@@ -57,7 +57,7 @@ removed 3I/ATLAS articles, so pass your own when a fork removes other pages.
 | [`verify_segment.sh`](verify_segment.sh) | Downloads the release's data, record and the needed checkpoints, then checks `K` random segments (or `SEGMENTS="7 8"`) |
 | [`checker_pod.sh`](checker_pod.sh) | One-click check for a fresh RTX 5090 pod: fetches the release code at a pinned revision, runs `verify_segment.sh`, prints one result line to share |
 | [`checker_template.md`](checker_template.md) | The description and start command of the public RunPod template |
-| [`beacon.py`](beacon.py) | drand quicknet rounds for roadmap item 6: maps rounds to times, fetches a round, and checks its BLS signature offline when `py_ecc` is installed (`--require-bls` fails without it) |
+| [`beacon.py`](beacon.py) | drand quicknet rounds for roadmap item 6: maps rounds to times, fetches a round and checks its BLS signature offline with `py_ecc`. Without `py_ecc` it refuses the round ([below](#drand-rounds)) |
 | [`run_full.sh`](run_full.sh) | Whole production loop on one pod: bench, train, spot-check segments, chat sample. Re-running resumes |
 | [`follow.sh`](follow.sh) | Runs on a second pod during training: mirrors every checkpoint off the training pod and checks each segment as it closes |
 | [`fetch.sh`](fetch.sh) | Parallel ranged downloads from the release dataset; sourced by the other scripts |
@@ -79,6 +79,36 @@ removed 3I/ATLAS articles, so pass your own when a fork removes other pages.
   architectures don't reproduce the bits; see [hardware](../docs/how-it-works.md#results).
 
 Tests: `OVL_DEVICE=cpu OVL_TIMESTAMP=0 python -m pytest tests`.
+
+## drand rounds
+
+A check is assigned from a [drand](https://drand.love) quicknet round: its randomness is the SHA-256
+of the round's BLS signature. `beacon.py` fetches a round from a relay and checks that signature
+against quicknet's public key with `py_ecc`, so no relay has to be trusted:
+
+```text
+$ python simple/beacon.py --at 1794213000
+{"round_at": 33803212, "next_round": 33803213}
+$ python simple/beacon.py 33803213
+{"round": 33803213, "signature": "96e8f240…a845", "randomness": "ce27d409…652e", "bls_verified": true}
+```
+
+Without `py_ecc` (it is in `requirements/preparation.lock`), the signature can't be checked, so
+`beacon.py` and `verify_round()` refuse the round:
+
+```text
+$ python simple/beacon.py 33803213
+round 33803213: INVALID (py_ecc is needed to check the BLS signature)
+$ python simple/beacon.py 33803213 --allow-unverified
+{"round": 33803213, "signature": "96e8f240…a845", "randomness": "ce27d409…652e", "bls_verified": false}
+```
+
+`--allow-unverified` (`require_bls=False`) is only for looking at a round. Code that assigns a check
+from a round keeps the default, which fails unless `bls_verified` is true.
+
+The tests need no network. `tests/simple/test_beacon.py` holds round 33803213's real signature,
+the same signature plus a point of order 3 (on the curve but outside the prime-order subgroup), and
+the signature of round 33803214. Only the first verifies for round 33803213.
 
 ## Run the model in Ollama
 
