@@ -80,11 +80,14 @@ PY
       echo "segment $k: verifier error, retrying later" | tee -a "$WORK/follow.log"
     fi
   done
-  is_final=$(python3 -c 'import json,sys; lines=open(sys.argv[1],encoding="utf-8").read().splitlines(); print("1" if lines and json.loads(lines[-1]).get("kind")=="final" else "0")' "$MIRROR/chain.jsonl")
+  is_final=$(python3 -c 'import json,sys; lines=[l for l in open(sys.argv[1],encoding="utf-8") if l.strip()]; print("1" if lines and json.loads(lines[-1]).get("kind")=="final" else "0")' "$MIRROR/chain.jsonl")
   if [ "$is_final" = "1" ] && [ "$n" -ge 2 ] && [ "$(wc -l < "$WORK/segments.txt")" -ge $((n - 1)) ]; then
     weights_fail=0
     for w in "$MIRROR/base-model.pt" "$MIRROR/conversation-model.pt"; do
-      if [ -f "$w" ]; then
+      if [ ! -f "$w" ]; then
+        echo "missing mirrored weights: $w" | tee -a "$WORK/follow.log" >&2
+        weights_fail=1
+      else
         python simple/ovl.py verify --run "$MIRROR" --weights "$w" --no-anchor 2>&1 | tee -a "$WORK/follow.log" || weights_fail=1
       fi
     done

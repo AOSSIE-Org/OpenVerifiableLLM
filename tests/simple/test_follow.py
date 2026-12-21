@@ -16,6 +16,34 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 FOLLOW_SH = ROOT / "simple" / "follow.sh"
+PREP_ID = "8de1d60065b1e8e084c31c202e47367f28c8b89f11b4e895873f775bc0f7ba68"
+PREP_FILES = (
+    "preparation.json",
+    "tokenizer/tokenizer.json",
+    "tokenizer/tokenizer-manifest.json",
+    "wikipedia/stream.json",
+    "wikipedia/documents.jsonl",
+    "wikipedia/tokens.u16",
+    "wikipedia/mask.u8",
+    "conversation/stream.json",
+    "conversation/documents.jsonl",
+    "conversation/tokens.u16",
+    "conversation/mask.u8",
+)
+
+
+def _find_posix_bash():
+    if os.name != "nt":
+        return shutil.which("bash"), None
+    git_usr_bin = Path(r"C:\Program Files\Git\usr\bin")
+    bash = git_usr_bin / "bash.exe"
+    return (str(bash), str(git_usr_bin)) if bash.is_file() else (None, None)
+
+
+def _write_stub(bin_dir, name, body):
+    path = bin_dir / name
+    path.write_text("#!/bin/sh\n" + body.lstrip("\n"), encoding="utf-8", newline="\n")
+    path.chmod(0o755)
 
 
 def _extract_chain_sync_script():
@@ -120,9 +148,80 @@ class FollowScriptTests(unittest.TestCase):
         self.assertIn("base-model.pt", text)
         self.assertIn("conversation-model.pt", text)
 
+    def test_final_chain_missing_model_exits_nonzero_and_keeps_verified_mirror(self):
+        bash, extra_bin = _find_posix_bash()
+        if not bash:
+            self.skipTest("POSIX bash required")
+
+        work = Path(self.tmp.name) / "work"
+        prep = work / "hf" / "prepared" / PREP_ID
+        for rel in PREP_FILES:
+            p = prep / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("{}", encoding="utf-8")
+        (prep / ".verified").write_text("", encoding="utf-8")
+
+        mirror = work / "mirror"
+        mirror.mkdir(parents=True, exist_ok=True)
+        (mirror / "ckpt-00000.pt").write_bytes(b"ckpt0")
+        (mirror / "base-model.pt").write_bytes(b"verified-base")
+        # conversation-model.pt is intentionally absent to simulate a failed download.
+
+        chain = _make_chain(2)
+        remote_chain = work / "remote_chain.jsonl"
+        chain_text = "".join(json.dumps(e, sort_keys=True) + "\n" for e in chain)
+        remote_chain.write_text(chain_text, encoding="utf-8")
+
+        stub_bin = work / "bin"
+        stub_bin.mkdir()
+        for cmd in ("aria2c", "rsync", "pip"):
+            _write_stub(stub_bin, cmd, "exit 0\n")
+        _write_stub(stub_bin, "sleep", 'echo "unexpected sleep $*" >&2; exit 99\n')
+        _write_stub(stub_bin, "nvidia-smi", 'echo "MockGPU, 24576 MiB, 550.0"\n')
+        _write_stub(stub_bin, "ssh", f'cat "{remote_chain.as_posix()}"\n')
+        _write_stub(
+            stub_bin,
+            "python3",
+            'exec "$REAL_PYTHON" "$@"\n',
+        )
+        _write_stub(
+            stub_bin,
+            "python",
+            """
+case "$*" in
+  *"--segment 0"*)
+    echo "segment 0->1 (wikipedia): MATCH"
+    exit 0
+    ;;
+  *"--weights "*)
+    echo "weights MATCH"
+    exit 0
+    ;;
+esac
+exec "$REAL_PYTHON" "$@"
+""",
+        )
+
+        env = os.environ.copy()
+        path_parts = [str(stub_bin)]
+        if extra_bin:
+            path_parts.append(extra_bin)
+        path_parts.append(env.get("PATH", ""))
+        env["PATH"] = os.pathsep.join(path_parts)
+        env["WORK"] = work.as_posix()
+        env["TRAIN"] = "user@host"
+        env["REAL_PYTHON"] = sys.executable
+
+        res = subprocess.run([bash, str(FOLLOW_SH)], env=env, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(res.returncode, 0)
+        combined = res.stdout + res.stderr + (work / "follow.log").read_text(encoding="utf-8")
+        self.assertIn("conversation-model.pt", combined)
+        self.assertEqual((mirror / "chain.jsonl").read_text(encoding="utf-8"), chain_text)
+        self.assertEqual((mirror / "base-model.pt").read_bytes(), b"verified-base")
+
     def test_shell_syntax_on_posix(self):
-        bash = shutil.which("bash")
-        if os.name == "nt" or not bash:
+        bash, _ = _find_posix_bash()
+        if not bash:
             self.skipTest("POSIX bash required")
         res = subprocess.run([bash, "-n", str(FOLLOW_SH)], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
