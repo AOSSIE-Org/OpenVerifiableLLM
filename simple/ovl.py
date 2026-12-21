@@ -408,9 +408,12 @@ def read_chain(run):
     chain = []
     for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         try:
-            chain.append(json.loads(line))
+            entry = json.loads(line)
         except json.JSONDecodeError as err:
             sys.exit(f"{path}: line {n} is not valid JSON ({err.msg}); the file is cut off or damaged")
+        if not isinstance(entry, dict) or not {"index", "previous"} <= entry.keys():
+            sys.exit(f"{path}: line {n} is not a chain entry: it must be a JSON object with index and previous")
+        chain.append(entry)
     if not chain:
         sys.exit(f"{path} has no chain entries")
     for i, e in enumerate(chain):
@@ -591,7 +594,10 @@ def load_weights(path):
     if str(path).endswith(".safetensors"):
         from safetensors.torch import load_file
         return load_file(path)
-    return torch.load(path, map_location="cpu", weights_only=True)
+    sd = torch.load(path, map_location="cpu", weights_only=True)
+    if not isinstance(sd, dict) or not sd or not all(torch.is_tensor(v) for v in sd.values()):
+        sys.exit(f"{path} is not a model state dict")
+    return sd
 
 
 def released(chain, hit):
@@ -633,6 +639,12 @@ def check_anchor_timestamps(anchor, data):
 def cmd_verify(a):
     run = Path(a.run)
     chain = read_chain(run)
+    n = len(chain) - 1  # segment k replays entry k to entry k + 1
+    if any(not 0 <= k < n for k in a.segment or []):
+        sys.exit(f"--segment out of range: valid segments are 0..{n - 1}" if n else
+                 "--segment out of range: this chain has no segments")
+    if a.random < 0:
+        sys.exit("--random must not be negative")
     anchor = Path(a.anchor) if a.anchor else run / "anchor.json"
     checks = []
     if anchor.exists():
@@ -711,8 +723,8 @@ def cmd_bench(a):
 
 @torch.no_grad()
 def cmd_chat(a):
-    if a.temperature < 0:
-        sys.exit("--temperature must be non-negative")
+    if not math.isfinite(a.temperature) or a.temperature < 0:
+        sys.exit("--temperature must be non-negative and finite")
     from tokenizers import Tokenizer
     tok = Tokenizer.from_file(a.tokenizer)
     model = TinyGPT(**RECIPE["model"]).to(DEV)
