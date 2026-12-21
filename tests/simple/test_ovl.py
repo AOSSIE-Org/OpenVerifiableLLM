@@ -311,6 +311,23 @@ class WeightsMatchTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, error):
                 ovl.cmd_verify(a)
 
+    def test_weights_are_hashed_once_across_chain_entries(self):
+        with mock.patch.object(ovl, "model_digest", wraps=ovl.model_digest) as digest_mock:
+            report = self.verify(self.states[3])
+            self.assertEqual(digest_mock.call_count, 1)
+            self.assertEqual(report["result"], "PASS")
+            self.assertEqual(report["checks"][0]["chain_entry"], 3)
+
+            digest_mock.reset_mock()
+            tampered = {k: v.clone() for k, v in self.states[3].items()}
+            tampered["w"][0, 0] += 1e-6
+            with self.assertRaises(SystemExit):
+                self.verify(tampered)
+            self.assertEqual(digest_mock.call_count, 1)
+            fail_report = json.loads((self.run / "local-verifications.jsonl").read_text().splitlines()[-1])
+            self.assertEqual(fail_report["result"], "FAIL")
+            self.assertIsNone(fail_report["checks"][0]["chain_entry"])
+
 
 class TrainResumeTests(unittest.TestCase):
     """Resuming `train` must use the recipe and prepared data that entry 0 recorded."""
