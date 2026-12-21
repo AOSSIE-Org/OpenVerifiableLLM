@@ -27,10 +27,10 @@
   its own Hugging Face repository,
   [`AOSSIE/OpenVerifiableLLM-23M`](https://huggingface.co/AOSSIE/OpenVerifiableLLM-23M), and the
   exclusion fork is anchored.
-- **November 2026: per-article membership proofs and project site.**
-  - Per-article membership proofs: `simple/proof.py` takes any Wikipedia page ID and proves
-    which segment trained on it, or verifies that an exclusion fork never saw it, cryptographically
-    tied to `chain.jsonl` entry 0 and stream commitments (#298).
+- **November 2026: per-article segment lookup and project site.**
+  - Article-to-segment mapping: `simple/proof.py` maps a Wikipedia page ID's target interval
+    against `chain.jsonl` entry 0 and `stream.json` commitments, listing the overlapping segments
+    in the supplied chain (or any recorded exclusion range) (#298).
   - A static project site: added in `frontend/` to display training and verification evidence,
     run records, and model limits (#265).
 
