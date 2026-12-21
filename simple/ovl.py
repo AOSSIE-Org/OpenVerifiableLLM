@@ -33,6 +33,7 @@ import math
 from pathlib import Path
 import queue
 import secrets
+import shutil
 import sys
 import tempfile
 import threading
@@ -357,7 +358,7 @@ def initial_control():
             "batches": hashlib.sha256(b"ovl.simple.batches.v2").hexdigest()}
 
 
-def run_phases(data, model, opt, on_boundary, start=None):
+def run_phases(data, model, opt, on_boundary, start=None, start_kind=None):
     """Drive every stage from `start`; call on_boundary(kind, control, opt) at each boundary.
     on_boundary may return STOP to end early (segment verification)."""
     ctl = start or initial_control()
@@ -373,6 +374,12 @@ def run_phases(data, model, opt, on_boundary, start=None):
                 return ctl
         total, t0, loss = targets(data, phase), time.time(), None
         ranges = excluded(ctl)
+        # A fork can exclude the whole remaining Wikipedia suffix. Record its base even
+        # without an update; the starting kind avoids repeating an already saved base.
+        if start_kind == "fork" and phase == "wikipedia" and ctl["cursor"] < total \
+                and next_target(ctl["cursor"], ranges) == total:
+            if on_boundary("base", ctl, opt) == STOP:
+                return ctl
         for b, after in prefetch(data, phase, ctl["pos"], frozenset(s for s, _ in ranges)):
             loss, cursor, bh = step(model, opt, b, ctl)
             ctl = {**ctl, "global_step": ctl["global_step"] + 1, "phase_step": ctl["phase_step"] + 1,
@@ -402,9 +409,12 @@ def read_chain(run):
     chain = []
     for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         try:
-            chain.append(json.loads(line))
+            entry = json.loads(line)
         except json.JSONDecodeError as err:
             sys.exit(f"{path}: line {n} is not valid JSON ({err.msg}); the file is cut off or damaged")
+        if not isinstance(entry, dict) or not {"index", "previous"} <= entry.keys():
+            sys.exit(f"{path}: line {n} is not a chain entry: it must be a JSON object with index and previous")
+        chain.append(entry)
     if not chain:
         sys.exit(f"{path} has no chain entries")
     for i, e in enumerate(chain):
@@ -487,7 +497,7 @@ def cmd_train(a):
         if TIMESTAMP:
             stamping.append(stamp.stamp_async(out, entry))
 
-    run_phases(a.data, model, opt, boundary, start)
+    run_phases(a.data, model, opt, boundary, start, chain[-1]["kind"] if start is not None else None)
     for t in stamping:
         t.join(timeout=120)
     print("training complete", flush=True)
@@ -510,6 +520,7 @@ def cmd_fork(a):
         sys.exit(f"checkpoint {src / f'ckpt-{k:05d}.pt'} not found")
     if not (src / "recipe.json").is_file():
         sys.exit(f"recipe {src / 'recipe.json'} not found")
+    check_recipe_and_data(chain, a.data)
     pages, ranges, docs = set(a.exclude_page), [], []
     with (Path(a.data) / "wikipedia" / "documents.jsonl").open("rb") as f:
         for line in f:
@@ -532,6 +543,18 @@ def cmd_fork(a):
              "previous": hashlib.sha256(json.dumps(chain[k], sort_keys=True).encode()).hexdigest(),
              "time": time.time(), "fork": {"from_entry": k, "documents": sorted(docs)}}
     (out / "chain.jsonl").write_text("\n".join(lines + [json.dumps(entry, sort_keys=True)]) + "\n", encoding="utf-8")
+
+    # Preserve the original timestamp evidence for inherited entries.
+    source_timestamps = src / "timestamps"
+    if source_timestamps.is_dir():
+        for i in range(k + 1):
+            for name in stamp.TSA:
+                receipt = source_timestamps / f"entry-{i:05d}.{name}.tsr"
+                if receipt.is_file():
+                    target_dir = out / "timestamps"
+                    target_dir.mkdir(exist_ok=True)
+                    shutil.copyfile(receipt, target_dir / receipt.name)
+
     read_chain(out)
     if TIMESTAMP:
         stamp.stamp_entry(out, entry)
@@ -559,8 +582,12 @@ def verify_segment(data, run, chain, k):
         seen["ok"] = (want["kind"] == kind and want["control"] == ctl and want["state"] == state_digest(model, o)
                       and want["model"] == model_digest(model.state_dict()))  # the weights `--weights` checks
         return STOP
+    start_kind = chain[k]["kind"]
+    if start_kind == "fork" and want["kind"] == "transition":
+        # Older suffix-exclusion forks recorded the transition without an empty base.
+        start_kind = None
     t0 = time.time()
-    run_phases(data, model, opt, compare, chain[k]["control"])
+    run_phases(data, model, opt, compare, chain[k]["control"], start_kind)
     ok = seen.get("ok", False)
     print(f"segment {k}->{k + 1} ({chain[k + 1]['kind']}): {'MATCH' if ok else 'MISMATCH'} "
           f"in {time.time() - t0:.0f} s", flush=True)
@@ -581,7 +608,10 @@ def load_weights(path):
     if str(path).endswith(".safetensors"):
         from safetensors.torch import load_file
         return load_file(path)
-    return torch.load(path, map_location="cpu", weights_only=True)
+    sd = torch.load(path, map_location="cpu", weights_only=True)
+    if not isinstance(sd, dict) or not sd or not all(torch.is_tensor(v) for v in sd.values()):
+        sys.exit(f"{path} is not a model state dict")
+    return sd
 
 
 def released(chain, hit):
@@ -620,9 +650,33 @@ def check_anchor_timestamps(anchor, data):
     return stamped
 
 
-def cmd_verify(a):
-    run = Path(a.run)
+def _write_verification_report(run, chain, report):
+    with (run / "local-verifications.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps(report, sort_keys=True) + "\n")
+    print(f"verify {report['result']}: {len(report['checks'])} checks; "
+          f"{sum('segment' in c for c in report['checks'])} of {len(chain) - 1} segments", flush=True)
+
+
+def _fail_missing_data(run):
     chain = read_chain(run)
+    report = {"time": time.time(), "environment": environment(), "chain_head": chain[-1]["state"],
+              "checks": [], "result": "FAIL"}
+    _write_verification_report(run, chain, report)
+    sys.exit("--segment, --all and --random replay training and need --data")
+
+
+def cmd_verify(a):
+    random_count = 0 if a.random is None else a.random
+    if random_count < 0:
+        sys.exit("--random must not be negative")
+    run = Path(a.run)
+    if (a.segment is not None or a.all or random_count > 0) and not a.data:
+        _fail_missing_data(run)
+    chain = read_chain(run)
+    n = len(chain) - 1  # segment k replays entry k to entry k + 1
+    if any(not 0 <= k < n for k in a.segment or []):
+        sys.exit(f"--segment out of range: valid segments are 0..{n - 1}" if n else
+                 "--segment out of range: this chain has no segments")
     anchor = Path(a.anchor) if a.anchor else run / "anchor.json"
     checks = []
     if anchor.exists():
@@ -665,16 +719,13 @@ def cmd_verify(a):
         print(f"initialization: {'MATCH' if ok else 'MISMATCH'}", flush=True)
         report["checks"].append({"initialization": ok})
         segments = range(len(chain) - 1) if a.all else list(a.segment or [])
-        if a.random:
+        if random_count:
             pool = [k for k in range(len(chain) - 1) if k not in segments]
-            segments = list(segments) + [pool.pop(secrets.randbelow(len(pool))) for _ in range(min(a.random, len(pool)))]
+            segments = list(segments) + [pool.pop(secrets.randbelow(len(pool))) for _ in range(min(random_count, len(pool)))]
         for k in sorted(segments):
             report["checks"].append({"segment": [k, k + 1], "match": verify_segment(a.data, run, chain, k)})
     report["result"] = "PASS" if report["checks"] and all(c.get("match", c.get("initialization")) for c in report["checks"]) else "FAIL"
-    with (run / "local-verifications.jsonl").open("a", encoding="utf-8") as f:
-        f.write(json.dumps(report, sort_keys=True) + "\n")
-    print(f"verify {report['result']}: {len(report['checks'])} checks; "
-          f"{sum('segment' in c for c in report['checks'])} of {len(chain) - 1} segments", flush=True)
+    _write_verification_report(run, chain, report)
     if report["result"] != "PASS":
         sys.exit(1)
 
@@ -701,8 +752,8 @@ def cmd_bench(a):
 
 @torch.no_grad()
 def cmd_chat(a):
-    if a.temperature < 0:
-        sys.exit("--temperature must be non-negative")
+    if not math.isfinite(a.temperature) or a.temperature < 0:
+        sys.exit("--temperature must be non-negative and finite")
     from tokenizers import Tokenizer
     tok = Tokenizer.from_file(a.tokenizer)
     model = TinyGPT(**RECIPE["model"]).to(DEV)
@@ -732,7 +783,7 @@ def main():
     s = p.add_subparsers(dest="cmd", required=True)
     t = s.add_parser("train"); t.add_argument("--data", required=True); t.add_argument("--out", required=True)
     v = s.add_parser("verify"); v.add_argument("--run", required=True); v.add_argument("--data")
-    v.add_argument("--segment", type=int, nargs="*"); v.add_argument("--random", type=int, default=0)
+    v.add_argument("--segment", type=int, nargs="*"); v.add_argument("--random", type=int, default=None)
     v.add_argument("--all", action="store_true"); v.add_argument("--weights")
     anchored = v.add_mutually_exclusive_group()
     anchored.add_argument("--anchor"); anchored.add_argument("--no-anchor", action="store_true")
@@ -746,6 +797,11 @@ def main():
     c.add_argument("--tokens", type=int, default=200); c.add_argument("--temperature", type=float, default=0.8)
     c.add_argument("--seed", type=int, default=0)
     a = p.parse_args()
+    if a.cmd == "verify" and a.random is not None:
+        if a.random < 0:
+            sys.exit("--random must not be negative")
+        if not a.data:
+            _fail_missing_data(Path(a.run))
     {"train": cmd_train, "fork": cmd_fork, "verify": cmd_verify, "bench": cmd_bench, "chat": cmd_chat}[a.cmd](a)
 
 
