@@ -27,6 +27,11 @@ os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 import argparse
+import errno
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # Native Windows has no fcntl; concurrent train locking is not enforced there.
 import hashlib
 import json
 import math
@@ -455,6 +460,23 @@ def load_checkpoint(run, entry, model):
 def cmd_train(a):
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
+    # Lock the output directory for the whole training run on POSIX.
+    # On platforms without fcntl (native Windows), no lock is enforced and .train.lock is only a marker file.
+    lock = (out / ".train.lock").open("a+")
+    try:
+        if fcntl:
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as e:
+                if e.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    sys.exit(f"another train is using {out}")
+                raise
+        _run_train(a, out)
+    finally:
+        lock.close()
+
+
+def _run_train(a, out):
     # A crash right after the file was opened can leave it empty: that is a run with no entries yet.
     chain_file = out / "chain.jsonl"
     chain = read_chain(out) if chain_file.exists() and chain_file.stat().st_size else []
@@ -728,7 +750,9 @@ def cmd_verify(a):
         report["checks"].append({"weights": str(a.weights), "chain_entry": entry, "match": ok})
     if a.data:
         model, opt = fresh()  # regenerate the seeded initialization
-        ok = state_digest(model, opt) == chain[0]["state"]
+        ok = (chain[0].get("kind") == "initial" and chain[0].get("control") == initial_control()
+              and chain[0].get("model") == model_digest(model.state_dict())
+              and state_digest(model, opt) == chain[0]["state"])
         print(f"initialization: {'MATCH' if ok else 'MISMATCH'}", flush=True)
         report["checks"].append({"initialization": ok})
         segments = range(len(chain) - 1) if a.all else list(a.segment or [])
@@ -754,6 +778,8 @@ def cmd_bench(a):
             t0 = time.time()
         if t0 and time.time() - t0 >= a.seconds:
             break
+    if n < 51:
+        sys.exit(f"stream ended after {n} updates; need at least 51 to time after 50 warm-up steps")
     if DEV == "cuda": torch.cuda.synchronize()
     ms = 1000 * (time.time() - t0) / (n - 50)
     total = RECIPE["schedule"]["wikipedia_updates"]
@@ -763,14 +789,74 @@ def cmd_bench(a):
                       "minutes_per_segment": round(RECIPE["boundary_every"] * ms / 6e4, 1)}))
 
 
+def _positive_int(value, label, recipe_file):
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        sys.exit(f"{recipe_file} has an invalid {label}: {value}")
+    return value
+
+
+def _chat_config(run_dir):
+    """Load model config and context length from RUN/recipe.json when present."""
+    recipe_file = run_dir / "recipe.json"
+    if not recipe_file.is_file():
+        return RECIPE["model"], RECIPE["context"]
+    try:
+        data = json.loads(recipe_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as err:
+        sys.exit(f"{recipe_file} is not valid JSON: {err}")
+    if not isinstance(data, dict) or not isinstance(data.get("model"), dict):
+        sys.exit(f"{recipe_file} is missing a valid 'model' configuration")
+    model_cfg = data["model"]
+    max_seq = _positive_int(model_cfg.get("max_seq_len", 256), "max_seq_len", recipe_file)
+    embed_dim = _positive_int(model_cfg.get("embed_dim", 384), "embed_dim", recipe_file)
+    num_heads = _positive_int(model_cfg.get("num_heads", 6), "num_heads", recipe_file)
+    if embed_dim % num_heads != 0:
+        sys.exit(
+            f"{recipe_file} requires embed_dim ({embed_dim}) to be divisible by num_heads ({num_heads})"
+        )
+    context = _positive_int(data.get("context", max_seq), "context length", recipe_file)
+    if context > max_seq:
+        sys.exit(f"{recipe_file} context {context} exceeds model max_seq_len {max_seq}")
+    return model_cfg, context
+
+
 @torch.no_grad()
 def cmd_chat(a):
     if not math.isfinite(a.temperature) or a.temperature < 0:
         sys.exit("--temperature must be non-negative and finite")
+    if a.tokens <= 0:
+        sys.exit("--tokens must be positive")
+    run_dir = Path(a.run)
+    tok_path = Path(a.tokenizer)
+    if not tok_path.is_file():
+        sys.exit(f"tokenizer {tok_path} not found")
+    weights_path = run_dir / f"{a.model}-model.pt"
+    if not weights_path.is_file():
+        sys.exit(f"weights {weights_path} not found")
+
+    model_cfg, context = _chat_config(run_dir)
     from tokenizers import Tokenizer
-    tok = Tokenizer.from_file(a.tokenizer)
-    model = TinyGPT(**RECIPE["model"]).to(DEV)
-    model.load_state_dict(torch.load(Path(a.run) / f"{a.model}-model.pt", map_location=DEV, weights_only=True))
+    try:
+        tok = Tokenizer.from_file(str(tok_path))
+    except Exception as err:
+        sys.exit(f"tokenizer {tok_path} could not be loaded: {err}")
+
+    try:
+        model = TinyGPT(**model_cfg).to(DEV)
+    except (TypeError, ValueError) as err:
+        sys.exit(f"invalid model configuration in recipe: {err}")
+
+    try:
+        sd = torch.load(weights_path, map_location=DEV, weights_only=True)
+    except Exception as err:
+        sys.exit(f"weights {weights_path} could not be loaded: {err}")
+    if not isinstance(sd, dict) or not sd or not all(isinstance(k, str) and torch.is_tensor(v) for k, v in sd.items()):
+        sys.exit(f"weights {weights_path} is not a state dict")
+    try:
+        model.load_state_dict(sd)
+    except RuntimeError as err:
+        sys.exit(f"weights {weights_path} do not match the model configuration: {err}")
+
     model.lm_head.weight = model.transformer["wte"].weight
     model.eval()
     ids = [i + OFFSET for i in tok.encode(a.prompt, add_special_tokens=False).ids]
@@ -778,7 +864,7 @@ def cmd_chat(a):
     g = torch.Generator(device=DEV).manual_seed(a.seed)
     out = []
     for _ in range(a.tokens):
-        x = torch.tensor([ids[-RECIPE["context"]:]], device=DEV)
+        x = torch.tensor([ids[-context:]], device=DEV)
         logits = model(x)[0, -1].float()
         if a.temperature == 0:
             nxt = int(logits.argmax())
