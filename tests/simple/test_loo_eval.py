@@ -44,6 +44,21 @@ def rewrite_chain(run, mutate):
     return chain
 
 
+def write_stream(prep):
+    """Write wikipedia/stream.json with the sha256 of each Wikipedia file now on disk."""
+    files = [{"path": name, "sha256": hashlib.sha256((prep / "wikipedia" / name).read_bytes()).hexdigest()}
+             for name in loo.WIKIPEDIA_FILES]
+    (prep / "wikipedia/stream.json").write_text(json.dumps({"files": files}))
+
+
+def reseal(prep, *runs):
+    """After changing a Wikipedia file, record the new stream.json hash in entry 0 of each run."""
+    write_stream(prep)
+    digest = hashlib.sha256((prep / "wikipedia/stream.json").read_bytes()).hexdigest()
+    for run in runs:
+        rewrite_chain(run, lambda chain: chain[0]["data"].__setitem__("wikipedia", digest))
+
+
 @pytest.fixture
 def evaluation(tmp_path, monkeypatch):
     prep, fork, original = (tmp_path / n for n in ("prep", "fork", "original"))
@@ -55,9 +70,8 @@ def evaluation(tmp_path, monkeypatch):
     (prep / "wikipedia/documents.jsonl").write_text("".join(json.dumps(d) + "\n" for d in docs))
     np.full(9000, 5, dtype="<u2").tofile(prep / "wikipedia/tokens.u16")
     np.ones(9000, dtype="u1").tofile(prep / "wikipedia/mask.u8")
-    stream = {"wikipedia": b"wikipedia stream", "conversation": b"conversation stream"}
-    for phase, payload in stream.items():
-        (prep / phase / "stream.json").write_bytes(payload)
+    write_stream(prep)
+    (prep / "conversation/stream.json").write_text(json.dumps({"files": []}))
     recipe = {**loo.ovl.RECIPE, "context": 64,
               "model": {"vocab_size": 16, "embed_dim": 8, "num_heads": 2, "num_layers": 1,
                         "max_seq_len": 64, "dropout": 0, "attn_impl": "manual"}}
@@ -134,6 +148,7 @@ def test_insufficient_pool_reports_requested_and_available_before_model_load(eva
 def test_empty_pool_is_reported_before_model_load(evaluation, monkeypatch, capsys):
     prep, fork, original, args = evaluation
     (prep / "wikipedia/documents.jsonl").write_text("")
+    reseal(prep, original, fork)
     for run in (original, fork):
         (run / "base-model.pt").unlink()
     monkeypatch.setattr(sys, "argv", args + ["--controls", "1"])
@@ -338,7 +353,7 @@ def test_entry_missing_index_or_previous(evaluation, no_loss, monkeypatch, field
     chain = read_entries(original)
     del chain[0][field]
     write_chain(original, chain)
-    expect_failure(monkeypatch, args, r"original run: chain.jsonl has an invalid entry")
+    expect_failure(monkeypatch, args, r"original run: .*line 1 is not a chain entry")
     assert not no_loss
 
 
@@ -423,3 +438,66 @@ def test_missing_stream_file(evaluation, no_loss, monkeypatch, phase):
     (prep / phase / "stream.json").unlink()
     expect_failure(monkeypatch, args, r"original run: .*stream.json not found")
     assert not no_loss
+
+
+@pytest.mark.parametrize("name", loo.WIKIPEDIA_FILES)
+def test_changed_wikipedia_file_is_rejected(evaluation, no_loss, monkeypatch, name):
+    prep, _, _, args = evaluation
+    path = prep / "wikipedia" / name
+    path.write_bytes(path.read_bytes() + b"\0")
+    expect_failure(monkeypatch, args, f"prepared data: wikipedia/{name} differs from the sha256")
+    assert not no_loss
+
+
+@pytest.mark.parametrize("name", loo.WIKIPEDIA_FILES)
+def test_wikipedia_file_missing_from_stream_table(evaluation, no_loss, monkeypatch, name):
+    prep, fork, original, args = evaluation
+    stream = prep / "wikipedia/stream.json"
+    table = json.loads(stream.read_text())
+    table["files"] = [f for f in table["files"] if f["path"] != name]
+    stream.write_text(json.dumps(table))
+    digest = hashlib.sha256(stream.read_bytes()).hexdigest()
+    for run in (original, fork):
+        rewrite_chain(run, lambda chain: chain[0]["data"].__setitem__("wikipedia", digest))
+    expect_failure(monkeypatch, args, f"prepared data: wikipedia/stream.json does not list {name}")
+    assert not no_loss
+
+
+def test_output_states_the_provenance_scope(evaluation, monkeypatch, capsys):
+    _, _, _, args = evaluation
+    monkeypatch.setattr(sys, "argv", args + ["--controls", "1"])
+    loo.main()
+    provenance = json.loads(capsys.readouterr().out)["provenance"]
+    assert "wikipedia/documents.jsonl, tokens.u16, mask.u8 against wikipedia/stream.json" in provenance["checked"]
+    assert any("tokenizer" in item for item in provenance["not_checked"])
+
+
+@pytest.mark.parametrize("extra, question", [([], "What is 3I/ATLAS?"),
+                                             (["--chat-prompt", "Who wrote Hamlet?"], "Who wrote Hamlet?")])
+def test_conversation_models_are_asked_the_chat_prompt(evaluation, monkeypatch, capsys, extra, question):
+    _, fork, original, args = evaluation
+    states = {}
+    for seed, (label, run) in enumerate((("original", original), ("fork", fork)), start=1):
+        torch.manual_seed(seed)
+        states[label] = loo.ovl.TinyGPT(**loo.ovl.RECIPE["model"]).state_dict()
+        torch.save(states[label], run / "conversation-model.pt")
+        digest = loo.ovl.model_digest(states[label])
+        rewrite_chain(run, lambda chain, digest=digest: chain.append(
+            {"kind": "final", "control": {**chain[-1]["control"], "phase": "conversation"},
+             "state": "e" * 64, "model": digest, "time": 0}))
+    assert not torch.equal(*(s["transformer.wte.weight"] for s in states.values()))
+    asked = []
+
+    def observe_complete(model, tokenizer, prompt, chat, tokens=40):
+        weights, key = model.state_dict(), "transformer.wte.weight"
+        label = next(name for name, state in states.items() if torch.equal(weights[key], state[key]))
+        asked.append((label, prompt, chat))
+        return f"{label} answer"
+
+    monkeypatch.setattr(loo, "complete", observe_complete)
+    monkeypatch.setattr(sys, "argv", args + ["--controls", "1"] + extra)
+    loo.main()
+    result = json.loads(capsys.readouterr().out)
+    assert asked == [("original", question, True), ("fork", question, True)]
+    assert result["original_conversation"] == {"completions": {"chat": "original answer"}}
+    assert result["fork_conversation"] == {"completions": {"chat": "fork answer"}}

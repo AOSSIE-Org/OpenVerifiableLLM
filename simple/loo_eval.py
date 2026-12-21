@@ -3,9 +3,10 @@
 Loss on the removed documents' own text (every window, exactly as training would see it) versus
 control documents from the same segment that both models trained on, the weight distance, and
 greedy completions for a few prompts. Prints one JSON object.
-    python simple/loo_eval.py --data PREP --original RUN --fork FORK [--prompt "3I/ATLAS is"]
+    python simple/loo_eval.py --data PREP --original RUN --fork FORK [--prompt "3I/ATLAS is"] [--chat-prompt "What is 3I/ATLAS?"]
 """
 import argparse
+import hashlib
 import json
 import pickle
 import random
@@ -29,8 +30,6 @@ def read_chain(label, run):
         chain = ovl.read_chain(run)
     except SystemExit as err:
         fail(label, str(err))
-    except (KeyError, TypeError) as err:
-        fail(label, f"chain.jsonl has an invalid entry ({err})")
     for i, entry in enumerate(chain):
         if not isinstance(entry, dict):
             fail(label, f"chain entry {i} is not an object")
@@ -68,6 +67,31 @@ def check_data(label, chain, data):
         ovl.check_recipe_and_data(chain, data)
     except SystemExit as err:
         fail(label, str(err))
+
+
+WIKIPEDIA_FILES = ("documents.jsonl", "tokens.u16", "mask.u8")
+
+
+def check_files(data):
+    """Hash the Wikipedia files this script reads against the sha256 table in their stream.json.
+
+    The chain records only the stream.json hashes, so this is what ties the local documents,
+    tokens and mask to the chain (the same check as check_prep in fetch.sh)."""
+    directory = Path(data) / "wikipedia"
+    try:
+        files = json.loads((directory / "stream.json").read_text(encoding="utf-8"))["files"]
+        table = {f["path"]: f["sha256"] for f in files}
+    except (ValueError, KeyError, TypeError) as err:
+        sys.exit(f"prepared data: wikipedia/stream.json has no valid files table ({err})")
+    for name in WIKIPEDIA_FILES:
+        if name not in table:
+            sys.exit(f"prepared data: wikipedia/stream.json does not list {name}")
+        path = directory / name
+        if not path.is_file():
+            sys.exit(f"prepared data: {path} not found")
+        with path.open("rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() != table[name]:
+                sys.exit(f"prepared data: wikipedia/{name} differs from the sha256 in wikipedia/stream.json")
 
 
 def check_base(label, chain, after=None):
@@ -201,6 +225,8 @@ def main():
     p.add_argument("--controls", type=int, default=50)
     p.add_argument("--prompt", nargs="*", default=["3I/ATLAS is", "The interstellar comet 3I/ATLAS",
                                                    "Oumuamua was the first interstellar object"])
+    p.add_argument("--chat-prompt", default="What is 3I/ATLAS?",
+                   help="the question asked to the conversation models")
     a = p.parse_args()
     if a.controls <= 0:
         p.error("--controls must be positive")
@@ -212,6 +238,7 @@ def main():
     original_base = check_base("original", original_chain)
     fork_base = check_base("fork", fork_chain, after=fork_index)
     check_origin(original_chain, fork_chain, k)
+    check_files(a.data)
     from tokenizers import Tokenizer
     tokenizer = Tokenizer.from_file(str(Path(a.data) / "tokenizer" / "tokenizer.json"))
     removed = {s for s, _ in entry["control"]["exclude"]["wikipedia"]}
@@ -241,6 +268,16 @@ def main():
                 fail(label, f"{conversation} exists but the chain has no final entry")
             conversation_states[label] = verified_state(conversation, finals[-1], label, "final")
     result = {"removed_documents": [d["identity"] for d in gone], "control_documents": len(controls)}
+    result["provenance"] = {
+        "checked": ["original and fork chain.jsonl links",
+                    "recipe digest in entry 0 of both chains",
+                    "wikipedia/stream.json and conversation/stream.json against entry 0 of both chains",
+                    "wikipedia/" + ", ".join(WIKIPEDIA_FILES) + " against wikipedia/stream.json",
+                    f"fork entries 0..{k} equal the original's",
+                    "base-model.pt of both runs against their base entries"]
+                   + [f"{label} conversation-model.pt against its final entry" for label in conversation_states],
+        "not_checked": ["tokenizer/tokenizer.json (recorded in neither the chain nor stream.json)",
+                        "anchor.json and timestamps, and the training steps themselves (use ovl.py verify)"]}
     for name, label in (("original_base", "original"), ("fork_base", "fork")):
         model = build_model(base_states[label])
         result[name] = {"removed_loss": [round(doc_loss(model, tok, mask, d)[0], 4) for d in gone],
@@ -250,7 +287,7 @@ def main():
     for name, label in (("original_conversation", "original"), ("fork_conversation", "fork")):
         if label in conversation_states:
             model = build_model(conversation_states[label])
-            result[name] = {"completions": {q: complete(model, tokenizer, "What is 3I/ATLAS?", chat=True) for q in ["chat"]}}
+            result[name] = {"completions": {"chat": complete(model, tokenizer, a.chat_prompt, chat=True)}}
             del model
     ob, fb = base_states["original"], base_states["fork"]
     diff = sum(float((ob[k].float() - fb[k].float()).norm() ** 2) for k in ob) ** 0.5
