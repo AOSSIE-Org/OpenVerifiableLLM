@@ -63,8 +63,10 @@ same command in that folder gives `chain head MATCH (39 entries)` and `MATCH cha
 
 `verify` appends its local result to `local-verifications.jsonl` in the run folder, so the published
 `verifications.jsonl` (one MATCH/MISMATCH line per segment) is left unchanged. With the prepared data (`--data PREP`), `verify` also checks that its own recipe is the one
-the chain was trained with, then regenerates the seeded starting weights and compares them with
-entry 0. That works on any device, including a CPU. The
+the chain was trained with, then regenerates the seeded starting weights on the CPU and compares
+them with entry 0. That reproduces entry 0 on Linux x86-64 with torch's AVX2 CPU path. On Windows,
+Apple Silicon or an x86-64 CPU without AVX2 it prints `initialization: MISMATCH` and the result is
+FAIL, even for an unchanged release (see the table in [how-it-works.md](how-it-works.md#results)). The
 prepared-data check compares each phase's `stream.json` hash with entry 0. It does not hash the
 token files; a changed token file is caught when a segment is recomputed.
 
