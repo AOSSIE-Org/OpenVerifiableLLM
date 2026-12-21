@@ -61,7 +61,9 @@ The exclusion fork (`release/unlearning-3i-atlas/`) has its own anchor, timestam
 14:28:00 UTC. That is later than the main run's, because the fork was anchored after the release. The
 same command in that folder gives `chain head MATCH (39 entries)` and `MATCH chain entry 38`.
 Its first 31 entries are the main run's, and it has checkpoints 30–38 only, so `--all` and `--random`
-there choose from segments 30–37 and print a warning. Check segments 0–29 in `release/simple-run/`.
+there choose from segments 30–37 and print a warning. Segments keep the main run's numbers: `--all`
+ends with `8 of 38 segments; 8 of 8 replayable here (30..37), 0..29 need the source run`, and a
+`--segment` below 30 stops before anything is loaded. Check segments 0–29 in `release/simple-run/`.
 
 `verify` appends its local result to `local-verifications.jsonl` in the run folder, so the published
 `verifications.jsonl` (one MATCH/MISMATCH line per segment) is left unchanged. With the prepared data (`--data PREP`), `verify` also checks that its own recipe is the one

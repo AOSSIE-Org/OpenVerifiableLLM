@@ -536,7 +536,7 @@ class ForkBoundaryTests(unittest.TestCase):
         v = argparse.Namespace(run=a.out, data=str(self.data), weights=None, segment=segment, random=random,
                                all=all_, anchor=None, no_anchor=True)
         with mock.patch.object(ovl, "check_recipe_and_data"), \
-                mock.patch.object(ovl, "fresh", return_value=(None, None)), \
+                mock.patch.object(ovl, "fresh", return_value=(mock.Mock(**{"state_dict.return_value": tiny_state(0)}), None)), \
                 mock.patch.object(ovl, "state_digest", return_value=fork[0]["state"]), \
                 mock.patch.object(ovl, "verify_segment", return_value=True) as replay:
             ovl.cmd_verify(v)
@@ -548,9 +548,22 @@ class ForkBoundaryTests(unittest.TestCase):
             self.assertEqual(self.verify_fork(all_=True), [1])
             self.assertEqual(self.verify_fork(random=5), [1])
         self.assertEqual(sum("WARNING: segments 0..0 are the source run's" in str(c) for c in out.mock_calls), 2)
+        # The summary keeps the chain's segment numbers and says when every segment the fork holds is checked.
+        self.assertIn("1 of 2 segments; 1 of 1 replayable here (1..1), 0..0 need the source run", str(out.mock_calls))
         self.assertEqual(self.verify_fork(segment=[1]), [1])
         with self.assertRaisesRegex(SystemExit, r"^segments 0\.\.0 are the source run's"):
             self.verify_fork(segment=[0, 1])
+
+    def test_an_inherited_segment_stops_before_the_data_check_and_initialization(self):
+        a = self.args(1)
+        ovl.cmd_fork(a)
+        v = argparse.Namespace(run=a.out, data=str(self.data), weights=None, segment=[0], random=0,
+                               all=False, anchor=None, no_anchor=True)
+        with mock.patch.object(ovl, "check_recipe_and_data") as data, mock.patch.object(ovl, "fresh") as init:
+            with self.assertRaisesRegex(SystemExit, r"^segments 0\.\.0 are the source run's"):
+                ovl.cmd_verify(v)
+        data.assert_not_called()
+        init.assert_not_called()
 
     def test_an_edited_from_entry_does_not_change_what_verify_replays(self):
         self.verify_fork(segment=[1])
