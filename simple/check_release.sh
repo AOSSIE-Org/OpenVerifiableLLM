@@ -25,14 +25,17 @@ if [ -n "${OVL_PYTHON:-}" ]; then
 else
   BASE=$(command -v python3 || command -v python) || fail "Python 3.12 or newer not found"
   "$BASE" -c 'import sys; sys.exit(sys.version_info < (3, 12))' || fail "needs Python 3.12 or newer, found $("$BASE" -V)"
-  if [ ! -x "$WORK/venv/bin/python" ]; then
+  # The marker is written last, so an install that stopped halfway is redone, not skipped.
+  if [ ! -f "$WORK/venv/.ovl-installed" ]; then
     echo "== Python environment in $WORK/venv"
     "$BASE" -m venv "$WORK/venv"
     "$WORK/venv/bin/python" -m pip install -q --upgrade pip
     # On Linux the default PyTorch download includes CUDA (several GB); this check needs only the CPU.
     [ "$(uname -s)" = Linux ] && TORCH_INDEX=(--index-url https://download.pytorch.org/whl/cpu) || TORCH_INDEX=()
-    "$WORK/venv/bin/python" -m pip install -q "${TORCH_INDEX[@]}" torch
+    # macOS has bash 3.2, where "${TORCH_INDEX[@]}" alone is an unbound variable when the array is empty.
+    "$WORK/venv/bin/python" -m pip install -q ${TORCH_INDEX[@]+"${TORCH_INDEX[@]}"} torch
     "$WORK/venv/bin/python" -m pip install -q numpy huggingface_hub
+    touch "$WORK/venv/.ovl-installed"
   fi
   PY=$WORK/venv/bin/python
 fi
