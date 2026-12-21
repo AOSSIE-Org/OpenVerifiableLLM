@@ -32,7 +32,8 @@ PY
 CODE=pub/$RUN_PATH; [ -d "$CODE/code" ] || CODE=pub/release/simple-run
 # The release's fetch.sh downloads from the moving `main` branch. Point it at the pinned
 # revision, so the record, checkpoints and data checked are the ones this line attests.
-sed -i "s|/resolve/main/|/resolve/$REV/|" "$CODE/code/simple/fetch.sh"
+sed -i.bak "s|/resolve/main/|/resolve/$REV/|" "$CODE/code/simple/fetch.sh"
+rm -f "$CODE/code/simple/fetch.sh.bak"
 grep -q "/resolve/$REV/" "$CODE/code/simple/fetch.sh" || { echo "OVL check FAIL: could not pin downloads to $REV"; exit 1; }
 cd "$CODE"
 BEFORE_LOCAL=$([ -f "$WORK/hf/$RUN_PATH/local-verifications.jsonl" ] && wc -l < "$WORK/hf/$RUN_PATH/local-verifications.jsonl" || echo 0)
