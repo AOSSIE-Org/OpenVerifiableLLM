@@ -16,6 +16,7 @@ from pathlib import Path
 import sys
 
 import torch
+from safetensors import SafetensorError
 from safetensors.torch import load_file, save_file
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -26,7 +27,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--run", required=True)
     p.add_argument("--model", default="conversation", choices=["base", "conversation"])
-    p.add_argument("--out", required=True)
+    p.add_argument("--out", required=True, help="destination file (its parent directory must exist)")
     a = p.parse_args()
     source = Path(a.run) / f"{a.model}-model.pt"
     if not source.is_file():
@@ -38,10 +39,14 @@ def main():
     except Exception as exc:
         sys.exit(f"source checkpoint {source} is invalid: {exc}")
     digest = ovl.model_digest(sd)
-    save_file({k: v.detach().clone().contiguous() for k, v in sd.items()}, a.out,
-              metadata={"ovl": json.dumps({"source": source.name, "model_digest": digest,
-                                           "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest()},
-                                          sort_keys=True)})
+    tensors = {k: v.detach().clone().contiguous() for k, v in sd.items()}
+    metadata = {"ovl": json.dumps({"source": source.name, "model_digest": digest,
+                                  "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest()},
+                                 sort_keys=True)}
+    try:
+        save_file(tensors, a.out, metadata=metadata)
+    except (OSError, SafetensorError) as exc:
+        sys.exit(f"could not write {a.out}: {exc}")
     if ovl.model_digest(load_file(a.out)) != digest:
         sys.exit(f"{a.out}: the weights differ from {source}")
     print(f"{a.out}: model digest {digest}")
