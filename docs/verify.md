@@ -29,7 +29,9 @@ unchanged. Install Homebrew OpenSSL 3 (`brew install openssl@3`) and export
 verifier selects it. The manual commands below clone the pinned v1.1.0 verifier, which always runs
 the literal `openssl` command and ignores `OVL_OPENSSL`; for those commands, and for the by-hand
 `openssl ts -verify` commands below, put Homebrew OpenSSL 3 first on PATH instead
-(`export PATH="$(brew --prefix openssl@3)/bin:$PATH"`), so `openssl` resolves to Homebrew.
+(`export PATH="$(brew --prefix openssl@3)/bin:$PATH"`), so `openssl` resolves to Homebrew. If you use
+a python.org Python on macOS and the FreeTSA certificate download fails with a certificate error,
+export `SSL_CERT_FILE=/etc/ssl/cert.pem` as well.
 
 The manual check needs Python 3.12 or newer, `git`, `openssl`, `sha256sum` and network access. On
 macOS, `sha256sum` comes with `brew install coreutils` (as `gsha256sum`). Download `release/simple-run/`
