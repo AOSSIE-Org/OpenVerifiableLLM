@@ -1,23 +1,26 @@
-"""OpenVerifiableLLM, simple production loop: train -> verify segments -> chat.
+"""OpenVerifiableLLM: train a model so that anyone can recompute its training bit for bit.
 
-One file, one GPU. Reuses the project's prepared streams, batch order and model:
-  G03 reproducible init     seeded CPU init (no pretrained weights); `verify` regenerates it
-  G04 exactly one pass      every target id checked in order; Wikipedia covered exactly once
-  G05 committed progress    chain.jsonl: hash-linked state digests at fixed boundaries, and
-                            every boundary checkpoint kept so anyone can start from it
-  G06 conversation phase    same loop on the conversation stream, fresh AdamW at transition
-  G07 exact replay          split into segments (boundary k -> k+1). Each segment is checked
-                            independently, bit for bit, so verification runs in parallel and
-                            the model is usable as soon as training ends.
+How a run is built:
+  start          a seeded random initialization; `verify --data` regenerates it
+  one pass       every Wikipedia token is trained on exactly once, in a fixed order
+  the record     chain.jsonl: at each boundary, a hash of the full model and optimizer state,
+                 linked to the previous entry. Every boundary checkpoint is kept
+  conversation   the same loop on the conversation data, with a fresh optimizer
+  segments       the training between two boundaries. Each one can be recomputed on its own,
+                 from its starting checkpoint, and compared with the record bit for bit
 
-Usage (on a pod):
+On any computer, no GPU needed:
+  python simple/ovl.py verify --run RUN --weights RUN/conversation-model.pt   # release vs. record
+  python simple/ovl.py chat   --run RUN --tokenizer PREP/tokenizer/tokenizer.json "What is Wikipedia?"
+
+On an RTX 5090 (bit-exact results need the training GPU type):
   python simple/ovl.py train  --data PREP --out RUN
   python simple/ovl.py verify --data PREP --run RUN --random 2        # spot check
   python simple/ovl.py verify --data PREP --run RUN --segment 7 8     # chosen segments
   python simple/ovl.py verify --data PREP --run RUN --all             # full replay
-  python simple/ovl.py verify --run RUN --weights RUN/conversation-model.pt
-  python simple/ovl.py chat   --run RUN --tokenizer PREP/tokenizer/tokenizer.json "What is Wikipedia?"
   python simple/ovl.py bench  --data PREP --seconds 600
+
+RUN is a run directory (chain.jsonl, anchor.json, models, checkpoints); PREP is the prepared data.
 
 Each new chain entry is also timestamped by two RFC 3161 authorities while training runs
 (simple/stamp.py; OVL_TIMESTAMP=0 turns it off), so the record shows when each boundary existed.
@@ -28,12 +31,18 @@ os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 import argparse
 import bisect
+import errno
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # Native Windows has no fcntl; concurrent train locking is not enforced there.
 import hashlib
 import json
 import math
 from pathlib import Path
 import queue
 import secrets
+import shutil
 import sys
 import tempfile
 import threading
@@ -56,12 +65,22 @@ RECIPE = {"batch_size": 32, "boundary_every": 18080, "context": 512, "init": "no
                        "conversation": "0.0001"},
           "model": {"attn_impl": "manual", "dropout": 0, "embed_dim": 384, "max_seq_len": 512,
                     "num_heads": 6, "num_layers": 6, "vocab_size": 32000}}
-DEV = os.environ.get("OVL_DEVICE", "cuda")  # "cpu" only for smoke tests
+# The GPU when there is one. Training and segment checks need it (see require_gpu); checking
+# a release's weights and record works on a CPU.
+DEV = os.environ.get("OVL_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
 if os.environ.get("OVL_BOUNDARY_EVERY"):  # smoke tests only
     RECIPE["boundary_every"] = int(os.environ["OVL_BOUNDARY_EVERY"])
     RECIPE["schedule"].update(warmup=2, wikipedia_updates=4)
 STOP = "stop"
 TIMESTAMP = os.environ.get("OVL_TIMESTAMP", "1") != "0"
+
+
+def require_gpu(what):
+    """Stop before work that only reproduces the published bits on the training GPU type, unless
+    OVL_DEVICE=cpu asks for a CPU run on purpose (tests and smoke runs)."""
+    if DEV == "cpu" and os.environ.get("OVL_DEVICE") != "cpu":
+        sys.exit(f"{what} needs an NVIDIA GPU, and none was found. The release reproduces bit for bit only "
+                 "on an RTX 5090 (see docs/verify.md). To run on the CPU anyway, for a test, set OVL_DEVICE=cpu.")
 
 
 def stages():
@@ -415,7 +434,7 @@ def initial_control():
             "batches": hashlib.sha256(b"ovl.simple.batches.v2").hexdigest()}
 
 
-def run_phases(data, model, opt, on_boundary, start=None):
+def run_phases(data, model, opt, on_boundary, start=None, start_kind=None):
     """Drive every stage from `start`; call on_boundary(kind, control, opt) at each boundary.
     on_boundary may return STOP to end early (segment verification)."""
     ctl = start or initial_control()
@@ -431,6 +450,12 @@ def run_phases(data, model, opt, on_boundary, start=None):
                 return ctl
         total, t0, loss = targets(data, phase), time.time(), None
         ranges = excluded(ctl)
+        # A fork can exclude the whole remaining Wikipedia suffix. Record its base even
+        # without an update; the starting kind avoids repeating an already saved base.
+        if start_kind == "fork" and phase == "wikipedia" and ctl["cursor"] < total \
+                and next_target(ctl["cursor"], ranges) == total:
+            if on_boundary("base", ctl, opt) == STOP:
+                return ctl
         for b, after in prefetch(data, phase, ctl["pos"], merged(ranges)):
             loss, cursor, bh = step(model, opt, b, ctl)
             ctl = {**ctl, "global_step": ctl["global_step"] + 1, "phase_step": ctl["phase_step"] + 1,
@@ -460,9 +485,12 @@ def read_chain(run):
     chain = []
     for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         try:
-            chain.append(json.loads(line))
+            entry = json.loads(line)
         except json.JSONDecodeError as err:
             sys.exit(f"{path}: line {n} is not valid JSON ({err.msg}); the file is cut off or damaged")
+        if not isinstance(entry, dict) or not {"index", "previous"} <= entry.keys():
+            sys.exit(f"{path}: line {n} is not a chain entry: it must be a JSON object with index and previous")
+        chain.append(entry)
     if not chain:
         sys.exit(f"{path} has no chain entries")
     for i, e in enumerate(chain):
@@ -477,8 +505,13 @@ def check_recipe_and_data(chain, data):
     recipe = hashlib.sha256(json.dumps(RECIPE, sort_keys=True).encode()).hexdigest()
     if chain[0].get("recipe") not in (None, recipe):
         sys.exit("this ovl.py's RECIPE differs from the one the chain was trained with; use ovl.py from the release's tag")
-    if chain[0]["data"] != {p: hashlib.sha256((Path(data) / p / "stream.json").read_bytes()).hexdigest()
-                            for p in ("wikipedia", "conversation")}:
+    stream_hashes = {}
+    for phase in ("wikipedia", "conversation"):
+        manifest = Path(data) / phase / "stream.json"
+        if not manifest.is_file():
+            sys.exit(f"{data} is not a prepared data directory: {phase}/stream.json not found")
+        stream_hashes[phase] = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    if chain[0]["data"] != stream_hashes:
         sys.exit("prepared data differs from the data the chain trained on (the stream.json hashes in entry 0)")
 
 
@@ -501,8 +534,26 @@ def load_checkpoint(run, entry, model):
 
 
 def cmd_train(a):
+    require_gpu("Training")
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
+    # Lock the output directory for the whole training run on POSIX.
+    # On platforms without fcntl (native Windows), no lock is enforced and .train.lock is only a marker file.
+    lock = (out / ".train.lock").open("a+")
+    try:
+        if fcntl:
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as e:
+                if e.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    sys.exit(f"another train is using {out}")
+                raise
+        _run_train(a, out)
+    finally:
+        lock.close()
+
+
+def _run_train(a, out):
     # A crash right after the file was opened can leave it empty: that is a run with no entries yet.
     chain_file = out / "chain.jsonl"
     chain = read_chain(out) if chain_file.exists() and chain_file.stat().st_size else []
@@ -545,7 +596,7 @@ def cmd_train(a):
         if TIMESTAMP:
             stamping.append(stamp.stamp_async(out, entry))
 
-    run_phases(a.data, model, opt, boundary, start)
+    run_phases(a.data, model, opt, boundary, start, chain[-1]["kind"] if start is not None else None)
     for t in stamping:
         t.join(timeout=120)
     print("training complete", flush=True)
@@ -571,6 +622,7 @@ def cmd_fork(a):
         sys.exit(f"checkpoint {src / f'ckpt-{k:05d}.pt'} not found")
     if not (src / "recipe.json").is_file():
         sys.exit(f"recipe {src / 'recipe.json'} not found")
+    check_recipe_and_data(chain, a.data)
     pages, ranges, docs = set(a.exclude_page), [], []
     with (Path(a.data) / "wikipedia" / "documents.jsonl").open("rb") as f:
         for line in f:
@@ -617,6 +669,18 @@ def cmd_fork(a):
              "previous": hashlib.sha256(json.dumps(chain[k], sort_keys=True).encode()).hexdigest(),
              "time": time.time(), "fork": record}
     (out / "chain.jsonl").write_text("\n".join(lines + [json.dumps(entry, sort_keys=True)]) + "\n", encoding="utf-8")
+
+    # Preserve the original timestamp evidence for inherited entries.
+    source_timestamps = src / "timestamps"
+    if source_timestamps.is_dir():
+        for i in range(k + 1):
+            for name in stamp.TSA:
+                receipt = source_timestamps / f"entry-{i:05d}.{name}.tsr"
+                if receipt.is_file():
+                    target_dir = out / "timestamps"
+                    target_dir.mkdir(exist_ok=True)
+                    shutil.copyfile(receipt, target_dir / receipt.name)
+
     read_chain(out)
     if TIMESTAMP:
         stamp.stamp_entry(out, entry)
@@ -630,9 +694,21 @@ def verify_segment(data, run, chain, k):
         model, _ = fresh()
         load_checkpoint(run, want, model)
         added = {key: v for key, v in want["control"].items() if key != "exclude"}
+        excl = want["control"].get("exclude")
+        cursor = chain[k]["control"].get("cursor")
+        ranges = excl.get("wikipedia") if isinstance(excl, dict) and set(excl) == {"wikipedia"} else None
+        ok_ranges = (
+            type(cursor) is int and isinstance(ranges, list) and bool(ranges)
+            and all(
+                isinstance(r, (list, tuple)) and len(r) == 2
+                and type(r[0]) is int and type(r[1]) is int
+                and r[0] >= cursor and r[1] > 0
+                for r in ranges
+            )
+        )
         ok = (want["state"] == chain[k]["state"] and want["model"] == chain[k]["model"] and
               added == chain[k]["control"] and "exclude" not in chain[k]["control"] and
-              all(s >= chain[k]["control"]["cursor"] for s, _ in excluded(want["control"])))
+              chain[k]["control"].get("phase") == "wikipedia" and ok_ranges)
         print(f"segment {k}->{k + 1} (fork): {'MATCH' if ok else 'MISMATCH'}", flush=True)
         return ok
     model, _ = fresh()
@@ -644,8 +720,12 @@ def verify_segment(data, run, chain, k):
         seen["ok"] = (want["kind"] == kind and want["control"] == ctl and want["state"] == state_digest(model, o)
                       and want["model"] == model_digest(model.state_dict()))  # the weights `--weights` checks
         return STOP
+    start_kind = chain[k]["kind"]
+    if start_kind == "fork" and want["kind"] == "transition":
+        # Older suffix-exclusion forks recorded the transition without an empty base.
+        start_kind = None
     t0 = time.time()
-    run_phases(data, model, opt, compare, chain[k]["control"])
+    run_phases(data, model, opt, compare, chain[k]["control"], start_kind)
     ok = seen.get("ok", False)
     print(f"segment {k}->{k + 1} ({chain[k + 1]['kind']}): {'MATCH' if ok else 'MISMATCH'} "
           f"in {time.time() - t0:.0f} s", flush=True)
@@ -666,7 +746,10 @@ def load_weights(path):
     if str(path).endswith(".safetensors"):
         from safetensors.torch import load_file
         return load_file(path)
-    return torch.load(path, map_location="cpu", weights_only=True)
+    sd = torch.load(path, map_location="cpu", weights_only=True)
+    if not isinstance(sd, dict) or not sd or not all(torch.is_tensor(v) for v in sd.values()):
+        sys.exit(f"{path} is not a model state dict")
+    return sd
 
 
 def released(chain, hit):
@@ -705,9 +788,41 @@ def check_anchor_timestamps(anchor, data):
     return stamped
 
 
-def cmd_verify(a):
-    run = Path(a.run)
+def _write_verification_report(run, chain, report):
+    with (run / "local-verifications.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps(report, sort_keys=True) + "\n")
+    replayed = sum("segment" in c for c in report["checks"])
+    if report["result"] == "PASS" and not replayed:
+        print("No training was recomputed. See docs/verify.md to check a segment on an RTX 5090.", flush=True)
+    print(f"verify {report['result']}: {len(report['checks'])} checks; {replayed} of {len(chain) - 1} segments", flush=True)
+
+
+def _fail_missing_data(run):
     chain = read_chain(run)
+    report = {"time": time.time(), "environment": environment(), "chain_head": chain[-1]["state"],
+              "checks": [], "result": "FAIL"}
+    _write_verification_report(run, chain, report)
+    sys.exit("--segment, --all and --random replay training and need --data")
+
+
+def cmd_verify(a):
+    random_count = 0 if a.random is None else a.random
+    if random_count < 0:
+        sys.exit("--random must not be negative")
+    run = Path(a.run)
+    if (a.segment is not None or a.all or random_count > 0) and not a.data:
+        _fail_missing_data(run)
+    if a.data and (a.all or a.segment or random_count):
+        require_gpu("Recomputing a segment")
+    if a.weights and not Path(a.weights).is_file():
+        sys.exit(f"weights file {a.weights} not found")
+    chain = read_chain(run)
+    n = len(chain) - 1  # segment k replays entry k to entry k + 1
+    if any(not 0 <= k < n for k in a.segment or []):
+        sys.exit(f"--segment out of range: valid segments are 0..{n - 1}" if n else
+                 "--segment out of range: this chain has no segments")
+    if a.data:
+        check_recipe_and_data(chain, a.data)  # before the anchor's network checks
     anchor = Path(a.anchor) if a.anchor else run / "anchor.json"
     checks = []
     if anchor.exists():
@@ -732,39 +847,38 @@ def cmd_verify(a):
     else:
         print("WARNING: --no-anchor: the chain is not compared with a timestamped anchor", flush=True)
     report = {"time": time.time(), "environment": environment(), "chain_head": chain[-1]["state"], "checks": checks}
-    if a.data:
-        check_recipe_and_data(chain, a.data)  # fail before any GPU time is spent
     env = chain[0].get("environment", {})
     if a.data and env and env != report["environment"]:
         print(f"WARNING: environment differs from training: {env} vs {report['environment']}", flush=True)
     if a.weights:
         sd = load_weights(a.weights)
-        hit = [e["index"] for e in chain if e["model"] == model_digest(sd)]
+        digest = model_digest(sd)  # hash once, not once per chain entry
+        hit = [e["index"] for e in chain if e["model"] == digest]
         ok = released(chain, hit) is not None
         print(f"weights {a.weights}: {weights_verdict(chain, hit, ok)}", flush=True)
         entry = released(chain, hit) if ok else hit[-1] if hit else None
         report["checks"].append({"weights": str(a.weights), "chain_entry": entry, "match": ok})
     if a.data:
         model, opt = fresh()  # regenerate the seeded initialization
-        ok = state_digest(model, opt) == chain[0]["state"]
+        ok = (chain[0].get("kind") == "initial" and chain[0].get("control") == initial_control()
+              and chain[0].get("model") == model_digest(model.state_dict())
+              and state_digest(model, opt) == chain[0]["state"])
         print(f"initialization: {'MATCH' if ok else 'MISMATCH'}", flush=True)
         report["checks"].append({"initialization": ok})
         segments = range(len(chain) - 1) if a.all else list(a.segment or [])
-        if a.random:
+        if random_count:
             pool = [k for k in range(len(chain) - 1) if k not in segments]
-            segments = list(segments) + [pool.pop(secrets.randbelow(len(pool))) for _ in range(min(a.random, len(pool)))]
+            segments = list(segments) + [pool.pop(secrets.randbelow(len(pool))) for _ in range(min(random_count, len(pool)))]
         for k in sorted(segments):
             report["checks"].append({"segment": [k, k + 1], "match": verify_segment(a.data, run, chain, k)})
     report["result"] = "PASS" if report["checks"] and all(c.get("match", c.get("initialization")) for c in report["checks"]) else "FAIL"
-    with (run / "local-verifications.jsonl").open("a", encoding="utf-8") as f:
-        f.write(json.dumps(report, sort_keys=True) + "\n")
-    print(f"verify {report['result']}: {len(report['checks'])} checks; "
-          f"{sum('segment' in c for c in report['checks'])} of {len(chain) - 1} segments", flush=True)
+    _write_verification_report(run, chain, report)
     if report["result"] != "PASS":
         sys.exit(1)
 
 
 def cmd_bench(a):
+    require_gpu("bench")
     model, opt = fresh()
     ctl, n, t0 = initial_control(), 0, None
     for b, _ in prefetch(a.data, "wikipedia", [0, 0]):
@@ -775,6 +889,8 @@ def cmd_bench(a):
             t0 = time.time()
         if t0 and time.time() - t0 >= a.seconds:
             break
+    if n < 51:
+        sys.exit(f"stream ended after {n} updates; need at least 51 to time after 50 warm-up steps")
     if DEV == "cuda": torch.cuda.synchronize()
     ms = 1000 * (time.time() - t0) / (n - 50)
     total = RECIPE["schedule"]["wikipedia_updates"]
@@ -784,14 +900,74 @@ def cmd_bench(a):
                       "minutes_per_segment": round(RECIPE["boundary_every"] * ms / 6e4, 1)}))
 
 
+def _positive_int(value, label, recipe_file):
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        sys.exit(f"{recipe_file} has an invalid {label}: {value}")
+    return value
+
+
+def _chat_config(run_dir):
+    """Load model config and context length from RUN/recipe.json when present."""
+    recipe_file = run_dir / "recipe.json"
+    if not recipe_file.is_file():
+        return RECIPE["model"], RECIPE["context"]
+    try:
+        data = json.loads(recipe_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as err:
+        sys.exit(f"{recipe_file} is not valid JSON: {err}")
+    if not isinstance(data, dict) or not isinstance(data.get("model"), dict):
+        sys.exit(f"{recipe_file} is missing a valid 'model' configuration")
+    model_cfg = data["model"]
+    max_seq = _positive_int(model_cfg.get("max_seq_len", 256), "max_seq_len", recipe_file)
+    embed_dim = _positive_int(model_cfg.get("embed_dim", 384), "embed_dim", recipe_file)
+    num_heads = _positive_int(model_cfg.get("num_heads", 6), "num_heads", recipe_file)
+    if embed_dim % num_heads != 0:
+        sys.exit(
+            f"{recipe_file} requires embed_dim ({embed_dim}) to be divisible by num_heads ({num_heads})"
+        )
+    context = _positive_int(data.get("context", max_seq), "context length", recipe_file)
+    if context > max_seq:
+        sys.exit(f"{recipe_file} context {context} exceeds model max_seq_len {max_seq}")
+    return model_cfg, context
+
+
 @torch.no_grad()
 def cmd_chat(a):
-    if a.temperature < 0:
-        sys.exit("--temperature must be non-negative")
+    if not math.isfinite(a.temperature) or a.temperature < 0:
+        sys.exit("--temperature must be non-negative and finite")
+    if a.tokens <= 0:
+        sys.exit("--tokens must be positive")
+    run_dir = Path(a.run)
+    tok_path = Path(a.tokenizer)
+    if not tok_path.is_file():
+        sys.exit(f"tokenizer {tok_path} not found")
+    weights_path = run_dir / f"{a.model}-model.pt"
+    if not weights_path.is_file():
+        sys.exit(f"weights {weights_path} not found")
+
+    model_cfg, context = _chat_config(run_dir)
     from tokenizers import Tokenizer
-    tok = Tokenizer.from_file(a.tokenizer)
-    model = TinyGPT(**RECIPE["model"]).to(DEV)
-    model.load_state_dict(torch.load(Path(a.run) / f"{a.model}-model.pt", map_location=DEV, weights_only=True))
+    try:
+        tok = Tokenizer.from_file(str(tok_path))
+    except Exception as err:
+        sys.exit(f"tokenizer {tok_path} could not be loaded: {err}")
+
+    try:
+        model = TinyGPT(**model_cfg).to(DEV)
+    except (TypeError, ValueError) as err:
+        sys.exit(f"invalid model configuration in recipe: {err}")
+
+    try:
+        sd = torch.load(weights_path, map_location=DEV, weights_only=True)
+    except Exception as err:
+        sys.exit(f"weights {weights_path} could not be loaded: {err}")
+    if not isinstance(sd, dict) or not sd or not all(isinstance(k, str) and torch.is_tensor(v) for k, v in sd.items()):
+        sys.exit(f"weights {weights_path} is not a state dict")
+    try:
+        model.load_state_dict(sd)
+    except RuntimeError as err:
+        sys.exit(f"weights {weights_path} do not match the model configuration: {err}")
+
     model.lm_head.weight = model.transformer["wte"].weight
     model.eval()
     ids = [i + OFFSET for i in tok.encode(a.prompt, add_special_tokens=False).ids]
@@ -799,7 +975,7 @@ def cmd_chat(a):
     g = torch.Generator(device=DEV).manual_seed(a.seed)
     out = []
     for _ in range(a.tokens):
-        x = torch.tensor([ids[-RECIPE["context"]:]], device=DEV)
+        x = torch.tensor([ids[-context:]], device=DEV)
         logits = model(x)[0, -1].float()
         if a.temperature == 0:
             nxt = int(logits.argmax())
@@ -816,11 +992,16 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     s = p.add_subparsers(dest="cmd", required=True)
     t = s.add_parser("train"); t.add_argument("--data", required=True); t.add_argument("--out", required=True)
-    v = s.add_parser("verify"); v.add_argument("--run", required=True); v.add_argument("--data")
-    v.add_argument("--segment", type=int, nargs="*"); v.add_argument("--random", type=int, default=0)
-    v.add_argument("--all", action="store_true"); v.add_argument("--weights")
+    v = s.add_parser("verify", help="check a run or a release against its record")
+    v.add_argument("--run", required=True, help="the run directory: chain.jsonl, anchor.json, models")
+    v.add_argument("--data", help="the prepared data directory; needed to recompute segments")
+    v.add_argument("--segment", type=int, nargs="*", help="recompute these segments (k means boundary k to k+1)")
+    v.add_argument("--random", type=int, default=None, help="also recompute this many randomly chosen segments")
+    v.add_argument("--all", action="store_true", help="recompute every segment")
+    v.add_argument("--weights", help="check that this model file (.pt or .safetensors) is in the record")
     anchored = v.add_mutually_exclusive_group()
-    anchored.add_argument("--anchor"); anchored.add_argument("--no-anchor", action="store_true")
+    anchored.add_argument("--anchor", help="the timestamped anchor to compare with (default: RUN/anchor.json)")
+    anchored.add_argument("--no-anchor", action="store_true", help="only for a run that has no anchor yet")
     v.add_argument("--no-timestamps", action="store_true", help="skip the anchor's RFC 3161 timestamp check")
     fk = s.add_parser("fork"); fk.add_argument("--run", required=True); fk.add_argument("--data", required=True)
     fk.add_argument("--at", type=int, required=True); fk.add_argument("--exclude-page", nargs="+", default=[])
@@ -832,6 +1013,11 @@ def main():
     c.add_argument("--tokens", type=int, default=200); c.add_argument("--temperature", type=float, default=0.8)
     c.add_argument("--seed", type=int, default=0)
     a = p.parse_args()
+    if a.cmd == "verify" and a.random is not None:
+        if a.random < 0:
+            sys.exit("--random must not be negative")
+        if not a.data:
+            _fail_missing_data(Path(a.run))
     {"train": cmd_train, "fork": cmd_fork, "verify": cmd_verify, "bench": cmd_bench, "chat": cmd_chat}[a.cmd](a)
 
 
