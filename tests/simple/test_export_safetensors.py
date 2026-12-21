@@ -101,9 +101,11 @@ def test_verify_rejects_a_changed_safetensors_file(tmp_path):
     changed = safetensors.load_file(out)
     name = next(k for k, v in changed.items() if v.is_floating_point())
     changed[name][(0,) * changed[name].ndim] += 1e-6
-    safetensors.save_file(changed, out)
+    # Write a second file: on Windows `out` stays memory-mapped by load_file and can't be overwritten.
+    altered = tmp_path / "altered.safetensors"
+    safetensors.save_file(changed, altered)
     with pytest.raises(SystemExit):
-        verify(tmp_path, out)
+        verify(tmp_path, altered)
 
 
 def test_export_reports_missing_source_checkpoint(tmp_path):
@@ -121,3 +123,14 @@ def test_export_reports_invalid_source_checkpoint(tmp_path):
     assert r.returncode != 0
     assert "source checkpoint" in r.stderr and "is invalid" in r.stderr
     assert "Traceback" not in r.stderr
+
+
+def test_export_reports_unwritable_destination(tmp_path):
+    make_run(tmp_path)
+    out = tmp_path / "missing" / "out.safetensors"
+    r = subprocess.run([sys.executable, str(ROOT / "simple" / "export_safetensors.py"), "--run", str(tmp_path),
+                        "--out", str(out)], capture_output=True, text=True)
+    assert r.returncode != 0
+    assert f"could not write {out}:" in r.stderr
+    assert "Traceback" not in r.stderr
+    assert not out.exists()
