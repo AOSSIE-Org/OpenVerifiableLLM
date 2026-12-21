@@ -10,6 +10,7 @@ see [verify](../docs/verify.md).
 
 | I want to… | Run | Needs |
 |---|---|---|
+| Check the release in one command (download, hashes, record, weights) | `bash simple/check_release.sh` | any CPU, ~2 minutes |
 | Check the released weights and record | `python simple/ovl.py verify --run RUN --weights RUN/conversation-model.pt` | any CPU |
 | Check one training segment of the release | `bash simple/verify_segment.sh` | RTX 5090 |
 | Do that in one click on a fresh pod | the RunPod template in [`checker_template.md`](checker_template.md), which runs [`checker_pod.sh`](checker_pod.sh) | RTX 5090 pod |
@@ -32,9 +33,20 @@ On a CPU, set `OVL_DEVICE=cpu`.
 `fork --at K` requires an existing, nonnegative boundary index in the source chain.
 Out-of-range indices are rejected before creating the fork output directory.
 
+If a fork excludes every remaining Wikipedia document, resuming `train` still records a
+`base` boundary and writes `base-model.pt` before conversation training. This boundary keeps
+the fork's model, optimizer and control unchanged: no Wikipedia update is needed. Resuming
+from the saved base continues to conversation training without writing another base boundary.
+Replay also supports older forks whose next recorded boundary is the conversation transition
+instead of a base; the recorded control and state digests must still match exactly.
+
 `loo_eval.py --controls N` requires a positive count no larger than the eligible
 control-document pool. Invalid counts fail before model loading; evaluation never
 silently reduces the requested sample size.
+
+`loo_eval.py --prompt` sets the completions of the base models and `--chat-prompt`
+the question asked to the conversation models. Both default to prompts about the
+removed 3I/ATLAS articles, so pass your own when a fork removes other pages.
 
 ## Files
 
@@ -43,12 +55,13 @@ silently reduces the requested sample size.
 | [`ovl.py`](ovl.py) | The loop. Commands: `train` (re-running it with the same `--out` resumes, after checking that the recipe and the prepared data are the ones entry 0 recorded), `verify` (`--weights`, `--segment`, `--random`, `--all`, `--data`; it needs the run's `anchor.json` and its two timestamps, or `--anchor FILE`; `--no-anchor` and `--no-timestamps` are only for a run that hasn't been anchored yet), `fork`, `chat`, `bench` |
 | [`model.py`](model.py), [`data.py`](data.py) | The GPT model, and the token ids, batch layout and seeding shared with the data preparation (copied unchanged from commit `3f882ad`) |
 | [`stamp.py`](stamp.py) | RFC 3161 timestamps (FreeTSA and DigiCert) for each chain entry while training runs; `--check` verifies them. `OVL_TIMESTAMP=0` turns stamping off |
+| [`check_release.sh`](check_release.sh) | The laptop check in one command: a CPU-only Python environment, the release without its checkpoints, the hash list, then `ovl.py verify` |
 | [`verify_segment.sh`](verify_segment.sh) | Downloads the release's data, record and the needed checkpoints, then checks `K` random segments (or `SEGMENTS="7 8"`) |
 | [`checker_pod.sh`](checker_pod.sh) | One-click check for a fresh RTX 5090 pod: fetches the release code at a pinned revision, runs `verify_segment.sh`, prints one result line to share |
 | [`receipt.py`](receipt.py) | Check receipts (roadmap item 6): `keygen`, `derive` the segments a drand round, the release and the checker's key give, `sign` the result from a `verify` report, and `verify` a receipt. VALID means the round's signature matches a rounds file you supply. A receipt alone doesn't show that the checker didn't try rounds or keys until one drew the segment they wanted; a registered check does |
 | [`checkers.py`](checkers.py) | [Registered checks](../docs/verify.md#registered-checks): `register` a key and m checks by a pull request, whose merge time picks the drand round. `ledger` lists every registered check, reported or not, and bounds the forged segments the independent MATCHes could miss |
 | [`checker_template.md`](checker_template.md) | The description and start command of the public RunPod template |
-| [`beacon.py`](beacon.py) | drand quicknet rounds for roadmap item 6: maps rounds to times, fetches a round, and checks its BLS signature offline when `py_ecc` is installed (`--require-bls` fails without it) |
+| [`beacon.py`](beacon.py) | drand quicknet rounds for roadmap item 6: maps rounds to times, fetches a round and checks its BLS signature offline with `py_ecc`. Without `py_ecc` it refuses the round ([below](#drand-rounds)) |
 | [`run_full.sh`](run_full.sh) | Whole production loop on one pod: bench, train, spot-check segments, chat sample. Re-running resumes |
 | [`follow.sh`](follow.sh) | Runs on a second pod during training: mirrors every checkpoint off the training pod and checks each segment as it closes |
 | [`fetch.sh`](fetch.sh) | Parallel ranged downloads from the release dataset; sourced by the other scripts |
@@ -64,12 +77,42 @@ silently reduces the requested sample size.
 
 - Python 3.12, PyTorch and NumPy. `chat` and `loo_eval.py` also need `tokenizers==0.23.2`, and
   `export_gguf.py` needs `gguf`. The shell scripts install what they need. For development, use the
-  hash-locked environment in [CONTRIBUTING.md](../CONTRIBUTING.md#development-setup).
+  hash-locked environment in [README.md](../README.md#setup).
 - Bit-exact training and segment checks: an RTX 5090 with the image
   `runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404` (PyTorch 2.8.0, CUDA 12.8). Other GPU
   architectures don't reproduce the bits; see [hardware](../docs/how-it-works.md#results).
 
 Tests: `OVL_DEVICE=cpu OVL_TIMESTAMP=0 python -m pytest tests`.
+
+## drand rounds
+
+A check is assigned from a [drand](https://drand.love) quicknet round: its randomness is the SHA-256
+of the round's BLS signature. `beacon.py` fetches a round from a relay and checks that signature
+against quicknet's public key with `py_ecc`, so no relay has to be trusted:
+
+```text
+$ python simple/beacon.py --at 1794213000
+{"round_at": 33803212, "next_round": 33803213}
+$ python simple/beacon.py 33803213
+{"round": 33803213, "signature": "96e8f240…a845", "randomness": "ce27d409…652e", "bls_verified": true}
+```
+
+Without `py_ecc` (it is in `requirements/preparation.lock`), the signature can't be checked, so
+`beacon.py` and `verify_round()` refuse the round:
+
+```text
+$ python simple/beacon.py 33803213
+round 33803213: INVALID (py_ecc is needed to check the BLS signature)
+$ python simple/beacon.py 33803213 --allow-unverified
+{"round": 33803213, "signature": "96e8f240…a845", "randomness": "ce27d409…652e", "bls_verified": false}
+```
+
+`--allow-unverified` (`require_bls=False`) is only for looking at a round. Code that assigns a check
+from a round keeps the default, which fails unless `bls_verified` is true.
+
+The tests need no network. `tests/simple/test_beacon.py` holds round 33803213's real signature,
+the same signature plus a point of order 3 (on the curve but outside the prime-order subgroup), and
+the signature of round 33803214. Only the first verifies for round 33803213.
 
 ## Run the model in Ollama
 
