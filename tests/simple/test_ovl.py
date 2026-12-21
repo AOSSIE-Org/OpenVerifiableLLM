@@ -119,6 +119,25 @@ class ChainLinkTests(unittest.TestCase):
         )
         self.assertEqual(ovl.read_chain(self.run), self.chain)
 
+    def test_line_that_is_not_a_json_object_is_reported_with_its_line_number(self):
+        for bad in ("null", "5", "[]", '"text"'):
+            with self.subTest(line=bad):
+                write_chain(self.run, self.chain[:1])
+                with (self.run / "chain.jsonl").open("a") as f:
+                    f.write(bad + "\n")
+                with self.assertRaisesRegex(SystemExit, r"chain\.jsonl: line 2 is not a chain entry"):
+                    ovl.read_chain(self.run)
+
+    def test_entry_missing_index_or_previous_is_reported_with_its_line_number(self):
+        for missing in ("index", "previous"):
+            with self.subTest(missing=missing):
+                write_chain(self.run, self.chain[:1])
+                broken = {k: v for k, v in self.chain[1].items() if k != missing}
+                with (self.run / "chain.jsonl").open("a") as f:
+                    f.write(json.dumps(broken, sort_keys=True) + "\n")
+                with self.assertRaisesRegex(SystemExit, r"chain\.jsonl: line 2 is not a chain entry"):
+                    ovl.read_chain(self.run)
+
 
 class LearningRateTests(unittest.TestCase):
     def test_depends_only_on_step_and_phase(self):
@@ -279,6 +298,16 @@ class WeightsMatchTests(unittest.TestCase):
         report = json.loads((self.run / "local-verifications.jsonl").read_text().splitlines()[-1])
         self.assertEqual(report["result"], "FAIL")
         self.assertIsNone(report["checks"][0]["chain_entry"])
+
+    def test_bad_segment_or_random_fails_before_any_check(self):
+        chain = ovl.read_chain(self.run)  # 4 entries, so segments 0..2
+        for n, segment, random, error in ((4, [3], 0, r"valid segments are 0\.\.2"), (4, [-1], 0, "--segment out of range"),
+                                          (1, [0], 0, "this chain has no segments"), (4, [0], -1, "--random must not")):
+            write_chain(self.run, chain[:n])
+            a = argparse.Namespace(run=str(self.run), data=str(self.run / "no-data"), weights=None, segment=segment,
+                                   random=random, all=False, anchor=None, no_anchor=True)
+            with self.assertRaisesRegex(SystemExit, error):
+                ovl.cmd_verify(a)
 
 
 class TrainResumeTests(unittest.TestCase):
