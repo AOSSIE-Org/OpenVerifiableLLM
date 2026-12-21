@@ -22,6 +22,12 @@ Run `bash simple/check_release.sh` from a clone of this repository (about 2 minu
 the SHA-256 of `release-hashes.txt` against `anchor.json` and requires both model files, the chain
 and the recipe. The manual commands below skip missing files and do not authenticate the hash list.
 
+One macOS limitation applies to both checks: the system `openssl` is LibreSSL, which cannot build
+the DigiCert timestamp chain, so the DigiCert timestamp check fails there even when the anchor is
+unchanged. Install Homebrew OpenSSL 3 (`brew install openssl@3`) and point verification at it with
+`OVL_OPENSSL`, for example `OVL_OPENSSL="$(brew --prefix openssl@3)/bin/openssl"`, before running
+either check.
+
 The manual check needs Python 3.12 or newer, `git`, `openssl`, `sha256sum` and network access. On
 macOS, `sha256sum` comes with `brew install coreutils` (as `gsha256sum`). Download `release/simple-run/`
 without the `ckpt-*.pt` files, then from that folder:
@@ -178,7 +184,10 @@ openssl ts -verify -in anchor.freetsa.tsr -data anchor.json -CAfile cacert.pem -
 ```
 
 Each prints `Verification: OK`. Runs trained with the current `simple/ovl.py` also stamp every chain
-entry as it is written. Check those with `python simple/stamp.py RUN --check`.
+entry as it is written. Check those with `python simple/stamp.py RUN --check`. On macOS, run the
+`openssl ts -verify` commands above with Homebrew OpenSSL 3 instead of the system LibreSSL, as
+described in [section 1](#1-consistency-check-without-a-gpu), or the DigiCert check fails even when
+the anchor is unchanged.
 
 ## Check a release file's signature
 
