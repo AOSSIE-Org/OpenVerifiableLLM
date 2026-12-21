@@ -37,12 +37,11 @@ With `make`, run `make setup` and `make check`. Use `make help` to list the comm
 To run Ruff on each commit, install the optional hook with `uv tool install pre-commit`
 and then `pre-commit install`.
 
-With `uv`, install both locks in the active environment. The preparation lock takes PyTorch
-from the PyTorch index and everything else from PyPI.
+With `uv`, pass both locks in one command. On Windows, pytest needs the colorama pin
+and hashes from the preparation lock.
 
 ```bash
-uv pip install --index-strategy unsafe-best-match --require-hashes -r requirements/preparation.lock
-uv pip install --require-hashes -r requirements/ci.lock
+uv pip install --index-strategy unsafe-best-match --require-hashes -r requirements/preparation.lock -r requirements/ci.lock
 ```
 
 Training and segment checks need an RTX 5090. Everything in `tests/` runs on a CPU. To add a
