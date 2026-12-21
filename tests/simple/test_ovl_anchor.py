@@ -239,6 +239,30 @@ class AnchorTimestamps(unittest.TestCase):
         self.assertIn(ca_error, message)
         self.assertIn("OVL_OPENSSL", message)
 
+    def test_freetsa_failure_is_not_reported_with_digicert_libressl_advice(self):
+        """A FreeTSA failure on LibreSSL is its own error, not a DigiCert chain problem."""
+        original = (self.run / "anchor.json").read_bytes()
+        digest = hashlib.sha256(original).hexdigest()
+        (self.run / "anchor.freetsa.tsr").write_bytes(reply_with_imprint(digest))
+        freetsa_error = "Verify error:certificate has expired"
+
+        def openssl_stub(tsr, name, imprint, certs):
+            if name == "freetsa":
+                return False, "Oct 20 14:38:43 2026 GMT"
+            return True, "Oct 20 14:38:43 2026 GMT"
+
+        with mock.patch.object(ovl.stamp, "verify_reply", side_effect=openssl_stub), \
+             mock.patch.object(ovl.stamp, "verify_failure_detail", return_value=freetsa_error), \
+             mock.patch.object(ovl.stamp, "is_libressl", return_value=True):
+            with self.assertRaises(SystemExit) as cm:
+                self.verify()
+        message = str(cm.exception)
+        self.assertIn("anchor.freetsa.tsr", message)
+        self.assertIn(freetsa_error, message)
+        self.assertNotIn("the anchor was changed", message)
+        self.assertNotIn("LibreSSL cannot verify this DigiCert chain", message)
+        self.assertNotIn("OVL_OPENSSL", message)
+
     def test_genuine_anchor_change_still_fails_as_tampering(self):
         """A reply whose imprint is for different bytes must still be reported as tampering."""
         original = (self.run / "anchor.json").read_bytes()

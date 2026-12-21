@@ -736,7 +736,7 @@ def check_anchor_timestamps(anchor, data, out=None):
                 else:
                     detail = stamp.verify_failure_detail(tsr, name, ["-data", str(snapshot)], certs)
                     reason = f"openssl could not verify the timestamp: {detail}"
-                    if stamp.is_libressl():
+                    if name == "digicert" and stamp.is_libressl():
                         reason += ("; LibreSSL cannot verify this DigiCert chain, install openssl@3 "
                                    "and set OVL_OPENSSL to its path")
                 sys.exit(f"timestamp {tsr} does not verify for {anchor}: {reason}")
