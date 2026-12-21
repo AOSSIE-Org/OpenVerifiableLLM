@@ -17,6 +17,20 @@ ROOT = Path(__file__).resolve().parents[2]
 VERIFY_SH = ROOT / "simple" / "verify_segment.sh"
 
 
+def _find_posix_bash():
+    if os.name != "nt":
+        return shutil.which("bash"), None
+    git_usr_bin = Path(r"C:\Program Files\Git\usr\bin")
+    bash = git_usr_bin / "bash.exe"
+    return (str(bash), str(git_usr_bin)) if bash.is_file() else (None, None)
+
+
+def _write_stub(bin_dir, name, body):
+    path = bin_dir / name
+    path.write_text("#!/bin/sh\n" + body.lstrip("\n"), encoding="utf-8", newline="\n")
+    path.chmod(0o755)
+
+
 def _extract_python_blocks():
     text = VERIFY_SH.read_text(encoding="utf-8")
     blocks = re.findall(r'<<\'PY\'\r?\n(.*?)\r?\nPY', text, re.DOTALL)
@@ -57,10 +71,73 @@ class VerifySegmentScriptTests(unittest.TestCase):
             rc, _ = _exec_block(self.precheck, [segs, k])
             self.assertEqual(rc, 0)
 
-    def test_selector_ignores_blank_lines_and_deduplicates_segments(self):
+    def _run_verify_sh(self, chain_text, **extra_env):
+        bash, extra_bin = _find_posix_bash()
+        if not bash:
+            self.skipTest("POSIX bash required")
+        work = Path(self.tmp.name) / "work"
+        work.mkdir(exist_ok=True)
+        test_chain = work / "remote-chain.jsonl"
+        test_chain.write_text(chain_text, encoding="utf-8")
+        fetch_log = work / "fetched.log"
+
+        stub_bin = work / "bin"
+        stub_bin.mkdir(exist_ok=True)
+        _write_stub(stub_bin, "pip", "exit 0\n")
+        _write_stub(
+            stub_bin,
+            "aria2c",
+            """
+dir="" out="" url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -d) dir="$2"; shift 2 ;;
+    -o) out="$2"; shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+printf '%s\\n' "$url" >> "$FETCH_LOG"
+if [ "$out" = "chain.jsonl" ]; then
+  mkdir -p "$dir"
+  cp "$TEST_CHAIN" "$dir/$out"
+fi
+""",
+        )
+        _write_stub(
+            stub_bin,
+            "python",
+            """
+if [ "${1:-}" = "-" ]; then
+  exec "$REAL_PYTHON" "$@"
+fi
+printf 'ovl %s\\n' "$*" >> "$FETCH_LOG"
+exit 0
+""",
+        )
+
+        env = os.environ.copy()
+        path_parts = [str(stub_bin)]
+        if extra_bin:
+            path_parts.append(extra_bin)
+        path_parts.append(env.get("PATH", ""))
+        env["PATH"] = os.pathsep.join(path_parts)
+        env["WORK"] = work.as_posix()
+        env["FETCH_LOG"] = fetch_log.as_posix()
+        env["TEST_CHAIN"] = test_chain.as_posix()
+        env["REAL_PYTHON"] = sys.executable
+        env.pop("SEGMENTS", None)
+        env.pop("K", None)
+        env.update(extra_env)
+
+        res = subprocess.run([bash, str(VERIFY_SH)], env=env, capture_output=True, text=True, timeout=30)
+        fetched = fetch_log.read_text(encoding="utf-8").splitlines() if fetch_log.exists() else []
+        return res, fetched
+
+    def test_selector_deduplicates_segments_and_rejects_blank_lines(self):
         entries = [{"index": i} for i in range(4)]
         self.chain_path.write_text(
-            "\n".join(json.dumps(e) for e in entries) + "\n\n\n",
+            "\n".join(json.dumps(e) for e in entries) + "\n",
             encoding="utf-8",
         )
         rc, out = _exec_block(self.selector, [str(self.chain_path), "2 0 2", "1"])
@@ -70,6 +147,14 @@ class VerifySegmentScriptTests(unittest.TestCase):
         rc_rand, out_rand = _exec_block(self.selector, [str(self.chain_path), "", "5"])
         self.assertEqual(rc_rand, 0)
         self.assertEqual(out_rand.strip(), "0 1 2")
+
+        self.chain_path.write_text(
+            "\n".join(json.dumps(e) for e in entries) + "\n\n",
+            encoding="utf-8",
+        )
+        rc_blank, msg_blank = _exec_block(self.selector, [str(self.chain_path), "0", "1"])
+        self.assertNotEqual(rc_blank, 0)
+        self.assertIn("could not be parsed", msg_blank)
 
     def test_selector_rejects_out_of_range_and_short_chain(self):
         entries = [{"index": i} for i in range(3)]
@@ -84,13 +169,36 @@ class VerifySegmentScriptTests(unittest.TestCase):
         self.assertNotEqual(rc_short, 0)
         self.assertIn("need at least 2", msg_short)
 
+    def test_out_of_range_segment_fetches_only_chain_and_stops(self):
+        chain_text = "\n".join(json.dumps({"index": i}) for i in range(3)) + "\n"
+        res, fetched = self._run_verify_sh(chain_text, SEGMENTS="99")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("out of range", res.stderr)
+        self.assertEqual(len(fetched), 1)
+        self.assertTrue(fetched[0].endswith("/release/simple-run/chain.jsonl"))
+
+    def test_blank_line_in_chain_fetches_only_chain_and_stops(self):
+        chain_text = "\n".join(json.dumps({"index": i}) for i in range(3)) + "\n\n"
+        res, fetched = self._run_verify_sh(chain_text, SEGMENTS="0")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("could not be parsed", res.stderr)
+        self.assertEqual(len(fetched), 1)
+        self.assertTrue(fetched[0].endswith("/release/simple-run/chain.jsonl"))
+
+    def test_invalid_k_or_segments_fetches_nothing(self):
+        chain_text = "\n".join(json.dumps({"index": i}) for i in range(3)) + "\n"
+        res, fetched = self._run_verify_sh(chain_text, K="0")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("positive integer", res.stderr)
+        self.assertEqual(fetched, [])
+
     def test_fetches_chain_before_prepared_data(self):
         text = VERIFY_SH.read_text(encoding="utf-8")
         self.assertLess(text.index('fetch "$RUN_PATH/chain.jsonl"'), text.index("$PREP_FILES"))
 
     def test_shell_syntax_on_posix(self):
-        bash = shutil.which("bash")
-        if os.name == "nt" or not bash:
+        bash, _ = _find_posix_bash()
+        if not bash:
             self.skipTest("POSIX bash required")
         res = subprocess.run([bash, "-n", str(VERIFY_SH)], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
