@@ -17,8 +17,11 @@ folder `release/simple-run/`. The terms (segment, boundary, chain entry, anchor)
 
 ## 1. Consistency check, without a GPU
 
-`bash simple/check_release.sh`, from a clone of this repository, does all of this in one command (about
-2 minutes). By hand, it needs Python 3.12 or newer, `git`, `openssl`, `sha256sum` and network access. On
+Run `bash simple/check_release.sh` from a clone of this repository (about 2 minutes). It also checks
+the SHA-256 of `release-hashes.txt` against `anchor.json` and requires both model files, the chain
+and the recipe. The manual commands below skip missing files and do not authenticate the hash list.
+
+The manual check needs Python 3.12 or newer, `git`, `openssl`, `sha256sum` and network access. On
 macOS, `sha256sum` comes with `brew install coreutils` (as `gsha256sum`). Download `release/simple-run/`
 without the `ckpt-*.pt` files, then from that folder:
 

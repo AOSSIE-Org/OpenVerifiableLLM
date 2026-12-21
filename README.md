@@ -67,7 +67,7 @@ ollama run ryoari/openverifiablellm "Tell me about the Moon."
 
 **2. Consistency check, no GPU (about 2 minutes).** Needs Python 3.12 or newer, `git`, `openssl`
 and network access. One command sets up a CPU-only Python environment, downloads the release without
-its checkpoints, checks the downloaded files against their hash list, and checks the record and the
+its checkpoints, checks both models, the chain and the recipe against the anchored hash list, and checks the record and the
 weights:
 
 ```bash

@@ -5,7 +5,7 @@
 #   bash OpenVerifiableLLM/simple/check_release.sh            # works in ./ovl-check
 #
 # It makes a Python environment (CPU-only PyTorch), downloads the release without its
-# checkpoints (about 330 MB; the Python environment takes about 1 GB), checks every downloaded file against release-hashes.txt, then runs
+# checkpoints, checks the four required files against the anchored hash list, then runs
 # `ovl.py verify`: the record's hash chain, its two timestamps, and the released weights.
 # Takes about 2 minutes. Needs Python 3.12 or newer, git, openssl and network access. Set OVL_PYTHON to use an existing
 # Python that already has torch, numpy and huggingface_hub, and skip the install.
@@ -42,31 +42,15 @@ echo "== Downloading $RUN_PATH (without checkpoints)"
 import sys
 from huggingface_hub import snapshot_download
 repo, path, out = sys.argv[1:]
-snapshot_download(repo, repo_type="dataset", allow_patterns=[f"{path}/*"], ignore_patterns=[f"{path}/ckpt-*"],
-                  local_dir=out)
+snapshot_download(repo, repo_type="dataset", revision="96dc282a9803616c6b30bb31bfc3a0b91a7191e6",
+                  allow_patterns=[f"{path}/{name}" for name in (
+                      "anchor.json", "anchor.digicert.tsr", "anchor.freetsa.tsr", "release-hashes.txt",
+                      "base-model.pt", "conversation-model.pt", "chain.jsonl", "recipe.json")], local_dir=out)
 PY
 RUN=$WORK/$RUN_PATH
 
-echo "== Checking downloaded files against release-hashes.txt"
-"$PY" - "$RUN" <<'PY' || fail "a downloaded file differs from release-hashes.txt"
-import hashlib, sys
-from pathlib import Path
-run, bad, n = Path(sys.argv[1]), 0, 0
-for line in (run / "release-hashes.txt").read_text(encoding="utf-8").splitlines():
-    want, name = line.split(maxsplit=1)
-    f = run / name.lstrip("*")
-    if not f.is_file():
-        continue  # not downloaded, like the checkpoints
-    h = hashlib.sha256()
-    with f.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    n += 1
-    if h.hexdigest() != want:
-        print(f"{name}: FAILED"); bad += 1
-print(f"{n} files: {'all match' if not bad else f'{bad} differ'}")
-sys.exit(1 if bad or not n else 0)
-PY
+echo "== Checking the hash list against the anchor and the files against the list"
+"$PY" "$CODE/simple/check_release_hashes.py" "$RUN" || fail "release hash check failed"
 
 echo "== Checking the record and the released weights"
 OVL_DEVICE=cpu "$PY" "$CODE/simple/ovl.py" verify --run "$RUN" --weights "$RUN/conversation-model.pt" \
