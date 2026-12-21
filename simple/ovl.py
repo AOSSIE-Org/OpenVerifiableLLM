@@ -727,7 +727,9 @@ def cmd_verify(a):
         report["checks"].append({"weights": str(a.weights), "chain_entry": entry, "match": ok})
     if a.data:
         model, opt = fresh()  # regenerate the seeded initialization
-        ok = state_digest(model, opt) == chain[0]["state"]
+        ok = (chain[0].get("kind") == "initial" and chain[0].get("control") == initial_control()
+              and chain[0].get("model") == model_digest(model.state_dict())
+              and state_digest(model, opt) == chain[0]["state"])
         print(f"initialization: {'MATCH' if ok else 'MISMATCH'}", flush=True)
         report["checks"].append({"initialization": ok})
         segments = range(len(chain) - 1) if a.all else list(a.segment or [])

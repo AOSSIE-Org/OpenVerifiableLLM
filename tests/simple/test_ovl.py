@@ -634,5 +634,67 @@ class ForkExclusionVerificationTests(unittest.TestCase):
                 self.assertFalse(self.verify_fork(base_ctl, excl))
 
 
+class VerifySoundnessTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.run_dir = self.root / "run"
+        self.run_dir.mkdir()
+        self.data = self.root / "data"
+        data_hashes = {}
+        for phase in ("wikipedia", "conversation"):
+            (self.data / phase).mkdir(parents=True)
+            (self.data / phase / "stream.json").write_text("{}")
+            data_hashes[phase] = hashlib.sha256(b"{}").hexdigest()
+        self.model, self.opt = ovl.fresh()
+        self.base_entry = {
+            "index": 0,
+            "kind": "initial",
+            "control": ovl.initial_control(),
+            "state": ovl.state_digest(self.model, self.opt),
+            "model": ovl.model_digest(self.model.state_dict()),
+            "previous": None,
+            "time": 0,
+            "recipe": hashlib.sha256(json.dumps(ovl.RECIPE, sort_keys=True).encode()).hexdigest(),
+            "data": data_hashes,
+        }
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_verify_accepts_matching_initial_entry(self):
+        write_chain(self.run_dir, [self.base_entry])
+        a = argparse.Namespace(
+            run=str(self.run_dir), data=str(self.data), weights=None,
+            segment=None, random=0, all=False, anchor=None, no_anchor=True,
+        )
+        ovl.cmd_verify(a)
+        report = json.loads((self.run_dir / "local-verifications.jsonl").read_text().splitlines()[-1])
+        self.assertTrue(report["checks"][0]["initialization"])
+        self.assertEqual(report["result"], "PASS")
+
+    def test_verify_rejects_forged_initial_kind_control_or_model(self):
+        forgeries = [
+            {"kind": "final"},
+            {"model": "0" * 64},
+            {"control": {**ovl.initial_control(), "phase": "conversation", "epoch": 2}},
+            {"control": {**ovl.initial_control(), "exclude": {"wikipedia": [[0, 100]]}}},
+        ]
+        for patch in forgeries:
+            with self.subTest(patch=patch):
+                chain = [{**self.base_entry, **patch}]
+                write_chain(self.run_dir, chain)
+                a = argparse.Namespace(
+                    run=str(self.run_dir), data=str(self.data), weights=None,
+                    segment=None, random=0, all=False, anchor=None, no_anchor=True,
+                )
+                with self.assertRaises(SystemExit) as cm:
+                    ovl.cmd_verify(a)
+                self.assertEqual(cm.exception.code, 1)
+                report = json.loads((self.run_dir / "local-verifications.jsonl").read_text().splitlines()[-1])
+                self.assertFalse(report["checks"][0]["initialization"])
+                self.assertEqual(report["result"], "FAIL")
+
+
 if __name__ == "__main__":
     unittest.main()
