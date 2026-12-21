@@ -1,5 +1,7 @@
 """The command line on a computer without a GPU: what runs, what stops early, and the messages."""
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -77,6 +79,25 @@ class MissingInputTests(unittest.TestCase):
         (self.run_dir / "wikipedia" / "stream.json").write_text("{}")
         with self.assertRaisesRegex(SystemExit, "conversation/stream.json not found"):
             ovl.cmd_verify(verify_args(run=str(self.run_dir), data=str(self.run_dir)))
+
+    def test_matching_manifests_pass_and_any_change_fails(self):
+        hashes = {}
+        for phase in ("wikipedia", "conversation"):
+            manifest = self.run_dir / phase / "stream.json"
+            manifest.parent.mkdir()
+            manifest.write_bytes(json.dumps({"phase": phase}).encode())
+            hashes[phase] = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        recipe = hashlib.sha256(json.dumps(ovl.RECIPE, sort_keys=True).encode()).hexdigest()
+        chain = [{"recipe": recipe, "data": hashes}]
+        ovl.check_recipe_and_data(chain, self.run_dir)
+        for phase in hashes:
+            with self.subTest(phase=phase):
+                manifest = self.run_dir / phase / "stream.json"
+                original = manifest.read_bytes()
+                manifest.write_bytes(b"{}")
+                with self.assertRaisesRegex(SystemExit, "prepared data differs"):
+                    ovl.check_recipe_and_data(chain, self.run_dir)
+                manifest.write_bytes(original)
 
     def test_data_directory_is_checked_before_the_anchor(self):
         # An anchor that would fail (and, with timestamps on, go online) must not be reached first.

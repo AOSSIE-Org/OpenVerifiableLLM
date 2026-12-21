@@ -719,11 +719,10 @@ def cmd_verify(a):
     report["result"] = "PASS" if report["checks"] and all(c.get("match", c.get("initialization")) for c in report["checks"]) else "FAIL"
     with (run / "local-verifications.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(report, sort_keys=True) + "\n")
-    print(f"verify {report['result']}: {len(report['checks'])} checks; "
-          f"{sum('segment' in c for c in report['checks'])} of {len(chain) - 1} segments", flush=True)
-    if report["result"] == "PASS" and not any("segment" in c for c in report["checks"]):
-        print("The release matches its record. No training was recomputed: to check a segment, "
-              "see docs/verify.md (needs an RTX 5090).", flush=True)
+    replayed = sum("segment" in c for c in report["checks"])
+    if report["result"] == "PASS" and not replayed:
+        print("No training was recomputed. See docs/verify.md to check a segment on an RTX 5090.", flush=True)
+    print(f"verify {report['result']}: {len(report['checks'])} checks; {replayed} of {n} segments", flush=True)
     if report["result"] != "PASS":
         sys.exit(1)
 
