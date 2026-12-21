@@ -35,30 +35,46 @@ import hashlib, json, os, sys
 from pathlib import Path
 
 d = Path(sys.argv[1])
-good, raw_good = [], []
-with (d / "chain.tmp").open(encoding="utf-8") as fh:
-    for raw in fh:
-        try:
-            entry = json.loads(raw)
-        except ValueError:
-            break
-        want = hashlib.sha256(json.dumps(good[-1], sort_keys=True).encode()).hexdigest() if good else None
-        if (
-            not isinstance(entry, dict)
-            or not {"index", "previous"} <= entry.keys()
-            or isinstance(entry["index"], bool)
-            or entry["index"] != len(good)
-            or entry["previous"] != want
-        ):
-            break
-        good.append(entry)
-        raw_good.append(raw if raw.endswith("\n") else raw + "\n")
+
+
+def read_prefix(path, stop_on_bad):
+    entries, raw_lines = [], []
+    with path.open(encoding="utf-8") as fh:
+        for raw in fh:
+            try:
+                entry = json.loads(raw)
+            except ValueError as err:
+                if stop_on_bad:
+                    break
+                raise ValueError(f"invalid JSON ({err.msg})") from err
+            want = hashlib.sha256(json.dumps(entries[-1], sort_keys=True).encode()).hexdigest() if entries else None
+            if (
+                not isinstance(entry, dict)
+                or not {"index", "previous"} <= entry.keys()
+                or isinstance(entry["index"], bool)
+                or entry["index"] != len(entries)
+                or entry["previous"] != want
+            ):
+                if stop_on_bad:
+                    break
+                raise ValueError(f"invalid entry at index {len(entries)}")
+            entries.append(entry)
+            raw_lines.append(raw if raw.endswith("\n") else raw + "\n")
+    return entries, raw_lines
+
+
+good, raw_good = read_prefix(d / "chain.tmp", stop_on_bad=True)
 
 chain_path = d / "chain.jsonl"
 existing = []
 if chain_path.is_file():
-    with chain_path.open(encoding="utf-8") as fh:
-        existing = [json.loads(line) for line in fh if line.strip()]
+    try:
+        existing, _ = read_prefix(chain_path, stop_on_bad=False)
+    except (OSError, ValueError) as err:
+        corrupt_path = d / "chain.jsonl.corrupt"
+        os.replace(chain_path, corrupt_path)
+        existing = []
+        print(f"local chain.jsonl invalid ({err}), moved to {corrupt_path.name}", flush=True)
 
 if good and len(good) >= len(existing) and good[:len(existing)] == existing:
     part = d / "chain.part"
@@ -89,12 +105,44 @@ PY
   is_final=$(python3 -c 'import json,sys; lines=[l for l in open(sys.argv[1],encoding="utf-8") if l.strip()]; print("1" if lines and json.loads(lines[-1]).get("kind")=="final" else "0")' "$MIRROR/chain.jsonl")
   if [ "$is_final" = "1" ] && [ "$n" -ge 2 ] && [ "$(wc -l < "$WORK/segments.txt")" -ge $((n - 1)) ]; then
     weights_fail=0
-    for w in "$MIRROR/base-model.pt" "$MIRROR/conversation-model.pt"; do
+    for spec in "base-model.pt:base" "conversation-model.pt:final"; do
+      w="$MIRROR/${spec%%:*}"
+      want_kind="${spec#*:}"
       if [ ! -f "$w" ]; then
         echo "missing mirrored weights: $w" | tee -a "$WORK/follow.log" >&2
         weights_fail=1
-      else
-        python simple/ovl.py verify --run "$MIRROR" --weights "$w" --no-anchor 2>&1 | tee -a "$WORK/follow.log" || weights_fail=1
+        continue
+      fi
+      if ! wout=$(python simple/ovl.py verify --run "$MIRROR" --weights "$w" --no-anchor 2>&1); then
+        printf '%s\n' "$wout" | tee -a "$WORK/follow.log"
+        echo "rejected mirrored weights (verify failed): $w -> $w.rejected" | tee -a "$WORK/follow.log" >&2
+        mv -f "$w" "$w.rejected"
+        weights_fail=1
+        continue
+      fi
+      printf '%s\n' "$wout" | tee -a "$WORK/follow.log"
+      if ! python3 - "$MIRROR/chain.jsonl" "$want_kind" "$wout" <<'PY'
+import json, re, sys
+chain_path, want_kind, out = sys.argv[1:4]
+m = re.search(r"MATCH chain entry (\d+)", out)
+if not m:
+    sys.exit(1)
+idx = int(m.group(1))
+with open(chain_path, encoding="utf-8") as fh:
+    chain = [json.loads(l) for l in fh if l.strip()]
+if not (0 <= idx < len(chain)):
+    sys.exit(1)
+matched = chain[idx]
+ok = matched.get("kind") == want_kind or any(
+    e.get("kind") == want_kind and e.get("model") == matched.get("model")
+    for e in chain
+)
+sys.exit(0 if ok else 1)
+PY
+      then
+        echo "rejected mirrored weights (expected $want_kind): $w -> $w.rejected" | tee -a "$WORK/follow.log" >&2
+        mv -f "$w" "$w.rejected"
+        weights_fail=1
       fi
     done
     matches=$(grep -c " MATCH$" "$WORK/segments.txt" || true)
