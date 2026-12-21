@@ -788,14 +788,74 @@ def cmd_bench(a):
                       "minutes_per_segment": round(RECIPE["boundary_every"] * ms / 6e4, 1)}))
 
 
+def _positive_int(value, label, recipe_file):
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        sys.exit(f"{recipe_file} has an invalid {label}: {value}")
+    return value
+
+
+def _chat_config(run_dir):
+    """Load model config and context length from RUN/recipe.json when present."""
+    recipe_file = run_dir / "recipe.json"
+    if not recipe_file.is_file():
+        return RECIPE["model"], RECIPE["context"]
+    try:
+        data = json.loads(recipe_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as err:
+        sys.exit(f"{recipe_file} is not valid JSON: {err}")
+    if not isinstance(data, dict) or not isinstance(data.get("model"), dict):
+        sys.exit(f"{recipe_file} is missing a valid 'model' configuration")
+    model_cfg = data["model"]
+    max_seq = _positive_int(model_cfg.get("max_seq_len", 256), "max_seq_len", recipe_file)
+    embed_dim = _positive_int(model_cfg.get("embed_dim", 384), "embed_dim", recipe_file)
+    num_heads = _positive_int(model_cfg.get("num_heads", 6), "num_heads", recipe_file)
+    if embed_dim % num_heads != 0:
+        sys.exit(
+            f"{recipe_file} requires embed_dim ({embed_dim}) to be divisible by num_heads ({num_heads})"
+        )
+    context = _positive_int(data.get("context", max_seq), "context length", recipe_file)
+    if context > max_seq:
+        sys.exit(f"{recipe_file} context {context} exceeds model max_seq_len {max_seq}")
+    return model_cfg, context
+
+
 @torch.no_grad()
 def cmd_chat(a):
     if not math.isfinite(a.temperature) or a.temperature < 0:
         sys.exit("--temperature must be non-negative and finite")
+    if a.tokens <= 0:
+        sys.exit("--tokens must be positive")
+    run_dir = Path(a.run)
+    tok_path = Path(a.tokenizer)
+    if not tok_path.is_file():
+        sys.exit(f"tokenizer {tok_path} not found")
+    weights_path = run_dir / f"{a.model}-model.pt"
+    if not weights_path.is_file():
+        sys.exit(f"weights {weights_path} not found")
+
+    model_cfg, context = _chat_config(run_dir)
     from tokenizers import Tokenizer
-    tok = Tokenizer.from_file(a.tokenizer)
-    model = TinyGPT(**RECIPE["model"]).to(DEV)
-    model.load_state_dict(torch.load(Path(a.run) / f"{a.model}-model.pt", map_location=DEV, weights_only=True))
+    try:
+        tok = Tokenizer.from_file(str(tok_path))
+    except Exception as err:
+        sys.exit(f"tokenizer {tok_path} could not be loaded: {err}")
+
+    try:
+        model = TinyGPT(**model_cfg).to(DEV)
+    except (TypeError, ValueError) as err:
+        sys.exit(f"invalid model configuration in recipe: {err}")
+
+    try:
+        sd = torch.load(weights_path, map_location=DEV, weights_only=True)
+    except Exception as err:
+        sys.exit(f"weights {weights_path} could not be loaded: {err}")
+    if not isinstance(sd, dict) or not sd or not all(isinstance(k, str) and torch.is_tensor(v) for k, v in sd.items()):
+        sys.exit(f"weights {weights_path} is not a state dict")
+    try:
+        model.load_state_dict(sd)
+    except RuntimeError as err:
+        sys.exit(f"weights {weights_path} do not match the model configuration: {err}")
+
     model.lm_head.weight = model.transformer["wte"].weight
     model.eval()
     ids = [i + OFFSET for i in tok.encode(a.prompt, add_special_tokens=False).ids]
@@ -803,7 +863,7 @@ def cmd_chat(a):
     g = torch.Generator(device=DEV).manual_seed(a.seed)
     out = []
     for _ in range(a.tokens):
-        x = torch.tensor([ids[-RECIPE["context"]:]], device=DEV)
+        x = torch.tensor([ids[-context:]], device=DEV)
         logits = model(x)[0, -1].float()
         if a.temperature == 0:
             nxt = int(logits.argmax())
