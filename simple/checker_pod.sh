@@ -96,16 +96,15 @@ print(f"anchor: DigiCert {digi_msg}")
 
 # Use simple/stamp.py's shared certificate fetcher when present so FreeTSA cert/fingerprint checks (#462) live in one place.
 def fetch_freetsa_certs(cert_dir):
-    stamp_dir = Path.cwd() / "code" / "simple"
-    if (stamp_dir / "stamp.py").is_file():
-        sys.path.insert(0, str(stamp_dir))
-        try:
-            import stamp as release_stamp
+    stamp_path = Path.cwd() / "code" / "simple" / "stamp.py"
+    if stamp_path.is_file():
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_release_stamp", stamp_path)
+        if spec and spec.loader:
+            release_stamp = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(release_stamp)
             if hasattr(release_stamp, "freetsa_certs"):
                 return release_stamp.freetsa_certs(cert_dir)
-        finally:
-            if sys.path and sys.path[0] == str(stamp_dir):
-                sys.path.pop(0)
     ca_pem = Path(cert_dir) / "cacert.pem"
     tsa_crt = Path(cert_dir) / "tsa.crt"
     for url, dest in (
