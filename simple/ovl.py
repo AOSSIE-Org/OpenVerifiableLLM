@@ -364,21 +364,6 @@ def run_phases(data, model, opt, on_boundary, start=None):
     if start is None and on_boundary("initial", ctl, opt) == STOP:
         return ctl
     plan = stages()
-    batches = list(
-    prefetch(
-        data,
-        phase,
-        ctl["pos"],
-        frozenset(s for s, _ in ranges),
-    )
-)
-    for b, after in batches:
-        ranges = excluded(ctl)
-        loss_cur, bh = step(model, opt, b, ctl)
-
-    if on_boundary("transition", ctl, opt):
-        return ctl
-    
     for phase, epoch in plan[plan.index((ctl["phase"], ctl["epoch"])):]:
         if (phase, epoch) != (ctl["phase"], ctl["epoch"]):
             if phase != ctl["phase"]:
@@ -388,7 +373,9 @@ def run_phases(data, model, opt, on_boundary, start=None):
                 return ctl
         total, t0, loss = targets(data, phase), time.time(), None
         ranges = excluded(ctl)
+        ran=False
         for b, after in prefetch(data, phase, ctl["pos"], frozenset(s for s, _ in ranges)):
+            ran=True
             loss, cursor, bh = step(model, opt, b, ctl)
             ctl = {**ctl, "global_step": ctl["global_step"] + 1, "phase_step": ctl["phase_step"] + 1,
                    "cursor": cursor, "pos": after,
@@ -403,8 +390,12 @@ def run_phases(data, model, opt, on_boundary, start=None):
             if end or ctl["phase_step"] % RECIPE["boundary_every"] == 0:
                 kind = ("final" if (phase, epoch) == plan[-1] else "base" if phase == "wikipedia" else "epoch") \
                     if end else "progress"
-                if on_boundary(kind, ctl, opt) == STOP:
-                    return ctl
+        if not ran and phase == "wikipedia" and next_target(ctl["cursor"], ranges) == total:
+            ctl = {**ctl, "cursor": total}
+            if on_boundary("base", ctl, opt) == STOP:
+                return ctl
+            
+                
         if next_target(ctl["cursor"], ranges) != total:
             raise SystemExit(f"{phase}: covered {ctl['cursor']} of {total} targets")
     return ctl
