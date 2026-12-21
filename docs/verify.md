@@ -187,7 +187,7 @@ python simple/checkers.py register --key ~/.ovl/checker.key --anchor anchor.json
 # 2. Once it is merged, the ledger gives your round R. It starts after the merge, so nobody knew it then
 git pull
 python simple/checkers.py ledger --anchor anchor.json
-python simple/beacon.py R --require-bls      # put the signature in rounds.json: {"R": "SIGNATURE"}
+python simple/beacon.py R                    # put the signature in rounds.json: {"R": "SIGNATURE"}
 # 3. The ledger now gives your segment S. Recompute it on an RTX 5090, as in section 3
 python simple/checkers.py ledger --anchor anchor.json --rounds rounds.json
 SEGMENTS="S" bash simple/verify_segment.sh
@@ -203,9 +203,12 @@ without a receipt as MISSING, with its segment, so a result can't be dropped uns
 To read the ledger, put the receipts in a folder and name the keys you count as independent people:
 
 ```bash
-python simple/checkers.py ledger --anchor anchor.json --rounds rounds.json --receipts DIR --independent KEY_FP --require-bls
+python simple/checkers.py ledger --anchor anchor.json --rounds rounds.json --receipts DIR --independent KEY_FP
 ```
 
-It lists every registered check with its status. `max_forged_segments` means: if more segments than
-that were forged, those people's checks would have caught one with at least 95% probability. The ledger
-relies on GitHub for the merge time, and on you for who is independent.
+It lists every registered check with its status. The verdict is CLEAN only if every check of those
+keys matched and every round's BLS signature was checked. Without `py_ecc` the ledger stops;
+`--allow-unverified-beacon` lists the checks anyway, with the verdict UNVERIFIED_BEACON instead of
+CLEAN. `max_forged_segments` means: if more segments than that were forged, those people's checks
+would have caught one with at least 95% probability. The ledger relies on GitHub for the merge time,
+and on you for who is independent.

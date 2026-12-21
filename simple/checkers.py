@@ -21,6 +21,10 @@ Rules:
   MISSING after it, listed with its segments.
 - A receipt counts only if `receipt.py verify` finds it VALID, its key is registered for this
   release, and its round, j and k are the registered ones.
+- Verdict: DISPUTED if a check is MISMATCH or CONFLICT; INCOMPLETE while a check of an independent
+  key is open, a round is missing, or no such check matched; UNVERIFIED_BEACON if every one matched
+  but a round's BLS signature was not checked (only with --allow-unverified-beacon, without py_ecc);
+  otherwise CLEAN.
 """
 import argparse
 import base64
@@ -149,7 +153,7 @@ def max_forged(n, ks, alpha=0.05):
     return max(f for f in range(n + 1) if miss(f) > alpha)
 
 
-def ledger(anchor_path, regs, receipts, rounds, now, independent=(), alpha=0.05, require_bls=False):
+def ledger(anchor_path, regs, receipts, rounds, now, independent=(), alpha=0.05, require_bls=True):
     """Every registered check of this release with its status, a verdict, and the bound from the
     MATCH checks of the keys you count as independent. receipts: (name, JSON bytes) pairs."""
     release = receipt.release_of(anchor_path)
@@ -206,7 +210,8 @@ def ledger(anchor_path, regs, receipts, rounds, now, independent=(), alpha=0.05,
         out.append({"key_fp": fp, "pr": key["pr"], "commit": key["commit"], "merged_at": key["merged_at"],
                     "round": key["round"], "k": key["k"], "m": key["m"], "independent": fp in independent,
                     "checks": checks})
-    verdict = "DISPUTED" if disputed else "INCOMPLETE" if open_independent or needed or not draws else "CLEAN"
+    verdict = ("DISPUTED" if disputed else "INCOMPLETE" if open_independent or needed or not draws
+               else "UNVERIFIED_BEACON" if not all(bls) else "CLEAN")
     return {"release": release, "segments": n, "now": now, "verdict": verdict,
             "bound": {"alpha": alpha, "independent_match_checks": len(draws),
                       "open_independent_checks": open_independent, "max_forged_segments": max_forged(n, draws, alpha)},
@@ -223,13 +228,14 @@ def main(argv=None):
     r.add_argument("--dir", default="checkers")
     g = sub.add_parser("ledger", help="every registered check of a release and its status")
     g.add_argument("--anchor", required=True)
-    g.add_argument("--rounds", help='JSON {"round": "signature hex"}; see beacon.py ROUND --require-bls')
+    g.add_argument("--rounds", help='JSON {"round": "signature hex"}; see beacon.py ROUND')
     g.add_argument("--receipts", help="directory of receipt .json files")
     g.add_argument("--repo", default="."); g.add_argument("--ref", default="main")
     g.add_argument("--github", default=GITHUB_REPO, help="OWNER/NAME whose pull requests merged the registrations")
     g.add_argument("--independent", nargs="*", default=[], metavar="KEY_FP", help="keys you count for the bound")
     g.add_argument("--alpha", type=float, default=0.05); g.add_argument("--now", type=float)
-    g.add_argument("--require-bls", action="store_true", help="fail unless every round's BLS signature is checked")
+    g.add_argument("--allow-unverified-beacon", action="store_true",
+                   help="without py_ecc, list the checks anyway; the verdict is then UNVERIFIED_BEACON, never CLEAN")
     a = p.parse_args(argv)
     try:
         if a.cmd == "register":
@@ -243,7 +249,7 @@ def main(argv=None):
         regs, rejected = registry(a.repo, a.ref, lambda sha: github_merge(sha, a.github))
         receipts = [(f.name, f.read_bytes()) for f in sorted(Path(a.receipts).glob("*.json"))] if a.receipts else []
         out = ledger(a.anchor, regs, receipts, receipt.load_rounds(a.rounds) if a.rounds else {},
-                     time.time() if a.now is None else a.now, set(a.independent), a.alpha, a.require_bls)
+                     time.time() if a.now is None else a.now, set(a.independent), a.alpha, not a.allow_unverified_beacon)
         out["rejected"] = rejected + out["rejected"]
         print(json.dumps(out, indent=1))
         return 0
