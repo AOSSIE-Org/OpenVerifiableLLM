@@ -123,11 +123,71 @@ Method, results, cost and lessons: [docs/how-it-works.md](docs/how-it-works.md).
 | [`MAINTAINERS.md`](MAINTAINERS.md) | Project maintainers, mentors and vulnerability reporting |
 | [`BestPracticesChecklist.md`](BestPracticesChecklist.md) | OpenSSF best practices criteria and evidence |
 
+## Development
+
+All the code is in [`simple/`](simple/README.md). `simple/ovl.py` is the training loop behind the
+released model. Open pull requests against `main`. Issues labeled `good first issue` are a good
+start, and the [roadmap](docs/roadmap.md) lists what is most useful.
+
+For a small fix (a typo, a doc fix, an obvious bug), open a pull request directly. For anything
+larger, open an issue first, or comment on an existing one. A change to determinism, the chain
+format or `verify` is much cheaper to discuss before you write it.
+
+### Setup
+
+Use Python 3.12: the lock file was compiled for it, and `--require-hashes` installs can fail on
+other versions.
+
+```bash
+git clone https://github.com/<your-username>/OpenVerifiableLLM
+cd OpenVerifiableLLM
+pip install --require-hashes -r requirements/preparation.lock   # the same CPU environment as CI
+pip install --require-hashes -r requirements/ci.lock            # pytest, ruff and the export tools
+OVL_DEVICE=cpu OVL_TIMESTAMP=0 python -m pytest -q tests
+ruff check simple tests
+```
+
+With `make`, run `make setup` and `make check`. Use `make help` to list the commands.
+To run Ruff on each commit, install the optional hook with `uv tool install pre-commit`
+and then `pre-commit install`.
+
+With `uv`, pass both locks in one command. On Windows, pytest needs the colorama pin
+and hashes from the preparation lock.
+
+```bash
+uv pip install --index-strategy unsafe-best-match --require-hashes -r requirements/preparation.lock -r requirements/ci.lock
+```
+
+Training and segment checks need an RTX 5090. Everything in `tests/` runs on a CPU. To add a
+dependency, add it to the lock file, so that every install stays pinned by hash.
+
+### Rules for changes
+
+This is verification software, so three rules apply:
+
+1. **Don't change the bits.** A change to seeds, data order, dtypes, kernels, determinism settings,
+   RNG or optimizer state, or how `chain.jsonl` and checkpoints are written changes the hashes and
+   breaks verification of the published run. If a change must do this, say so in the PR.
+2. **Test the failure, not only the success.** A change to `verify`, the chain or checkpoints needs
+   a test where honest input passes and a test where tampered input fails.
+3. **Fail closed.** A missing file, hash, timestamp or field must give a failure, never a silent
+   skip that ends in PASS.
+
+If a change alters behaviour, commands or output, update the docs in the same PR. Make sure the
+tests and `ruff` pass: CI runs both on every PR.
+
+### Bug reports
+
+A good bug report has the exact command, your OS, Python and PyTorch versions (and for
+reproducibility problems, the GPU and CUDA version), what you expected and what happened.
+
 ## Join us
 
 -   **Check a segment.** See step 3 above. It is the most useful contribution right now
 -   **Contribute code or docs.** Read [CONTRIBUTING.md](CONTRIBUTING.md)
--   **Talk to us** on the [AOSSIE Discord](https://discord.gg/hjUhu33uAn) or in
+-   **Talk to us** in the project's
+    [Discord channel](https://discord.com/channels/1022871757289422898/1472946773235466443) on the
+    [AOSSIE Discord](https://discord.gg/hjUhu33uAn) or in
     [GitHub issues](https://github.com/AOSSIE-Org/OpenVerifiableLLM/issues)
 -   **Report a security problem** privately: see [SECURITY.md](SECURITY.md)
 
