@@ -272,20 +272,42 @@ def fast_batches(directory, pos, skip=frozenset()):
 def prefetch(data, phase, pos, skip=frozenset()):
     """Batches on a background thread (vectorized loader; OVL_LOADER=reference for the original)."""
     q = queue.Queue(maxsize=64)
+    stopped = threading.Event()
     load = stream_batches if os.environ.get("OVL_LOADER") == "reference" else fast_batches
+
+    def put(item):
+        while not stopped.is_set():
+            try:
+                q.put(item, timeout=0.1)
+                return True
+            except queue.Full:
+                pass
+        return False
 
     def work():
         try:
-            for item in load(Path(data) / phase, pos, skip):
-                q.put(item)
+            batches = load(Path(data) / phase, pos, skip)
+            try:
+                for item in batches:
+                    if not put(item):
+                        return
+            finally:
+                batches.close()
         except BaseException as e:  # surface loader errors in the main thread
-            q.put(e)
-        q.put(None)
-    threading.Thread(target=work, daemon=True).start()
-    while (item := q.get()) is not None:
-        if isinstance(item, BaseException):
-            raise item
-        yield item
+            put(e)
+        finally:
+            put(None)
+
+    worker = threading.Thread(target=work, daemon=True)
+    worker.start()
+    try:
+        while (item := q.get()) is not None:
+            if isinstance(item, BaseException):
+                raise item
+            yield item
+    finally:
+        stopped.set()
+        worker.join(timeout=1)  # a loader blocked in external I/O cannot be forcibly interrupted
 
 
 def excluded(ctl):
@@ -304,13 +326,14 @@ def next_target(cursor, ranges):
 def step(model, opt, b, ctl):
     ids = b["target_ids"][b["mask"]]
     ranges = excluded(ctl)
-    first = next_target(ctl["cursor"], ranges)
-    last = first + ids.numel() - 1
-    for s, n in ranges:  # an excluded document inside the batch's span widens it by exactly its size
-        if first < s <= last:
-            last += n
-    if ids.numel() == 0 or ids[0].item() != first or ids[-1].item() != last:
+    expected, cursor = [], ctl["cursor"]
+    for _ in range(ids.numel()):  # the exact id sequence: consecutive, skipping each excluded range
+        cursor = next_target(cursor, ranges)
+        expected.append(cursor)
+        cursor += 1
+    if ids.numel() == 0 or ids.tolist() != expected:
         raise SystemExit(f"coverage error at cursor {ctl['cursor']}")  # gap, repeat or reorder
+    last = expected[-1]
     for g in opt.param_groups:
         g["lr"] = learning_rate(ctl)
     x, y, m = (b[k].to(DEV, non_blocking=True) for k in ("inputs", "targets", "mask"))
@@ -334,7 +357,7 @@ def initial_control():
             "batches": hashlib.sha256(b"ovl.simple.batches.v2").hexdigest()}
 
 
-def run_phases(data, model, opt, on_boundary, start=None):
+def run_phases(data, model, opt, on_boundary, start=None, start_kind=None):
     """Drive every stage from `start`; call on_boundary(kind, control, opt) at each boundary.
     on_boundary may return STOP to end early (segment verification)."""
     ctl = start or initial_control()
@@ -350,6 +373,12 @@ def run_phases(data, model, opt, on_boundary, start=None):
                 return ctl
         total, t0, loss = targets(data, phase), time.time(), None
         ranges = excluded(ctl)
+        # A fork can exclude the whole remaining Wikipedia suffix. Record its base even
+        # without an update; the starting kind avoids repeating an already saved base.
+        if start_kind == "fork" and phase == "wikipedia" and ctl["cursor"] < total \
+                and next_target(ctl["cursor"], ranges) == total:
+            if on_boundary("base", ctl, opt) == STOP:
+                return ctl
         for b, after in prefetch(data, phase, ctl["pos"], frozenset(s for s, _ in ranges)):
             loss, cursor, bh = step(model, opt, b, ctl)
             ctl = {**ctl, "global_step": ctl["global_step"] + 1, "phase_step": ctl["phase_step"] + 1,
@@ -379,9 +408,12 @@ def read_chain(run):
     chain = []
     for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         try:
-            chain.append(json.loads(line))
+            entry = json.loads(line)
         except json.JSONDecodeError as err:
             sys.exit(f"{path}: line {n} is not valid JSON ({err.msg}); the file is cut off or damaged")
+        if not isinstance(entry, dict) or not {"index", "previous"} <= entry.keys():
+            sys.exit(f"{path}: line {n} is not a chain entry: it must be a JSON object with index and previous")
+        chain.append(entry)
     if not chain:
         sys.exit(f"{path} has no chain entries")
     for i, e in enumerate(chain):
@@ -389,6 +421,16 @@ def read_chain(run):
         if e["index"] != i or e["previous"] != want:
             sys.exit(f"chain link broken at entry {i}")
     return chain
+
+
+def check_recipe_and_data(chain, data):
+    """Stop unless this ovl.py's RECIPE and the prepared data are the ones entry 0 recorded."""
+    recipe = hashlib.sha256(json.dumps(RECIPE, sort_keys=True).encode()).hexdigest()
+    if chain[0].get("recipe") not in (None, recipe):
+        sys.exit("this ovl.py's RECIPE differs from the one the chain was trained with; use ovl.py from the release's tag")
+    if chain[0]["data"] != {p: hashlib.sha256((Path(data) / p / "stream.json").read_bytes()).hexdigest()
+                            for p in ("wikipedia", "conversation")}:
+        sys.exit("prepared data differs from the data the chain trained on (the stream.json hashes in entry 0)")
 
 
 def load_checkpoint(run, entry, model):
@@ -420,6 +462,7 @@ def cmd_train(a):
     if chain:
         if chain[-1]["kind"] == "final":
             sys.exit("run already complete")
+        check_recipe_and_data(chain, a.data)  # resuming on other data or another recipe would break the chain
         opt = load_checkpoint(out, chain[-1], model)
         start = chain[-1]["control"]
         print(f"resuming at {start['phase']} epoch {start['epoch']} step {start['phase_step']}", flush=True)
@@ -453,7 +496,7 @@ def cmd_train(a):
         if TIMESTAMP:
             stamping.append(stamp.stamp_async(out, entry))
 
-    run_phases(a.data, model, opt, boundary, start)
+    run_phases(a.data, model, opt, boundary, start, chain[-1]["kind"] if start is not None else None)
     for t in stamping:
         t.join(timeout=120)
     print("training complete", flush=True)
@@ -467,9 +510,16 @@ def cmd_fork(a):
     the control; `train --out FORK` then continues, skipping exactly those documents."""
     src, out, k = Path(a.run), Path(a.out), a.at
     chain = read_chain(src)
+    if not 0 <= k < len(chain):
+        sys.exit(f"--at {k} is outside the boundary range 0..{len(chain) - 1}")
     start = chain[k]["control"]
     if start["phase"] != "wikipedia" or "exclude" in start:
         sys.exit("fork from an unforked Wikipedia boundary")
+    if not (src / f"ckpt-{k:05d}.pt").is_file():
+        sys.exit(f"checkpoint {src / f'ckpt-{k:05d}.pt'} not found")
+    if not (src / "recipe.json").is_file():
+        sys.exit(f"recipe {src / 'recipe.json'} not found")
+    check_recipe_and_data(chain, a.data)
     pages, ranges, docs = set(a.exclude_page), [], []
     with (Path(a.data) / "wikipedia" / "documents.jsonl").open("rb") as f:
         for line in f:
@@ -519,8 +569,12 @@ def verify_segment(data, run, chain, k):
         seen["ok"] = (want["kind"] == kind and want["control"] == ctl and want["state"] == state_digest(model, o)
                       and want["model"] == model_digest(model.state_dict()))  # the weights `--weights` checks
         return STOP
+    start_kind = chain[k]["kind"]
+    if start_kind == "fork" and want["kind"] == "transition":
+        # Older suffix-exclusion forks recorded the transition without an empty base.
+        start_kind = None
     t0 = time.time()
-    run_phases(data, model, opt, compare, chain[k]["control"])
+    run_phases(data, model, opt, compare, chain[k]["control"], start_kind)
     ok = seen.get("ok", False)
     print(f"segment {k}->{k + 1} ({chain[k + 1]['kind']}): {'MATCH' if ok else 'MISMATCH'} "
           f"in {time.time() - t0:.0f} s", flush=True)
@@ -541,7 +595,10 @@ def load_weights(path):
     if str(path).endswith(".safetensors"):
         from safetensors.torch import load_file
         return load_file(path)
-    return torch.load(path, map_location="cpu", weights_only=True)
+    sd = torch.load(path, map_location="cpu", weights_only=True)
+    if not isinstance(sd, dict) or not sd or not all(torch.is_tensor(v) for v in sd.values()):
+        sys.exit(f"{path} is not a model state dict")
+    return sd
 
 
 def released(chain, hit):
@@ -583,6 +640,12 @@ def check_anchor_timestamps(anchor, data):
 def cmd_verify(a):
     run = Path(a.run)
     chain = read_chain(run)
+    n = len(chain) - 1  # segment k replays entry k to entry k + 1
+    if any(not 0 <= k < n for k in a.segment or []):
+        sys.exit(f"--segment out of range: valid segments are 0..{n - 1}" if n else
+                 "--segment out of range: this chain has no segments")
+    if a.random < 0:
+        sys.exit("--random must not be negative")
     anchor = Path(a.anchor) if a.anchor else run / "anchor.json"
     checks = []
     if anchor.exists():
@@ -607,12 +670,8 @@ def cmd_verify(a):
     else:
         print("WARNING: --no-anchor: the chain is not compared with a timestamped anchor", flush=True)
     report = {"time": time.time(), "environment": environment(), "chain_head": chain[-1]["state"], "checks": checks}
-    recipe = hashlib.sha256(json.dumps(RECIPE, sort_keys=True).encode()).hexdigest()
-    if a.data and chain[0].get("recipe") not in (None, recipe):  # fail before any GPU time is spent
-        sys.exit("this ovl.py's RECIPE differs from the one the chain was trained with; use ovl.py from the release's tag")
-    if a.data and chain[0]["data"] != {p: hashlib.sha256((Path(a.data) / p / "stream.json").read_bytes()).hexdigest()
-                                       for p in ("wikipedia", "conversation")}:
-        sys.exit("prepared data differs from the data the chain trained on (the stream.json hashes in entry 0)")
+    if a.data:
+        check_recipe_and_data(chain, a.data)  # fail before any GPU time is spent
     env = chain[0].get("environment", {})
     if a.data and env and env != report["environment"]:
         print(f"WARNING: environment differs from training: {env} vs {report['environment']}", flush=True)
@@ -635,7 +694,7 @@ def cmd_verify(a):
         for k in sorted(segments):
             report["checks"].append({"segment": [k, k + 1], "match": verify_segment(a.data, run, chain, k)})
     report["result"] = "PASS" if report["checks"] and all(c.get("match", c.get("initialization")) for c in report["checks"]) else "FAIL"
-    with (run / "verifications.jsonl").open("a", encoding="utf-8") as f:
+    with (run / "local-verifications.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(report, sort_keys=True) + "\n")
     print(f"verify {report['result']}: {len(report['checks'])} checks; "
           f"{sum('segment' in c for c in report['checks'])} of {len(chain) - 1} segments", flush=True)
@@ -665,6 +724,8 @@ def cmd_bench(a):
 
 @torch.no_grad()
 def cmd_chat(a):
+    if not math.isfinite(a.temperature) or a.temperature < 0:
+        sys.exit("--temperature must be non-negative and finite")
     from tokenizers import Tokenizer
     tok = Tokenizer.from_file(a.tokenizer)
     model = TinyGPT(**RECIPE["model"]).to(DEV)
@@ -677,8 +738,11 @@ def cmd_chat(a):
     out = []
     for _ in range(a.tokens):
         x = torch.tensor([ids[-RECIPE["context"]:]], device=DEV)
-        logits = model(x)[0, -1].float() / a.temperature
-        nxt = int(torch.multinomial(torch.softmax(logits, -1), 1, generator=g))
+        logits = model(x)[0, -1].float()
+        if a.temperature == 0:
+            nxt = int(logits.argmax())
+        else:
+            nxt = int(torch.multinomial(torch.softmax(logits / a.temperature, -1), 1, generator=g))
         if nxt == EOS:
             break
         ids.append(nxt)
