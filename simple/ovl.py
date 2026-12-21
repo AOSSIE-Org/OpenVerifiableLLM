@@ -27,6 +27,11 @@ os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 import argparse
+import errno
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # Native Windows has no fcntl; concurrent train locking is not enforced there.
 import hashlib
 import json
 import math
@@ -455,6 +460,23 @@ def load_checkpoint(run, entry, model):
 def cmd_train(a):
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
+    # Lock the output directory for the whole training run on POSIX.
+    # On platforms without fcntl (native Windows), no lock is enforced and .train.lock is only a marker file.
+    lock = (out / ".train.lock").open("a+")
+    try:
+        if fcntl:
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as e:
+                if e.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    sys.exit(f"another train is using {out}")
+                raise
+        _run_train(a, out)
+    finally:
+        lock.close()
+
+
+def _run_train(a, out):
     # A crash right after the file was opened can leave it empty: that is a run with no entries yet.
     chain_file = out / "chain.jsonl"
     chain = read_chain(out) if chain_file.exists() and chain_file.stat().st_size else []

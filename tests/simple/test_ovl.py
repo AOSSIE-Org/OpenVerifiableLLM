@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import tempfile
+import errno
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -694,6 +695,58 @@ class VerifySoundnessTests(unittest.TestCase):
                 report = json.loads((self.run_dir / "local-verifications.jsonl").read_text().splitlines()[-1])
                 self.assertFalse(report["checks"][0]["initialization"])
                 self.assertEqual(report["result"], "FAIL")
+
+
+class TrainLockTests(unittest.TestCase):
+    @unittest.skipUnless(ovl.fcntl, "requires POSIX fcntl locking")
+    def test_second_train_exits_when_folder_locked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "run"
+            out.mkdir()
+            with (out / ".train.lock").open("a+") as held:
+                ovl.fcntl.flock(held.fileno(), ovl.fcntl.LOCK_EX | ovl.fcntl.LOCK_NB)
+                try:
+                    args = argparse.Namespace(data="fake_data", out=str(out))
+                    with self.assertRaisesRegex(SystemExit, f"another train is using {out}"):
+                        ovl.cmd_train(args)
+                    self.assertFalse((out / "recipe.json").exists())
+                    self.assertFalse((out / "chain.jsonl").exists())
+                finally:
+                    ovl.fcntl.flock(held.fileno(), ovl.fcntl.LOCK_UN)
+
+    @unittest.skipUnless(ovl.fcntl, "requires POSIX fcntl locking")
+    def test_non_contention_flock_error_is_reraised(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "run"
+            args = argparse.Namespace(data="fake_data", out=str(out))
+            with mock.patch.object(ovl.fcntl, "flock", side_effect=OSError(errno.ENOLCK, "no locks")):
+                with self.assertRaises(OSError) as cm:
+                    ovl.cmd_train(args)
+            self.assertEqual(cm.exception.errno, errno.ENOLCK)
+            self.assertFalse((out / "recipe.json").exists())
+
+    @unittest.skipUnless(ovl.fcntl, "requires POSIX fcntl locking")
+    def test_second_train_allowed_after_first_releases_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "run"
+            args = argparse.Namespace(data="fake_data", out=str(out))
+            with mock.patch.object(ovl, "run_phases", return_value=None), \
+                 mock.patch.object(ovl, "fresh", return_value=(mock.MagicMock(), mock.MagicMock())):
+                ovl.cmd_train(args)
+                ovl.cmd_train(args)
+            self.assertTrue((out / "recipe.json").exists())
+
+    def test_windows_fallback_runs_without_locking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "run"
+            args = argparse.Namespace(data="fake_data", out=str(out))
+            with mock.patch.object(ovl, "fcntl", None), \
+                 mock.patch.object(ovl, "run_phases", return_value=None), \
+                 mock.patch.object(ovl, "fresh", return_value=(mock.MagicMock(), mock.MagicMock())):
+                ovl.cmd_train(args)
+            # Without fcntl, .train.lock is only a marker file; no exclusion is enforced on Windows.
+            self.assertTrue((out / ".train.lock").exists())
+            self.assertTrue((out / "recipe.json").exists())
 
 
 if __name__ == "__main__":
