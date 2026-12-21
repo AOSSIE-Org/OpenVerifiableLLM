@@ -37,7 +37,7 @@ fork entry records the file's SHA-256. Training then drops those windows, and th
 same document starts from BOS, so no removed token is an input either. `loo_eval.py` compares whole
 removed documents, so it refuses a fork whose ranges aren't each one whole document.
 
-If a fork excludes every remaining Wikipedia document, resuming `train` still records a
+If a fork excludes all the remaining Wikipedia targets, with pages or ranges, resuming `train` still records a
 `base` boundary and writes `base-model.pt` before conversation training. This boundary keeps
 the fork's model, optimizer and control unchanged: no Wikipedia update is needed. Resuming
 from the saved base continues to conversation training without writing another base boundary.

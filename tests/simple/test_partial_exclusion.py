@@ -68,6 +68,15 @@ def row(data, page):
             return json.loads(line)
 
 
+def row_offset(data, page):
+    """Where a page's row starts in documents.jsonl: the first number of a loader position."""
+    offset = 0
+    for line in (Path(data) / "wikipedia" / "documents.jsonl").read_bytes().splitlines(keepends=True):
+        if json.loads(line)["identity"][1] == str(page):
+            return offset
+        offset += len(line)
+
+
 class PartialExclusionTests(unittest.TestCase):
     def setUp(self):
         self.recipe = mock.patch.object(ovl, "RECIPE", RECIPE)
@@ -162,6 +171,48 @@ class PartialExclusionTests(unittest.TestCase):
         for j in range(k, len(got) - 1):
             with self.subTest(segment=j):
                 self.assertTrue(ovl.verify_segment(str(self.prep), fork, got, j))
+
+    def test_resuming_at_any_saved_position_gives_the_same_batches(self):
+        # A batch can end just before the removed window, so a run can resume on it. The window after
+        # it must still start from BOS, as it does when the loader passes the removed window itself.
+        d = row(self.prep, 103)  # 14 targets: windows of 4, 4, 4, 2
+        skip = ovl.merged([[d["target_start"] + 8, 4]])
+        for load in (ovl.fast_batches, ovl.stream_batches):
+            with self.subTest(loader=load.__name__):
+                def batches(pos, load=load):
+                    return [(b["inputs"].tolist(), b["target_ids"].tolist(), list(after))
+                            for b, after in load(self.prep / "wikipedia", pos, skip)]
+                full = batches([0, 0])
+                self.assertIn([row_offset(self.prep, 103), 8], [after for _, _, after in full])
+                for i, (_, _, after) in enumerate(full):
+                    self.assertEqual(batches(after), full[i + 1:])
+
+    def test_ranges_that_remove_the_rest_of_wikipedia_still_record_the_base(self):
+        # As for pages since #456: with no Wikipedia update left, the fork records its base right away.
+        chain = self.train(self.root / "run")
+        k, total = 1, sum(LENGTHS["wikipedia"])
+        cursor = chain[k]["control"]["cursor"]
+        for name, ranges in (("one range", [[cursor, total - cursor]]),
+                             ("split inside a document", [[cursor, 4], [cursor + 4, total - cursor - 4]])):
+            with self.subTest(name):
+                fork, _ = self.fork(k, ranges, name=name.replace(" ", "-"))
+                got = self.train(fork)
+                self.assertEqual([e["kind"] for e in got[k + 1:k + 4]], ["fork", "base", "transition"])
+                self.assertEqual(got[k + 2]["control"]["global_step"], chain[k]["control"]["global_step"])
+                self.assertTrue((fork / "base-model.pt").is_file())
+                for j in range(k, len(got) - 1):
+                    self.assertTrue(ovl.verify_segment(str(self.prep), fork, got, j))
+
+    def test_a_filter_file_with_its_own_fields_is_read_for_its_ranges(self):
+        # The topic filter in #316 writes "ranges" next to fields of its own.
+        self.train(self.root / "run")
+        d = row(self.prep, 105)
+        spec = {"filter_name": "topic_near_duplicate_filter", "version": "1.0.0", "filter_code_sha256": "0" * 64,
+                "ranges": [[d["target_start"] + 4, 4]], "sample_miss_rate": None}
+        fork, path = self.fork(1, spec, name="topic")
+        entry = ovl.read_chain(fork)[2]
+        self.assertEqual(entry["control"]["exclude"], {"wikipedia": spec["ranges"]})
+        self.assertEqual(entry["fork"]["ranges_file_sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
 
     def test_loo_eval_refuses_ranges_that_are_not_whole_documents(self):
         # loo_eval.py scores whole removed documents. Without this check a range inside one matched no
