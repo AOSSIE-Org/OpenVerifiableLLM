@@ -742,7 +742,8 @@ def cmd_verify(a):
         print(f"WARNING: environment differs from training: {env} vs {report['environment']}", flush=True)
     if a.weights:
         sd = load_weights(a.weights)
-        hit = [e["index"] for e in chain if e["model"] == model_digest(sd)]
+        digest = model_digest(sd)  # hash once, not once per chain entry
+        hit = [e["index"] for e in chain if e["model"] == digest]
         ok = released(chain, hit) is not None
         print(f"weights {a.weights}: {weights_verdict(chain, hit, ok)}", flush=True)
         entry = released(chain, hit) if ok else hit[-1] if hit else None
