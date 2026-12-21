@@ -220,3 +220,8 @@ shuffled order of all segments and each takes its own place in it. A maintainer 
 before the close. Every registration merged after it and before the close joins. The steps are the same,
 except that the round starts after the close, the 14 days count from the close, and the ledger gives each
 check a `position` to pass to `receipt.py sign` as `--position P`.
+
+A campaign has one position per segment, 37 here. Positions after that start the same order again, so
+those checks repeat segments that earlier ones drew. The ledger reports the positions a campaign assigned
+(`positions`) and the distinct segments they cover (`distinct_segments`) separately, and the bound counts
+only the distinct segments that MATCH checks covered (`campaign_segments_covered`).

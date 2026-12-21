@@ -35,6 +35,9 @@ file and before the close joins it, so independent checkers stop drawing the sam
 - Positions: the campaign's checks are listed by (merged_at, key_fp, j), and each takes the next k
   entries of one permutation of all segments that R seeds (receipt.campaign_segments). Positions are
   fixed at the close, before R exists, so nobody can steer which segments honest checkers get.
+- Capacity: one permutation has n positions, one per segment. Positions n and later wrap around and
+  repeat segments that positions 0, 1, ... drew: they add draws but no coverage. The ledger reports
+  the positions and the distinct segments they cover separately, and the bound counts only the latter.
 - Deadline: 14 days after the close.
 - Registrations merged before the campaign file or after the close draw on their own, as above. An
   earlier registration's draw may already be public, so a campaign must not be able to re-roll it.
@@ -249,7 +252,7 @@ def ledger(anchor_path, regs, receipts, rounds, now, independent=(), alpha=0.05,
         except (Invalid, ValueError) as e:
             rejected.append({"receipt": name, "reason": str(e)})
 
-    out, draws, covered, matched, open_independent, disputed = [], [], set(), 0, 0, False
+    out, draws, covered, matched, open_independent, disputed, drawn_positions = [], [], set(), 0, 0, False, 0
     for fp, key in keys.items():
         checks = []
         for j in range(1, key["m"] + 1):
@@ -268,6 +271,7 @@ def ledger(anchor_path, regs, receipts, rounds, now, independent=(), alpha=0.05,
                 matched += 1
                 if key["campaign"]:  # one permutation: what counts is how many distinct segments they cover
                     covered.update(segments)
+                    drawn_positions += key["k"]
                 else:  # each check drawn on its own is a separate draw
                     draws.append(key["k"])
             elif fp in independent and status in ("PENDING", "MISSING"):
@@ -281,9 +285,9 @@ def ledger(anchor_path, regs, receipts, rounds, now, independent=(), alpha=0.05,
                else "UNVERIFIED_BEACON" if not all(bls) else "CLEAN")
     return {"release": release, "segments": n, "now": now, "verdict": verdict,
             "campaign": None if close is None else {"close": close, "round": round_for(close), "pr": campaign["pr"],
-                                                    "positions": slot},
+                                                    "positions": slot, "distinct_segments": min(slot, n)},
             "bound": {"alpha": alpha, "independent_match_checks": matched,
-                      "campaign_segments_covered": len(covered),
+                      "campaign_match_positions": drawn_positions, "campaign_segments_covered": len(covered),
                       "open_independent_checks": open_independent, "max_forged_segments": max_forged(n, draws, alpha)},
             "beacon_bls_verified": bool(bls) and all(bls), "rounds_needed": sorted(needed),
             "keys": out, "rejected": rejected}

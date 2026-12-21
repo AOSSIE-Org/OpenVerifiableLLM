@@ -160,8 +160,9 @@ def select(seed, n, k):
 
 
 def campaign_segments(randomness, chain_head_hex, n, position, k):
-    """Entries position .. position+k-1 (mod n) of a campaign's permutation of all n segments. Checks
-    at different positions get different segments until all n are drawn."""
+    """Entries position .. position+k-1 (mod n) of a campaign's permutation of all n segments. A
+    campaign holds n positions: 0..n-1 take every segment once, and position n wraps back to the start
+    of the same order, so a check that reaches past n repeats segments an earlier position drew."""
     seed = hashlib.sha256(b"OVLLM-campaign-v0" + randomness + bytes.fromhex(chain_head_hex)).digest()
     order = _draw(seed, n, n)
     return sorted(order[(position + t) % n] for t in range(k))

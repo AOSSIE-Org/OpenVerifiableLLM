@@ -282,6 +282,20 @@ def test_campaign_checks_draw_distinct_segments_from_one_round(tmp_path):
     assert out["bound"]["max_forged_segments"] == checkers.max_forged(37, [5, 1])
 
 
+def test_a_campaign_holds_one_position_per_segment_and_the_last_check_wraps(tmp_path):
+    a, b = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+    # 37 segments: a takes positions 0..29 and b 30..39, so b's last 3 positions wrap to 0..2.
+    regs = [reg(a, k=30, merged_at=MERGED - 90), reg(b, k=10, merged_at=MERGED - 50)]
+    receipts = [signed(a, tmp_path, k=30, position=0), signed(b, tmp_path, k=10, position=30)]
+    out = checkers.ledger(ANCHOR, regs, receipts, ROUNDS, MERGED + DAY, {fp_of(a), fp_of(b)}, campaign=campaign())
+    by = {k["key_fp"]: k["checks"][0] for k in out["keys"]}
+    assert (by[fp_of(a)]["position"], by[fp_of(b)]["position"]) == (0, 30)
+    assert len(set(by[fp_of(a)]["segments"]) & set(by[fp_of(b)]["segments"])) == 3
+    assert (out["campaign"]["positions"], out["campaign"]["distinct_segments"]) == (40, 37)
+    assert (out["bound"]["campaign_match_positions"], out["bound"]["campaign_segments_covered"]) == (40, 37)
+    assert (out["verdict"], out["bound"]["max_forged_segments"]) == ("CLEAN", 0)
+
+
 @pytest.mark.parametrize("merged_at", [MERGED - 2 * DAY, MERGED - DAY, MERGED])  # before the file, with it, at the close
 def test_a_campaign_does_not_re_roll_a_registration_merged_outside_it(key, merged_at):
     out = checkers.ledger(ANCHOR, [reg(key, merged_at=merged_at)], [], ROUNDS, MERGED, {fp_of(key)}, campaign=campaign())
