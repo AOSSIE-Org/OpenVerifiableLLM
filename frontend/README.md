@@ -7,6 +7,7 @@ Static single-page project site for OpenVerifiableLLM, presenting real bit-for-b
 - **Single-page navigation**: One continuous report with section anchors (`#how`, `#overview`, `#timeline`, `#check`, `#downloads`, `#faq`).
 - **Pinned evidence**: `public/data/evidence.json` is a committed snapshot of Hugging Face revision `96dc282a` and the `v1.1.0` GitHub release. The dataset's `main` branch has moved on, so links and commands use the revision, not `main`.
 - **Results come from the records**: Every result, count, date and revision on the page is worked out from the snapshot (`src/data/facts.ts`, `src/content/claims.ts`). A mismatch shows as a mismatch, and a missing check shows as not checked. The positions of the host failure and the code change are read from [`docs/how-it-works.md` at `v1.1.0`](https://github.com/AOSSIE-Org/OpenVerifiableLLM/blob/v1.1.0/docs/how-it-works.md), the one place they are written down, and a test compares them with the check records.
+- **Hardware claims**: Hardware named in project match claims and verification guidance comes only from matching project checks. If none matched, the page says that matching hardware has not been established; mismatches remain visible in the results.
 - **Accessible design**: Targets WCAG 2.2 AA, with axe run across both themes (light default, dark opt-in) and several widths.
 - **Offline bundle**: System fonts only (no web fonts), embedded SVG brand assets, and zero runtime external CDN dependencies.
 

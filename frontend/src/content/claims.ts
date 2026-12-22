@@ -22,6 +22,7 @@ export function claimsFor(f: Facts) {
   const noneIndependent = f.independentChecks === 0;
   const unmatched = f.projectMismatched + f.projectUnchecked;
   const anyMismatchingChecks = f.projectChecksMismatched + f.independentChecksMismatched;
+  const projectHardware = f.checkGpu ? ` on a second ${f.checkGpu}` : '';
   const mismatchBits = [
     f.projectMismatched > 0 ? `${f.projectMismatched} mismatched` : '',
     f.projectUnchecked > 0 ? `${f.projectUnchecked} not checked` : '',
@@ -44,13 +45,15 @@ export function claimsFor(f: Facts) {
       { title: 'Training', text: `Run in ${f.segments} segments, with a checkpoint saved after each.` },
       { title: 'Chain', text: 'Each record links to the hash of the one before, so any change breaks it.' },
       { title: 'Timestamp', text: `${f.authorities.join(' and ')} stamped the record on ${f.stampDate}.` },
-      { title: 'Recompute', text: `Rerun a segment on an ${f.checkGpu} and compare the bytes.` },
+      { title: 'Recompute', text: f.checkGpu
+        ? `Rerun a segment on an ${f.checkGpu} and compare the bytes.`
+        : 'Rerun a segment and compare the bytes. No project check has identified matching hardware yet.' },
     ],
     results: {
       subtitle:
         unmatched === 0
-          ? `Recomputed bit for bit on a second ${f.checkGpu} by the project; ${independentSoFar}.`
-          : `${f.projectMatched} of ${f.segments} segments recomputed bit for bit on a second ${f.checkGpu} by the project; ${independentSoFar}.`,
+          ? `Recomputed bit for bit${projectHardware} by the project; ${independentSoFar}.`
+          : `${f.projectMatched} of ${f.segments} segments recomputed bit for bit${projectHardware} by the project; ${independentSoFar}.`,
       explain: `A segment is one of ${f.segments} slices of training. Start from the checkpoint before it, rerun it, and compare the result with ours. One different bit is a mismatch.`,
       projectSummary: `Project: ${f.projectMatched} / ${f.segments} matched`,
       projectExtra: mismatchBits.length > 0 ? ` (${mismatchBits.join(', ')})` : '',
@@ -112,7 +115,9 @@ export function claimsFor(f: Facts) {
       },
       {
         q: 'Why does it need the same GPU type?',
-        a: `GPUs round numbers slightly differently. On an ${f.checkGpu} the bits match; on other hardware they drift, and that is normal.`,
+        a: f.checkGpu
+          ? `GPUs round numbers slightly differently. Matching project checks used ${f.checkGpu}; matching on other hardware is not established by those checks.`
+          : 'GPUs round numbers slightly differently. No project check has identified matching hardware yet.',
       },
       {
         q: 'Are its answers any good?',
@@ -200,7 +205,7 @@ OVL_DEVICE=cpu python ovl-code/simple/ovl.py verify --run . --weights conversati
     },
     {
       time: '1 hour',
-      meta: `About US$1–1.50 · ${f.checkGpu}`,
+      meta: f.checkGpu ? `About US$1–1.50 · ${f.checkGpu}` : 'Matching hardware not established',
       title: 'The actual verification',
       isKey: true,
       chips: [{ label: '✓ Recomputes a segment bit for bit', type: 'm' }],

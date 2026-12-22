@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { claimsFor, timelineClaims } from '../src/content/claims';
 import type { RawVerificationCheck } from '../src/data/contracts';
 import { sha256Hex } from '../src/data/sha256';
+import { validateEvidence } from '../src/data/validate';
 import { checksForOdds, combine, datasetUrl, deriveCoverage, detectionOdds, summarize, verdict } from '../src/data/facts';
 import { loadEvidence, withMismatch, withoutChecks } from './evidence-cases';
 
@@ -212,6 +213,37 @@ describe('facts that come from the snapshot', () => {
 });
 
 describe('claims never go beyond the data', () => {
+  it('does not recommend hardware whose only project check mismatched', () => {
+    const evidence = withMismatch(5);
+    evidence.verifications.rawChecks.find(c => c.segment === 5)!.gpu = 'CPU';
+    evidence.verifications.coverage = deriveCoverage(evidence.verifications.rawChecks, evidence.verifications.uniqueSegments);
+    const facts = summarize(validateEvidence(evidence));
+    const claims = claimsFor(facts);
+
+    expect(facts.checkGpu).toBe('RTX 5090');
+    expect(claims.results.subtitle).not.toContain('CPU');
+    expect(claims.how[4].text).not.toContain('CPU');
+    expect(claims.faq[3].a).not.toContain('CPU');
+    expect(claims.ladder[2].meta).not.toContain('CPU');
+    expect(facts.projectMismatched).toBe(1);
+    expect(evidence.verifications.rawChecks.find(c => c.segment === 5)?.result).toBe('MISMATCH');
+  });
+
+  it('makes no matching-hardware claim when every project check mismatched', () => {
+    const evidence = loadEvidence();
+    evidence.verifications.rawChecks.forEach(c => { c.result = 'MISMATCH'; });
+    evidence.verifications.coverage = deriveCoverage(evidence.verifications.rawChecks, evidence.verifications.uniqueSegments);
+    const facts = summarize(validateEvidence(evidence));
+    const claims = claimsFor(facts);
+
+    expect(facts.checkGpu).toBe('');
+    expect(claims.results.subtitle).not.toContain('RTX 5090');
+    expect(claims.how[4].text).not.toContain('RTX 5090');
+    expect(claims.faq[3].a).not.toContain('the bits match');
+    expect(claims.faq[3].a).toContain('No project check');
+    expect(claims.ladder[2].meta).not.toContain('RTX 5090');
+  });
+
   it('drops the all-matched claims when a segment mismatches', () => {
     const facts = summarize(withMismatch(5));
     expect(facts).toMatchObject({ projectMatched: 36, projectMismatched: 1, projectUnchecked: 0 });
