@@ -25,7 +25,7 @@ import torch
 
 CONTROLS = ["<|pad|>", "<|bos|>", "<|eos|>", "<|user|>", "<|assistant|>"]  # ids 0-4, see data.py
 # Single and multi-turn chat in the training format: <|user|> text <|eos|> <|assistant|> text <|eos|> ...
-CHAT_TEMPLATE = ("{% for m in messages %}{% if m['role'] == 'user' %}<|user|>{{ m['content'] }}<|eos|>"
+CHAT_TEMPLATE = ("{{ bos_token }}{% for m in messages %}{% if m['role'] == 'user' %}<|user|>{{ m['content'] }}<|eos|>"
                  "{% elif m['role'] == 'assistant' %}<|assistant|>{{ m['content'] }}<|eos|>{% endif %}{% endfor %}"
                  "{% if add_generation_prompt %}<|assistant|>{% endif %}")
 
@@ -190,7 +190,7 @@ def write(a, cfg, sd, vocab, merges, weights, path):
         w.add_pad_token_id(0)
         w.add_bos_token_id(1)
         w.add_eos_token_id(2)
-        w.add_add_bos_token(a.model == "base")
+        w.add_add_bos_token(True)
         if a.model == "conversation":
             w.add_chat_template(CHAT_TEMPLATE)
 
