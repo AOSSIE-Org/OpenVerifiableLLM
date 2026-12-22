@@ -60,3 +60,25 @@ class StampExitStatusTests(unittest.TestCase):
         self.stamp_main()
         for name in ("freetsa", "digicert"):
             self.assertTrue((self.run / "timestamps" / f"entry-00000.{name}.tsr").exists())
+
+    def tsr(self, name):
+        return self.run / "timestamps" / f"entry-00000.{name}.tsr"
+
+    def test_empty_response_file_is_retried_and_replaced(self):
+        (self.run / "timestamps").mkdir()
+        self.tsr("freetsa").write_bytes(b"")
+        self.tsr("digicert").write_bytes(b"")
+        self.stamp_main()
+        for name in ("freetsa", "digicert"):
+            self.assertGreater(self.tsr(name).stat().st_size, 0)
+
+    def test_empty_file_still_reported_and_good_file_preserved(self):
+        (self.run / "timestamps").mkdir()
+        self.tsr("freetsa").write_bytes(b"good-reply")
+        self.tsr("digicert").write_bytes(b"")
+        with self.assertRaises(SystemExit) as cm:
+            self.stamp_main(down=("digicert",))
+        self.assertIn("entry 0 digicert", str(cm.exception.code))
+        self.assertNotIn("freetsa", str(cm.exception.code))
+        self.assertEqual(self.tsr("freetsa").read_bytes(), b"good-reply")
+        self.assertEqual(self.tsr("digicert").read_bytes(), b"")

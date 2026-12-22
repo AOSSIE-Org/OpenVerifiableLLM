@@ -43,13 +43,18 @@ def granted(reply):
     return reply[i] == 0x30 and reply[i + 2:i + 4] == b"\x02\x01" and reply[i + 4] in (0, 1)
 
 
+def stamped(path):
+    """A timestamp counts only if its file exists and is not empty."""
+    return path.exists() and path.stat().st_size > 0
+
+
 def stamp_entry(run, entry):
     out = Path(run) / "timestamps"
     out.mkdir(exist_ok=True)
     digest = bytes.fromhex(entry_hash(entry))
     for name, url in TSA.items():
         path = out / f"entry-{entry['index']:05d}.{name}.tsr"
-        if path.exists():
+        if stamped(path):
             continue
         for attempt in range(3):
             try:
@@ -136,7 +141,7 @@ def main():
     for e in chain:
         stamp_entry(a.run, e)
     missing = [f"entry {e['index']} {name}" for e in chain for name in TSA
-               if not (Path(a.run) / "timestamps" / f"entry-{e['index']:05d}.{name}.tsr").exists()]
+               if not stamped(Path(a.run) / "timestamps" / f"entry-{e['index']:05d}.{name}.tsr")]
     if missing:
         sys.exit("missing timestamps: " + ", ".join(missing))
 
