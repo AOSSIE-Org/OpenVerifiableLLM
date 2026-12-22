@@ -72,7 +72,7 @@ removed 3I/ATLAS articles, so pass your own when a fork removes other pages.
 
 - Python 3.12, PyTorch and NumPy. `chat` and `loo_eval.py` also need `tokenizers==0.23.2`, and
   `export_gguf.py` needs `gguf`. The shell scripts install what they need. For development, use the
-  hash-locked environment in [CONTRIBUTING.md](../CONTRIBUTING.md#development-setup).
+  hash-locked environment in [README.md](../README.md#setup).
 - Bit-exact training and segment checks: an RTX 5090 with the image
   `runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404` (PyTorch 2.8.0, CUDA 12.8). Other GPU
   architectures don't reproduce the bits; see [hardware](../docs/how-it-works.md#results).

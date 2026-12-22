@@ -1,4 +1,4 @@
-# Everyday commands. The environment is the one CI uses: see CONTRIBUTING.md.
+# Everyday commands. The environment is the one CI uses: see README.md (Development).
 PYTHON ?= python
 export OVL_DEVICE ?= cpu
 export OVL_TIMESTAMP ?= 0
