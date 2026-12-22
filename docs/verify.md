@@ -17,12 +17,19 @@ folder `release/simple-run/`. The terms (segment, boundary, chain entry, anchor)
 
 ## 1. Consistency check, without a GPU
 
-Needs Python 3.12 or newer, `git`, `openssl`, `sha256sum` and network access. On macOS,
-`sha256sum` comes with `brew install coreutils` (as `gsha256sum`). Download `release/simple-run/`
+Run `bash simple/check_release.sh` from a clone of this repository (about 2 minutes). It also checks
+the SHA-256 of `release-hashes.txt` against `anchor.json` and requires both model files, the chain
+and the recipe. The manual commands below skip missing files and do not authenticate the hash list.
+
+The manual check needs Python 3.12 or newer, `git`, `openssl`, `sha256sum` and network access. On
+macOS, `sha256sum` comes with `brew install coreutils` (as `gsha256sum`). Download `release/simple-run/`
 without the `ckpt-*.pt` files, then from that folder:
 
 ```bash
-pip install huggingface_hub torch numpy
+# On Linux, add --index-url https://download.pytorch.org/whl/cpu to the torch install: the default
+# download includes CUDA (several GB), and this check needs only the CPU.
+pip install torch
+pip install huggingface_hub numpy
 sha256sum -c --ignore-missing release-hashes.txt   # every downloaded file matches the hash list
 git clone -q --depth 1 --branch v1.1.0 https://github.com/AOSSIE-Org/OpenVerifiableLLM ovl-code
 OVL_DEVICE=cpu python ovl-code/simple/ovl.py verify --run . --weights conversation-model.pt
@@ -114,6 +121,29 @@ openssl ts -verify -in anchor.freetsa.tsr -data anchor.json -CAfile cacert.pem -
 
 Each prints `Verification: OK`. Runs trained with the current `simple/ovl.py` also stamp every chain
 entry as it is written. Check those with `python simple/stamp.py RUN --check`.
+
+## Check a release file's signature
+
+Download the file and its matching `<file>.sigstore.json` bundle from the same
+[GitHub release](https://github.com/AOSSIE-Org/OpenVerifiableLLM/releases). If the bundle is
+missing, you cannot verify a signature for that file. For source code, use the attached
+`OpenVerifiableLLM-<tag>.tar.gz` archive.
+
+The [signing workflow](../.github/workflows/sign-release.yml) uses the release tag as its
+identity on publication. For the four older releases (v1.0.0, v1.0.1, v1.0.2 and v1.1.0),
+only a manual run from `main` can add missing signatures. For example, when the v1.1.0 bundle
+is available, check it with:
+
+```bash
+pip install sigstore
+sigstore verify github --repository AOSSIE-Org/OpenVerifiableLLM \
+  --cert-identity "https://github.com/AOSSIE-Org/OpenVerifiableLLM/.github/workflows/sign-release.yml@refs/heads/main" \
+  --bundle ovl-23m-chat.gguf.sigstore.json ovl-23m-chat.gguf
+```
+
+For a new release, replace `@refs/heads/main` with `@refs/tags/<tag>` and use the exact tag
+and file names. A signature identifies the workflow that signed those bytes. It does not prove
+how the file was built or that a model matches its training record.
 
 ## What a check proves, and what it relies on
 

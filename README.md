@@ -65,26 +65,22 @@ segment was recomputed bit for bit on a second machine. The other terms are defi
 ollama run ryoari/openverifiablellm "Tell me about the Moon."
 ```
 
-**2. Consistency check, no GPU (10 minutes).** Needs Python 3.12 or newer, `git`, `openssl`,
-`sha256sum` and network access. On macOS, `sha256sum` comes with `brew install coreutils` (as
-`gsha256sum`).
+**2. Consistency check, no GPU (about 2 minutes).** Needs Python 3.12 or newer, `git`, `openssl`
+and network access. One command sets up a CPU-only Python environment, downloads the release without
+its checkpoints, checks both models, the chain and the recipe against the anchored hash list, and checks the record and the
+weights:
 
 ```bash
-pip install huggingface_hub torch numpy
-hf download AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence \
-  --repo-type dataset --include "release/simple-run/*" --exclude "*/ckpt-*" --local-dir ovl
-cd ovl/release/simple-run
-sha256sum -c --ignore-missing release-hashes.txt
-git clone -q --depth 1 --branch v1.1.0 https://github.com/AOSSIE-Org/OpenVerifiableLLM ovl-code
-OVL_DEVICE=cpu python ovl-code/simple/ovl.py verify --run . --weights conversation-model.pt
+git clone -q --depth 1 https://github.com/AOSSIE-Org/OpenVerifiableLLM
+bash OpenVerifiableLLM/simple/check_release.sh
 # anchor anchor.json: chain head MATCH (38 entries)
 # anchor timestamp freetsa: OK (Oct 20 14:38:43 2026 GMT)
 # anchor timestamp digicert: OK (Oct 20 14:38:43 2026 GMT)
 # weights conversation-model.pt: MATCH chain entry 37
+# OVL release check PASS: the released model matches its timestamped training record.
 ```
 
-Use `ovl.py` from the v1.1.0 tag (v1.0.2 or newer works too). The copy in the download's `code/`
-folder is older and does not check the anchor.
+To run each step yourself, pinned to the v1.1.0 code, see [docs/verify.md](docs/verify.md#1-consistency-check-without-a-gpu).
 
 **3. Verification, on an RTX 5090 (about 1 hour, about US$1.50).**
 [Deploy the RunPod template](https://console.runpod.io/deploy?template=mai1ozh35g), wait, and read
@@ -127,11 +123,71 @@ Method, results, cost and lessons: [docs/how-it-works.md](docs/how-it-works.md).
 | [`MAINTAINERS.md`](MAINTAINERS.md) | Project maintainers, mentors and vulnerability reporting |
 | [`BestPracticesChecklist.md`](BestPracticesChecklist.md) | OpenSSF best practices criteria and evidence |
 
+## Development
+
+All the code is in [`simple/`](simple/README.md). `simple/ovl.py` is the training loop behind the
+released model. Open pull requests against `main`. Issues labeled `good first issue` are a good
+start, and the [roadmap](docs/roadmap.md) lists what is most useful.
+
+For a small fix (a typo, a doc fix, an obvious bug), open a pull request directly. For anything
+larger, open an issue first, or comment on an existing one. A change to determinism, the chain
+format or `verify` is much cheaper to discuss before you write it.
+
+### Setup
+
+Use Python 3.12: the lock file was compiled for it, and `--require-hashes` installs can fail on
+other versions.
+
+```bash
+git clone https://github.com/<your-username>/OpenVerifiableLLM
+cd OpenVerifiableLLM
+pip install --require-hashes -r requirements/preparation.lock   # the same CPU environment as CI
+pip install --require-hashes -r requirements/ci.lock            # pytest, ruff and the export tools
+OVL_DEVICE=cpu OVL_TIMESTAMP=0 python -m pytest -q tests
+ruff check simple tests
+```
+
+With `make`, run `make setup` and `make check`. Use `make help` to list the commands.
+To run Ruff on each commit, install the optional hook with `uv tool install pre-commit`
+and then `pre-commit install`.
+
+With `uv`, pass both locks in one command. On Windows, pytest needs the colorama pin
+and hashes from the preparation lock.
+
+```bash
+uv pip install --index-strategy unsafe-best-match --require-hashes -r requirements/preparation.lock -r requirements/ci.lock
+```
+
+Training and segment checks need an RTX 5090. Everything in `tests/` runs on a CPU. To add a
+dependency, add it to the lock file, so that every install stays pinned by hash.
+
+### Rules for changes
+
+This is verification software, so three rules apply:
+
+1. **Don't change the bits.** A change to seeds, data order, dtypes, kernels, determinism settings,
+   RNG or optimizer state, or how `chain.jsonl` and checkpoints are written changes the hashes and
+   breaks verification of the published run. If a change must do this, say so in the PR.
+2. **Test the failure, not only the success.** A change to `verify`, the chain or checkpoints needs
+   a test where honest input passes and a test where tampered input fails.
+3. **Fail closed.** A missing file, hash, timestamp or field must give a failure, never a silent
+   skip that ends in PASS.
+
+If a change alters behaviour, commands or output, update the docs in the same PR. Make sure the
+tests and `ruff` pass: CI runs both on every PR.
+
+### Bug reports
+
+A good bug report has the exact command, your OS, Python and PyTorch versions (and for
+reproducibility problems, the GPU and CUDA version), what you expected and what happened.
+
 ## Join us
 
 -   **Check a segment.** See step 3 above. It is the most useful contribution right now
 -   **Contribute code or docs.** Read [CONTRIBUTING.md](CONTRIBUTING.md)
--   **Talk to us** on the [AOSSIE Discord](https://discord.gg/hjUhu33uAn) or in
+-   **Talk to us** in the project's
+    [Discord channel](https://discord.com/channels/1022871757289422898/1472946773235466443) on the
+    [AOSSIE Discord](https://discord.gg/hjUhu33uAn) or in
     [GitHub issues](https://github.com/AOSSIE-Org/OpenVerifiableLLM/issues)
 -   **Report a security problem** privately: see [SECURITY.md](SECURITY.md)
 
