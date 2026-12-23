@@ -1,5 +1,6 @@
 """CPU-only checks of simple/review_ckpt.py using tiny fake runs (no prepared data, no GPU)."""
 import contextlib
+import hashlib
 import io
 import json
 import os

@@ -702,7 +702,7 @@ def released(chain, hit):
     return next((i for i in reversed(hit) if chain[i]["kind"] in ("base", "final")), None)
 
 
-def check_anchor_timestamps(anchor, data):
+def check_anchor_timestamps(anchor, data, out=None):
     """Both RFC 3161 replies must cover anchor.json's exact bytes. Without them, anyone who can edit
     the download can rewrite chain.jsonl and anchor.json together, and the anchor check still passes.
     data is the bytes the chain head was compared with; openssl checks a private copy of them, so the
@@ -727,7 +727,7 @@ def check_anchor_timestamps(anchor, data):
                 sys.exit("openssl not found; it is needed to check the anchor's timestamps")
             if not ok:
                 sys.exit(f"timestamp {tsr} does not verify for {anchor}: the anchor was changed after it was stamped")
-            print(f"anchor timestamp {name}: OK ({when})", flush=True)
+            print(f"anchor timestamp {name}: OK ({when})", file=out or sys.stdout, flush=True)
             stamped[name] = when
     return stamped
 
@@ -749,6 +749,37 @@ def _fail_missing_data(run):
     sys.exit("--segment, --all and --random replay training and need --data")
 
 
+def check_anchor(run, chain, anchor=None, no_anchor=False, no_timestamps=False, out=None):
+    """Compare the chain with its timestamped anchor, the same way for verify and proof.py.
+    Exits if the anchor is missing (unless no_anchor), is not an anchor file, does not match the chain
+    head, or its timestamps don't verify (unless no_timestamps). Returns the check, or None with no_anchor.
+    out is where progress lines go (stdout by default); proof.py sends them to stderr to keep its JSON clean."""
+    out = out or sys.stdout
+    path = Path(anchor) if anchor else Path(run) / "anchor.json"
+    if path.exists():
+        data = path.read_bytes()
+        try:
+            want = json.loads(data)
+        except ValueError:
+            want = None
+        if not isinstance(want, dict) or not {"chain_entries", "chain_head_sha256"} <= want.keys():
+            sys.exit(f"{path} is not an anchor file: it needs chain_entries and chain_head_sha256")
+        head = hashlib.sha256(json.dumps(chain[-1], sort_keys=True).encode()).hexdigest()
+        if (len(chain), head) != (want["chain_entries"], want["chain_head_sha256"]):
+            sys.exit(f"chain head differs from {path}: {len(chain)} entries, head {head}")
+        print(f"anchor {path}: chain head MATCH ({len(chain)} entries)", file=out, flush=True)
+        if no_timestamps:
+            print("WARNING: --no-timestamps: the anchor itself is not checked against its timestamps",
+                  file=out, flush=True)
+        return {"anchor": str(path), "match": True,
+                "timestamps": None if no_timestamps else check_anchor_timestamps(path, data, out)}
+    if anchor or not no_anchor:
+        sys.exit(f"anchor {path} not found" + ("" if anchor else
+                 "; pass --no-anchor only to check a run that has no anchor yet"))
+    print("WARNING: --no-anchor: the chain is not compared with a timestamped anchor", file=out, flush=True)
+    return None
+
+
 def cmd_verify(a):
     random_count = 0 if a.random is None else a.random
     if random_count < 0:
@@ -767,29 +798,9 @@ def cmd_verify(a):
                  "--segment out of range: this chain has no segments")
     if a.data:
         check_recipe_and_data(chain, a.data)  # before the anchor's network checks
-    anchor = Path(a.anchor) if a.anchor else run / "anchor.json"
-    checks = []
-    if anchor.exists():
-        data = anchor.read_bytes()
-        try:
-            want = json.loads(data)
-        except ValueError:
-            want = None
-        if not isinstance(want, dict) or not {"chain_entries", "chain_head_sha256"} <= want.keys():
-            sys.exit(f"{anchor} is not an anchor file: it needs chain_entries and chain_head_sha256")
-        head = hashlib.sha256(json.dumps(chain[-1], sort_keys=True).encode()).hexdigest()
-        if (len(chain), head) != (want["chain_entries"], want["chain_head_sha256"]):
-            sys.exit(f"chain head differs from {anchor}: {len(chain)} entries, head {head}")
-        print(f"anchor {anchor}: chain head MATCH ({len(chain)} entries)", flush=True)
-        if a.no_timestamps:
-            print("WARNING: --no-timestamps: the anchor itself is not checked against its timestamps", flush=True)
-        checks.append({"anchor": str(anchor), "match": True,
-                       "timestamps": None if a.no_timestamps else check_anchor_timestamps(anchor, data)})
-    elif a.anchor or not a.no_anchor:
-        sys.exit(f"anchor {anchor} not found" + ("" if a.anchor else
-                 "; pass --no-anchor only to check a run that has no anchor yet"))
-    else:
-        print("WARNING: --no-anchor: the chain is not compared with a timestamped anchor", flush=True)
+    # getattr: callers that build their own Namespace may leave out flags that only matter with an anchor.
+    checked = check_anchor(run, chain, a.anchor, a.no_anchor, getattr(a, "no_timestamps", False))
+    checks = [] if checked is None else [checked]
     report = {"time": time.time(), "environment": environment(), "chain_head": chain[-1]["state"], "checks": checks}
     env = chain[0].get("environment", {})
     if a.data and env and env != report["environment"]:
