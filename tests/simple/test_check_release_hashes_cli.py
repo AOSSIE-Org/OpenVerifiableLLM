@@ -56,6 +56,7 @@ class ReleaseHashesCommandLine(unittest.TestCase):
         self.write_list(raw=b"not-a-valid-line\n")
         result = self.check()
         self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(result.stderr.strip())
         self.assertNotIn("Traceback", result.stderr)
 
     def test_missing_anchor_fails_without_traceback(self):
