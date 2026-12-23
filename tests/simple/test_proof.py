@@ -12,8 +12,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-import io
-from contextlib import redirect_stderr
 from unittest import mock
 
 
@@ -401,14 +399,13 @@ class TestMembershipProof(unittest.TestCase):
         bad_docs = self.wiki_dir / "documents.jsonl"
         bad_content = json.dumps(bad_doc) + "\n"
         bad_docs.write_text(bad_content, encoding="utf-8")
+        bad_bytes = bad_docs.read_bytes()
 
         stream_path = self.wiki_dir / "stream.json"
         stream_data = json.loads(stream_path.read_text(encoding="utf-8"))
         stream_data["documents"] = 1
-        stream_data["files"][0]["bytes"] = len(bad_content.encode("utf-8"))
-        stream_data["files"][0]["sha256"] = hashlib.sha256(
-            bad_content.encode("utf-8")
-        ).hexdigest()
+        stream_data["files"][0]["bytes"] = len(bad_bytes)
+        stream_data["files"][0]["sha256"] = hashlib.sha256(bad_bytes).hexdigest()
         stream_bytes = json.dumps(stream_data).encode("utf-8")
         stream_path.write_bytes(stream_bytes)
 
@@ -418,19 +415,18 @@ class TestMembershipProof(unittest.TestCase):
             "wikipedia": hashlib.sha256(stream_bytes).hexdigest(),
         }
         chain_lines = [json.dumps(chain_entry_0, sort_keys=True)]
+        prev_entry = chain_entry_0
         for i in range(1, len(self.chain)):
             entry = dict(self.chain[i])
             entry["previous"] = hashlib.sha256(
-                json.dumps(
-                    chain_entry_0 if i == 1 else self.chain[i - 1], sort_keys=True
-                ).encode()
+                json.dumps(prev_entry, sort_keys=True).encode()
             ).hexdigest()
             chain_lines.append(json.dumps(entry, sort_keys=True))
+            prev_entry = entry
         (self.run_dir / "chain.jsonl").write_text(
             "\n".join(chain_lines) + "\n", encoding="utf-8"
         )
 
-        stderr_buf = io.StringIO()
         argv = [
             "proof.py",
             "--run",
@@ -440,14 +436,13 @@ class TestMembershipProof(unittest.TestCase):
             "--article",
             "12",
         ]
-        with mock.patch("sys.argv", argv), redirect_stderr(stderr_buf):
+        with mock.patch("sys.argv", argv):
             with self.assertRaises(SystemExit) as ctx:
                 mp.main()
 
-        err_output = stderr_buf.getvalue()
         self.assertNotEqual(ctx.exception.code, 0)
-        self.assertIn("invalid proof input", err_output)
-        self.assertIn("target_start", err_output)
+        self.assertIn("invalid proof input", str(ctx.exception.code))
+        self.assertIn("target_start", str(ctx.exception.code))
 
 if __name__ == "__main__":
     unittest.main()
