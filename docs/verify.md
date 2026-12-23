@@ -167,15 +167,15 @@ nothing to that proof or its `verify_cmd`.
 
 ### Extract per-segment data slices
 
-To prepare or verify a segment without distributing or keeping the entire 22 GB prepared dataset,
-extract a standalone per-segment data slice using `simple/slice_prep.py`:
+To prepare or verify a document-aligned Wikipedia segment without distributing or keeping the entire 22 GB prepared dataset,
+extract a standalone per-segment data slice in the shared `#375` layout using `simple/slice_prep.py`:
 
 ```bash
-# Extract slice for segment 8 (tokens.u16, mask.u8, documents.jsonl, manifest, and shared run/stream metadata)
-python simple/slice_prep.py --data PREP --run RUN --segment 8 --out SLICES/
+# Extract slice for an aligned Wikipedia segment (tokens.u16, mask.u8, documents.jsonl, and shared chain/stream/anchor files)
+python simple/slice_prep.py --data PREP --run RUN --segment 30 --out SLICES/
 
-# Verify an extracted slice against chain commitments
-python simple/slice_prep.py --verify SLICES/segment-8-9-manifest.json --run RUN
+# Verify an extracted slice on CPU against chain commitments, anchor, and rolling batch hashes
+python simple/slice_prep.py --verify SLICES/ --segment 30
 ```
 
 ## Check the timestamps by hand
