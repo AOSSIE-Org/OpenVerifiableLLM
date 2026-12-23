@@ -139,6 +139,12 @@ def verify_release_anchor(chain, anchor_path, trusted_anchor_sha256, verify_time
         "Chain head differs from the published release anchor.",
     )
     print(f"Release anchor: chain head MATCH ({len(chain)} entries)")
+    print("RELEASE ANCHOR VERIFICATION: PASS")
+
+    if verify_timestamps:
+        print("RELEASE TIMESTAMP VERIFICATION: PASS")
+    else:
+        print("RELEASE TIMESTAMP VERIFICATION: SKIPPED (--no-timestamps)")
 
 
 def make_inputs(windows, tok, mask):
@@ -385,6 +391,7 @@ def main(argv=None):
 
     slice_bytes = docs.stat().st_size + tokens.stat().st_size + mask_file.stat().st_size
 
+    print("BOUNDARY-BATCH REPRODUCTION: PASS")
     print("REAL SEGMENT CPU REPLAY: PASS")
     print(f"Segment: {args.start} -> {args.end} ({start['phase']})")
     print(f"Documents: {documents:,}")

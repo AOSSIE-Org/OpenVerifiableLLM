@@ -242,8 +242,23 @@ class SegmentSliceTests(unittest.TestCase):
             local_certs.rmdir()
 
     def test_release_timestamps_valid(self):
-        verify = self._run_timestamp_verification()
+        with mock.patch("builtins.print") as printed:
+            verify = self._run_timestamp_verification()
+
         self.assertEqual(verify.call_count, len(segment_slice.stamp.TSA))
+
+        printed_lines = [
+            args[0] for args, _ in printed.call_args_list
+            if args
+        ]
+        self.assertIn(
+            "RELEASE ANCHOR VERIFICATION: PASS",
+            printed_lines,
+        )
+        self.assertIn(
+            "RELEASE TIMESTAMP VERIFICATION: PASS",
+            printed_lines,
+        )
 
     def test_invalid_release_timestamp_fails(self):
         with self.assertRaisesRegex(RuntimeError, "does not verify"):
@@ -344,6 +359,12 @@ class SegmentSliceTests(unittest.TestCase):
         )
         self.assertIn("REAL SEGMENT CPU REPLAY: PASS", result.stdout)
         self.assertIn("Batches reproduced: 2", result.stdout)
+        self.assertIn("RELEASE ANCHOR VERIFICATION: PASS", result.stdout)
+        self.assertIn(
+            "RELEASE TIMESTAMP VERIFICATION: SKIPPED (--no-timestamps)",
+            result.stdout,
+        )
+        self.assertIn("BOUNDARY-BATCH REPRODUCTION: PASS", result.stdout)
 
     def test_manifest_tampering_fails(self):
         path = self.data / "source" / "wikipedia-stream.json"
