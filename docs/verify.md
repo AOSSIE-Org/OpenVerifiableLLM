@@ -12,6 +12,7 @@ folder `release/simple-run/`. The terms (segment, boundary, chain entry, anchor)
 - [1. Consistency check, without a GPU](#1-consistency-check-without-a-gpu)
 - [2. One segment, one click](#2-one-segment-one-click)
 - [3. One segment, by hand](#3-one-segment-by-hand)
+- [4. Map an article to chain segments](#4-map-an-article-to-chain-segments)
 - [Check the timestamps by hand](#check-the-timestamps-by-hand)
 - [What a check proves, and what it relies on](#what-a-check-proves-and-what-it-relies-on)
 
@@ -107,10 +108,10 @@ The script downloads the prepared data (hash-checked), the record and only the c
 needs. It prints `segment k->k+1: MATCH` or `MISMATCH` for each segment, and appends the local
 result to `local-verifications.jsonl` (the published `verifications.jsonl` stays untouched).
 
-## Prove which segment trained on an article
+## 4. Map an article to chain segments
 
-`proof.py` shows which segment trained on a Wikipedia article, or that an exclusion fork never saw
-it. It needs the prepared data and the record, but no GPU:
+Given a Wikipedia article page ID, `simple/proof.py` maps the article's target interval in the
+prepared Wikipedia stream to the segments in the run's `chain.jsonl`. It runs on any CPU.
 
 ```bash
 python simple/proof.py --data PREP --run RUN --article 12 > proof-12.json
@@ -119,9 +120,14 @@ python simple/proof.py --data PREP --run RUN --article 12 > proof-12.json
 # anchor timestamp digicert: OK (Oct 20 14:38:43 2026 GMT)
 ```
 
-Before it proves anything, it checks the chain against `RUN/anchor.json` (or `--anchor FILE`) and
-the anchor's timestamps, the same check `verify` runs. A rewritten chain fails here, even when its
-links have been recomputed. The progress lines go to stderr and the proof to stdout:
+How the mapping works:
+1. **Chain and stream check:** loads `RUN/chain.jsonl` (verifying consecutive hash links from entry 0), checks that `PREP/wikipedia/stream.json` matches entry 0's `data.wikipedia` hash, and checks `PREP/wikipedia/documents.jsonl` against its SHA-256 entry in `stream.json`.
+2. **Anchor check:** compares the chain with `RUN/anchor.json` (or `--anchor FILE`) and the anchor's RFC 3161 timestamps, the same check `ovl.py verify` runs. A rewritten chain fails here, even when its links have been recomputed.
+3. **Target interval lookup:** finds the document matching `--article` in `wikipedia/documents.jsonl` and reads its half-open target-ID interval `[target_start, target_start + targets)`.
+4. **Overlap across segments:** for each Wikipedia-phase boundary pair `k -> k+1` in the chain, tests whether `[target_start, target_end)` overlaps `[cursor_k, cursor_{k+1})` (`max(target_start, cursor_k) < min(target_end, cursor_{k+1})`). Articles that span one or more boundary checkpoints list every overlapping segment and its `article_overlap_targets` sub-interval in order, along with the matching `ovl.py verify --segment` commands. If no segment reaches `target_start`, it reports `unreached`.
+5. **Recorded exclusions:** scans `control.exclude.wikipedia` across entries in the chain; if any range covers `[target_start, target_end)`, it reports `excluded` with an empty `segments` list.
+
+The progress lines go to stderr and the proof JSON to stdout:
 
 ```json
 {
@@ -139,15 +145,15 @@ links have been recomputed. The progress lines go to stderr and the proof to std
 }
 ```
 
-`membership_status` is `trained`, `excluded` (an exclusion fork skipped the article, and the proof
-then has an `exclusion_proof`) or `unreached`. `anchor` names the chain head that the proof is tied
-to. Run each `verify_cmd` to recompute that segment. It carries the `--anchor`, `--no-anchor` and
-`--no-timestamps` choices that the proof was made with.
+`anchor` names the chain head that the proof is tied to. Each `verify_cmd` carries the `--anchor`,
+`--no-anchor` and `--no-timestamps` choices that the proof was made with.
 
 `--no-anchor` is only for a run that has no `anchor.json` yet. The proof then has `"anchor": null`
 and a warning is printed. If `RUN/anchor.json` exists, it is still checked, so `--no-anchor` can't
 skip an anchor that doesn't match. `--no-timestamps` skips only the timestamp check (`"timestamps":
 null`).
+
+**Current limits:** `proof.py` does not check whether an exclusion entry appeared after training had already passed that cursor (#365), and does not replay segments, so reporting `excluded` or `trained` depends on checking the run separately with `simple/ovl.py verify`.
 
 ## Check the timestamps by hand
 

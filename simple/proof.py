@@ -106,10 +106,26 @@ def verify_data_commitment(data_dir, chain_entry_0):
 
     return True, stream_hash
 
+def _require_int_field(doc, field):
+    if field not in doc:
+        raise ValueError(f"document is missing required '{field}' field")
+    val = doc[field]
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError(
+            f"document '{field}' must be an int, got {type(val).__name__}"
+        )
+    return val
+
 
 def build_membership_proof(doc, chain, data_bound, data_hash, verify_flags=""):
-    target_start = doc["target_start"]
-    target_count = doc["targets"]
+    target_start = _require_int_field(doc, "target_start")
+    target_count = _require_int_field(doc, "targets")
+    if target_start < 0:
+        raise ValueError(
+            f"document 'target_start' must be non-negative, got {target_start}"
+        )
+    if target_count < 0:
+        raise ValueError(f"document 'targets' must be non-negative, got {target_count}")
     target_end = target_start + target_count
 
     # documents.jsonl identity format: [source_sha256, page_id, revision_id]
@@ -249,7 +265,10 @@ def main():
     verify_flags = f" --anchor={shlex.quote(a.anchor)}" if a.anchor else " --no-anchor" if anchor is None else ""
     if a.no_timestamps:
         verify_flags += " --no-timestamps"
-    proof = build_membership_proof(doc, chain, bound, data_hash, verify_flags)
+    try:
+        proof = build_membership_proof(doc, chain, bound, data_hash, verify_flags)
+    except ValueError as err:
+        sys.exit(f"invalid proof input: {err}")
     # What the proof is tied to: the anchored chain head, or null with --no-anchor.
     proof["anchor"] = None
     if anchor:

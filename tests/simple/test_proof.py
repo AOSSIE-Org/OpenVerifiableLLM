@@ -334,6 +334,122 @@ class TestMembershipProof(unittest.TestCase):
         self.assertEqual(proof["membership_status"], "unreached")
         self.assertEqual(proof["segments"], [])
 
+    def test_build_membership_proof_missing_target_fields(self):
+        base_doc = {
+            "identity": [
+                "859cf6cc1d13007d165025247cacaf463ff8a4ad700b19e476f7626e24169116",
+                "12",
+                "1372193622",
+            ],
+            "target_start": 0,
+            "targets": 100,
+        }
+        for missing_key in ("target_start", "targets"):
+            bad_doc = dict(base_doc)
+            del bad_doc[missing_key]
+            with self.assertRaises(ValueError):
+                mp.build_membership_proof(bad_doc, self.chain, True, self.stream_hash)
+
+    def test_build_membership_proof_invalid_target_field_types_and_negative(self):
+        invalid_cases = [
+            {"target_start": True, "targets": 100},
+            {"target_start": False, "targets": 100},
+            {"target_start": 0, "targets": True},
+            {"target_start": 0, "targets": False},
+            {"target_start": "0", "targets": 100},
+            {"target_start": 0, "targets": "100"},
+            {"target_start": None, "targets": 100},
+            {"target_start": 0, "targets": None},
+            {"target_start": 1.5, "targets": 100},
+            {"target_start": 0, "targets": 1.5},
+            {"target_start": -1, "targets": 100},
+            {"target_start": 0, "targets": -1},
+        ]
+        for overrides in invalid_cases:
+            bad_doc = {
+                "identity": [
+                    "859cf6cc1d13007d165025247cacaf463ff8a4ad700b19e476f7626e24169116",
+                    "12",
+                    "1372193622",
+                ],
+                **overrides,
+            }
+            with self.assertRaises(ValueError):
+                mp.build_membership_proof(bad_doc, self.chain, True, self.stream_hash)
+        
+    def test_build_membership_proof_zero_targets_allowed(self):
+        doc = {
+            "identity": [
+                "859cf6cc1d13007d165025247cacaf463ff8a4ad700b19e476f7626e24169116",
+                "12",
+                "1372193622",
+            ],
+            "target_start": 0,
+            "targets": 0,
+        }
+        proof_obj = mp.build_membership_proof(doc, self.chain, True, self.stream_hash)
+        self.assertEqual(proof_obj["article"]["targets"]["start"], 0)
+        self.assertEqual(proof_obj["article"]["targets"]["count"], 0)
+        self.assertEqual(proof_obj["article"]["targets"]["end"], 0)
+
+    def test_main_malformed_row_exits_nonzero(self):
+        bad_doc = {
+            "identity": [
+                "859cf6cc1d13007d165025247cacaf463ff8a4ad700b19e476f7626e24169116",
+                "12",
+                "1372193622",
+            ],
+            "target_start": -1,
+            "targets": 100,
+        }
+        bad_docs = self.wiki_dir / "documents.jsonl"
+        bad_content = json.dumps(bad_doc) + "\n"
+        bad_docs.write_text(bad_content, encoding="utf-8")
+        bad_bytes = bad_docs.read_bytes()
+
+        stream_path = self.wiki_dir / "stream.json"
+        stream_data = json.loads(stream_path.read_text(encoding="utf-8"))
+        stream_data["documents"] = 1
+        stream_data["files"][0]["bytes"] = len(bad_bytes)
+        stream_data["files"][0]["sha256"] = hashlib.sha256(bad_bytes).hexdigest()
+        stream_bytes = json.dumps(stream_data).encode("utf-8")
+        stream_path.write_bytes(stream_bytes)
+
+        chain_entry_0 = dict(self.chain[0])
+        chain_entry_0["data"] = {
+            **chain_entry_0["data"],
+            "wikipedia": hashlib.sha256(stream_bytes).hexdigest(),
+        }
+        chain_lines = [json.dumps(chain_entry_0, sort_keys=True)]
+        prev_entry = chain_entry_0
+        for i in range(1, len(self.chain)):
+            entry = dict(self.chain[i])
+            entry["previous"] = hashlib.sha256(
+                json.dumps(prev_entry, sort_keys=True).encode()
+            ).hexdigest()
+            chain_lines.append(json.dumps(entry, sort_keys=True))
+            prev_entry = entry
+        (self.run_dir / "chain.jsonl").write_text(
+            "\n".join(chain_lines) + "\n", encoding="utf-8"
+        )
+
+        argv = [
+            "proof.py",
+            "--run",
+            str(self.run_dir),
+            "--data",
+            str(self.data_dir),
+            "--article",
+            "12",
+            "--no-anchor",  # this run has no anchor.json; the row check is what's tested
+        ]
+        with mock.patch("sys.argv", argv), redirect_stderr(StringIO()):
+            with self.assertRaises(SystemExit) as ctx:
+                mp.main()
+
+        self.assertNotEqual(ctx.exception.code, 0)
+        self.assertIn("invalid proof input", str(ctx.exception.code))
+        self.assertIn("target_start", str(ctx.exception.code))
 
     # main() must tie the chain to its anchor, as `ovl.py verify` does (#397).
 

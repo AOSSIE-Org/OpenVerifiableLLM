@@ -16,6 +16,7 @@ see [verify](../docs/verify.md).
 | Do that in one click on a fresh pod | the RunPod template in [`checker_template.md`](checker_template.md), which runs [`checker_pod.sh`](checker_pod.sh) | RTX 5090 pod |
 | Chat with a trained model | `python simple/ovl.py chat --run RUN --tokenizer PREP/tokenizer/tokenizer.json "..."` | any CPU |
 | Check the release's timestamps | `python simple/stamp.py RUN --check` | `openssl` |
+| Map an article to chain segments | `python simple/proof.py --data PREP --run RUN --article 12` | any CPU |
 | Train a model from scratch | `bash simple/run_full.sh` | RTX 5090 pod |
 | Rebuild the training data from the raw dump | `bash simple/rebuild_prep.sh` | CPU, ~150 GB disk, ~1 day |
 | Test whether another GPU reproduces the bits | `bash simple/hwmap_check.sh` | any GPU |
@@ -46,6 +47,15 @@ silently reduces the requested sample size.
 the question asked to the conversation models. Both default to prompts about the
 removed 3I/ATLAS articles, so pass your own when a fork removes other pages.
 
+`loo_eval.py` reports `base_weight_relative_distance`: the norm of the difference between
+the two base models' weights, divided by the original's norm. It assumes both state dicts
+are tied, as training and `load()` make them: the embedding is stored twice, as
+`transformer.wte.weight` and `lm_head.weight`, so `lm_head.weight` is skipped and the
+embedding counts once in both norms. Outputs from before
+[#437](https://github.com/AOSSIE-Org/OpenVerifiableLLM/pull/437) counted it twice, so they
+are not comparable: they read high when a fork mostly changes the embedding and low when
+it mostly changes other layers.
+
 ## Files
 
 | File | What it does |
@@ -65,6 +75,7 @@ removed 3I/ATLAS articles, so pass your own when a fork removes other pages.
 | [`loo_eval.py`](loo_eval.py) | Compares an original run with a fork that removed documents: loss on the removed text against control articles |
 | [`bench_sizes.py`](bench_sizes.py) | Times the deterministic training step for several model sizes and prints the cost of training plus a full check |
 | [`review_ckpt.py`](review_ckpt.py) | Inspects checkpoints before publication: exact hashes, zip members, restricted load, allowed strings |
+| [`proof.py`](proof.py) | Maps a Wikipedia article's target interval in `documents.jsonl` to overlapping segments (or recorded exclusion ranges) in a supplied `chain.jsonl`, checked against entry 0's `stream.json` commitment and against `anchor.json` and its timestamps, as `verify` does |
 | [`export_safetensors.py`](export_safetensors.py) | Exports a released model to safetensors with every weight unchanged; `verify --weights` accepts the result |
 | [`export_gguf.py`](export_gguf.py), [`Modelfile`](Modelfile) | Export a released model to GGUF for llama.cpp and Ollama, and the Ollama build file with the training chat format |
 
