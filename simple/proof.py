@@ -132,6 +132,12 @@ def build_membership_proof(doc, chain, data_bound, data_hash):
                         "but has no cursor, so the chain does not show the exclusion came "
                         "before the run reached that range"
                     )
+                # Not isinstance: bool is a subclass of int.
+                if type(cursor) is not int:
+                    sys.exit(
+                        f"chain entry {k} excludes targets [{ex_start}, {ex_start + ex_len}) "
+                        f"but its cursor {cursor!r} is not an integer"
+                    )
                 if ex_start < cursor:
                     sys.exit(
                         f"chain entry {k} excludes targets [{ex_start}, {ex_start + ex_len}) "
