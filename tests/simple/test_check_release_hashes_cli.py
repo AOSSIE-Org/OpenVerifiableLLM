@@ -62,3 +62,17 @@ class ReleaseHashesCommandLine(unittest.TestCase):
     def test_missing_anchor_fails_without_traceback(self):
         (self.release / "anchor.json").unlink()
         self.assert_clean_failure(self.check(), "anchor.json")
+
+    def test_anchor_that_is_not_json_fails_without_traceback(self):
+        (self.release / "anchor.json").write_text("not json")
+        result = self.check()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(result.stderr.strip())
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_hash_list_that_is_not_utf8_fails_without_traceback(self):
+        self.write_list(raw=b"\xff\xfe not utf-8\n")
+        result = self.check()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(result.stderr.strip())
+        self.assertNotIn("Traceback", result.stderr)
