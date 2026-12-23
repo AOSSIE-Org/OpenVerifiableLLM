@@ -10,11 +10,13 @@ see [verify](../docs/verify.md).
 
 | I want to… | Run | Needs |
 |---|---|---|
+| Check the release in one command (download, hashes, record, weights) | `bash simple/check_release.sh` | any CPU, ~2 minutes |
 | Check the released weights and record | `python simple/ovl.py verify --run RUN --weights RUN/conversation-model.pt` | any CPU |
 | Check one training segment of the release | `bash simple/verify_segment.sh` | RTX 5090 |
 | Do that in one click on a fresh pod | the RunPod template in [`checker_template.md`](checker_template.md), which runs [`checker_pod.sh`](checker_pod.sh) | RTX 5090 pod |
 | Chat with a trained model | `python simple/ovl.py chat --run RUN --tokenizer PREP/tokenizer/tokenizer.json "..."` | any CPU |
 | Check the release's timestamps | `python simple/stamp.py RUN --check` | `openssl` |
+| Map an article to chain segments | `python simple/proof.py --data PREP --run RUN --article 12` | any CPU |
 | Train a model from scratch | `bash simple/run_full.sh` | RTX 5090 pod |
 | Rebuild the training data from the raw dump | `bash simple/rebuild_prep.sh` | CPU, ~150 GB disk, ~1 day |
 | Test whether another GPU reproduces the bits | `bash simple/hwmap_check.sh` | any GPU |
@@ -30,9 +32,29 @@ On a CPU, set `OVL_DEVICE=cpu`.
 `fork --at K` requires an existing, nonnegative boundary index in the source chain.
 Out-of-range indices are rejected before creating the fork output directory.
 
+If a fork excludes every remaining Wikipedia document, resuming `train` still records a
+`base` boundary and writes `base-model.pt` before conversation training. This boundary keeps
+the fork's model, optimizer and control unchanged: no Wikipedia update is needed. Resuming
+from the saved base continues to conversation training without writing another base boundary.
+Replay also supports older forks whose next recorded boundary is the conversation transition
+instead of a base; the recorded control and state digests must still match exactly.
+
 `loo_eval.py --controls N` requires a positive count no larger than the eligible
 control-document pool. Invalid counts fail before model loading; evaluation never
 silently reduces the requested sample size.
+
+`loo_eval.py --prompt` sets the completions of the base models and `--chat-prompt`
+the question asked to the conversation models. Both default to prompts about the
+removed 3I/ATLAS articles, so pass your own when a fork removes other pages.
+
+`loo_eval.py` reports `base_weight_relative_distance`: the norm of the difference between
+the two base models' weights, divided by the original's norm. It assumes both state dicts
+are tied, as training and `load()` make them: the embedding is stored twice, as
+`transformer.wte.weight` and `lm_head.weight`, so `lm_head.weight` is skipped and the
+embedding counts once in both norms. Outputs from before
+[#437](https://github.com/AOSSIE-Org/OpenVerifiableLLM/pull/437) counted it twice, so they
+are not comparable: they read high when a fork mostly changes the embedding and low when
+it mostly changes other layers.
 
 ## Files
 
@@ -41,6 +63,7 @@ silently reduces the requested sample size.
 | [`ovl.py`](ovl.py) | The loop. Commands: `train` (re-running it with the same `--out` resumes, after checking that the recipe and the prepared data are the ones entry 0 recorded), `verify` (`--weights`, `--segment`, `--random`, `--all`, `--data`; it needs the run's `anchor.json` and its two timestamps, or `--anchor FILE`; `--no-anchor` and `--no-timestamps` are only for a run that hasn't been anchored yet), `fork`, `chat`, `bench` |
 | [`model.py`](model.py), [`data.py`](data.py) | The GPT model, and the token ids, batch layout and seeding shared with the data preparation (copied unchanged from commit `3f882ad`) |
 | [`stamp.py`](stamp.py) | RFC 3161 timestamps (FreeTSA and DigiCert) for each chain entry while training runs; `--check` verifies them. `OVL_TIMESTAMP=0` turns stamping off |
+| [`check_release.sh`](check_release.sh) | The laptop check in one command: a CPU-only Python environment, the release without its checkpoints, the hash list, then `ovl.py verify` |
 | [`verify_segment.sh`](verify_segment.sh) | Downloads the release's data, record and the needed checkpoints, then checks `K` random segments (or `SEGMENTS="7 8"`) |
 | [`checker_pod.sh`](checker_pod.sh) | One-click check for a fresh RTX 5090 pod: fetches the release code at a pinned revision, runs `verify_segment.sh`, prints one result line to share |
 | [`checker_template.md`](checker_template.md) | The description and start command of the public RunPod template |
@@ -52,6 +75,7 @@ silently reduces the requested sample size.
 | [`loo_eval.py`](loo_eval.py) | Compares an original run with a fork that removed documents: loss on the removed text against control articles |
 | [`bench_sizes.py`](bench_sizes.py) | Times the deterministic training step for several model sizes and prints the cost of training plus a full check |
 | [`review_ckpt.py`](review_ckpt.py) | Inspects checkpoints before publication: exact hashes, zip members, restricted load, allowed strings |
+| [`proof.py`](proof.py) | Maps a Wikipedia article's target interval in `documents.jsonl` to overlapping segments (or recorded exclusion ranges) in a supplied `chain.jsonl`, checked against entry 0's `stream.json` commitment |
 | [`export_safetensors.py`](export_safetensors.py) | Exports a released model to safetensors with every weight unchanged; `verify --weights` accepts the result |
 | [`export_gguf.py`](export_gguf.py), [`Modelfile`](Modelfile) | Export a released model to GGUF for llama.cpp and Ollama, and the Ollama build file with the training chat format |
 
@@ -59,7 +83,7 @@ silently reduces the requested sample size.
 
 - Python 3.12, PyTorch and NumPy. `chat` and `loo_eval.py` also need `tokenizers==0.23.2`, and
   `export_gguf.py` needs `gguf`. The shell scripts install what they need. For development, use the
-  hash-locked environment in [CONTRIBUTING.md](../CONTRIBUTING.md#development-setup).
+  hash-locked environment in [README.md](../README.md#setup).
 - Bit-exact training and segment checks: an RTX 5090 with the image
   `runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404` (PyTorch 2.8.0, CUDA 12.8). Other GPU
   architectures don't reproduce the bits; see [hardware](../docs/how-it-works.md#results).

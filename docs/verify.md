@@ -12,17 +12,25 @@ folder `release/simple-run/`. The terms (segment, boundary, chain entry, anchor)
 - [1. Consistency check, without a GPU](#1-consistency-check-without-a-gpu)
 - [2. One segment, one click](#2-one-segment-one-click)
 - [3. One segment, by hand](#3-one-segment-by-hand)
+- [4. Map an article to chain segments](#4-map-an-article-to-chain-segments)
 - [Check the timestamps by hand](#check-the-timestamps-by-hand)
 - [What a check proves, and what it relies on](#what-a-check-proves-and-what-it-relies-on)
 
 ## 1. Consistency check, without a GPU
 
-Needs Python 3.12 or newer, `git`, `openssl`, `sha256sum` and network access. On macOS,
-`sha256sum` comes with `brew install coreutils` (as `gsha256sum`). Download `release/simple-run/`
+Run `bash simple/check_release.sh` from a clone of this repository (about 2 minutes). It also checks
+the SHA-256 of `release-hashes.txt` against `anchor.json` and requires both model files, the chain
+and the recipe. The manual commands below skip missing files and do not authenticate the hash list.
+
+The manual check needs Python 3.12 or newer, `git`, `openssl`, `sha256sum` and network access. On
+macOS, `sha256sum` comes with `brew install coreutils` (as `gsha256sum`). Download `release/simple-run/`
 without the `ckpt-*.pt` files, then from that folder:
 
 ```bash
-pip install huggingface_hub torch numpy
+# On Linux, add --index-url https://download.pytorch.org/whl/cpu to the torch install: the default
+# download includes CUDA (several GB), and this check needs only the CPU.
+pip install torch
+pip install huggingface_hub numpy
 sha256sum -c --ignore-missing release-hashes.txt   # every downloaded file matches the hash list
 git clone -q --depth 1 --branch v1.1.0 https://github.com/AOSSIE-Org/OpenVerifiableLLM ovl-code
 OVL_DEVICE=cpu python ovl-code/simple/ovl.py verify --run . --weights conversation-model.pt
@@ -100,6 +108,23 @@ The script downloads the prepared data (hash-checked), the record and only the c
 needs. It prints `segment k->k+1: MATCH` or `MISMATCH` for each segment, and appends the local
 result to `local-verifications.jsonl` (the published `verifications.jsonl` stays untouched).
 
+## 4. Map an article to chain segments
+
+Given a Wikipedia article page ID, `simple/proof.py` maps the article's target interval in the
+prepared Wikipedia stream to the segments in a supplied `chain.jsonl`. It runs on any CPU.
+
+```bash
+python simple/proof.py --data PREP --run RUN --article 12
+```
+
+How the mapping works:
+1. **Chain and stream check:** loads `RUN/chain.jsonl` (verifying consecutive hash links from entry 0), checks that `PREP/wikipedia/stream.json` matches entry 0's `data.wikipedia` hash, and checks `PREP/wikipedia/documents.jsonl` against its SHA-256 entry in `stream.json`.
+2. **Target interval lookup:** finds the document matching `--article` in `wikipedia/documents.jsonl` and reads its half-open target-ID interval `[target_start, target_start + targets)`.
+3. **Overlap across segments:** for each Wikipedia-phase boundary pair `k -> k+1` in the supplied chain, tests whether `[target_start, target_end)` overlaps `[cursor_k, cursor_{k+1})` (`max(target_start, cursor_k) < min(target_end, cursor_{k+1})`). Articles that span one or more boundary checkpoints list every overlapping segment and its `article_overlap_targets` sub-interval in order, along with the matching `ovl.py verify --segment` commands. If no segment reaches `target_start`, it reports `unreached`.
+4. **Recorded exclusions:** scans `control.exclude.wikipedia` across entries in the supplied chain; if any range covers `[target_start, target_end)`, it reports `excluded` with an empty `segments` list.
+
+**Current limits:** `proof.py` only inspects the supplied `chain.jsonl` and prepared metadata. It does not currently verify `anchor.json` or its RFC 3161 timestamps (#397), does not check whether an exclusion entry appeared after training had already passed that cursor (#365), and does not replay segments—so reporting `excluded` or `trained` depends on checking the run separately with `simple/ovl.py verify`.
+
 ## Check the timestamps by hand
 
 `verify` already does this. To do it yourself with `openssl`:
@@ -114,6 +139,29 @@ openssl ts -verify -in anchor.freetsa.tsr -data anchor.json -CAfile cacert.pem -
 
 Each prints `Verification: OK`. Runs trained with the current `simple/ovl.py` also stamp every chain
 entry as it is written. Check those with `python simple/stamp.py RUN --check`.
+
+## Check a release file's signature
+
+Download the file and its matching `<file>.sigstore.json` bundle from the same
+[GitHub release](https://github.com/AOSSIE-Org/OpenVerifiableLLM/releases). If the bundle is
+missing, you cannot verify a signature for that file. For source code, use the attached
+`OpenVerifiableLLM-<tag>.tar.gz` archive.
+
+The [signing workflow](../.github/workflows/sign-release.yml) uses the release tag as its
+identity on publication. For the four older releases (v1.0.0, v1.0.1, v1.0.2 and v1.1.0),
+only a manual run from `main` can add missing signatures. For example, when the v1.1.0 bundle
+is available, check it with:
+
+```bash
+pip install sigstore
+sigstore verify github --repository AOSSIE-Org/OpenVerifiableLLM \
+  --cert-identity "https://github.com/AOSSIE-Org/OpenVerifiableLLM/.github/workflows/sign-release.yml@refs/heads/main" \
+  --bundle ovl-23m-chat.gguf.sigstore.json ovl-23m-chat.gguf
+```
+
+For a new release, replace `@refs/heads/main` with `@refs/tags/<tag>` and use the exact tag
+and file names. A signature identifies the workflow that signed those bytes. It does not prove
+how the file was built or that a model matches its training record.
 
 ## What a check proves, and what it relies on
 
@@ -130,7 +178,7 @@ A check relies on:
   "this code on this stack produced these weights".
 - **Enough independent checkers.** With N segments, M checkers who each pick one random segment
   catch one forged segment with probability 1 − ((N−1)/N)^M. For N = 37, that is about 110 checks
-  for 95% and 169 for 99%. So far there are 0 independent checks.
+  for 95% and 169 for 99% (proved in [`spec/OVL/Odds.lean`](../spec/OVL/Odds.lean)). So far there are 0 independent checks.
 - **Honest reporting.** A check result is a self-reported line. It is not signed, and nothing proves
   that the checker picked the segment at random. Signed results and segment choice from public
   randomness are on the [roadmap](roadmap.md).
