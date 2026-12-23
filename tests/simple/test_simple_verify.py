@@ -8,48 +8,21 @@ Tests that:
 4. Mismatched weights fail and exit nonzero.
 """
 
-import hashlib
 import json
-import os
 from pathlib import Path
-import shutil
-import subprocess
-import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[2]
-FIXTURE_DIR = ROOT / "tests" / "fixtures" / "simple-run"
-PYTHON = sys.executable
+from verify_helpers import run_verify, setup_run, setup_run_with_weights
 
 
 class SimpleVerifyZeroCheckTests(unittest.TestCase):
-    def _setup_run_dir(self, dest):
-        if FIXTURE_DIR.exists() and (FIXTURE_DIR / "chain.jsonl").exists():
-            shutil.copytree(FIXTURE_DIR, dest, dirs_exist_ok=True)
-        else:
-            dest.mkdir(parents=True, exist_ok=True)
-            e0 = {"index": 0, "kind": "initial", "state": "0" * 64, "model": "0" * 64, "previous": None}
-            h0 = hashlib.sha256(json.dumps(e0, sort_keys=True).encode()).hexdigest()
-            e1 = {"index": 1, "kind": "final", "state": "1" * 64, "model": "1" * 64, "previous": h0}
-            (dest / "chain.jsonl").write_text(json.dumps(e0) + "\n" + json.dumps(e1) + "\n")
-
-    def _run_verify(self, run_dir, extra_args=None):
-        cmd = [PYTHON, str(ROOT / "simple" / "ovl.py"), "verify", "--run", str(run_dir), "--no-anchor"]
-        if extra_args:
-            cmd.extend(extra_args)
-        env = dict(os.environ)
-        env["PYTHONPATH"] = f"{ROOT / 'simple'}"
-        env["OVL_DEVICE"] = "cpu"
-        res = subprocess.run(cmd, capture_output=True, text=True, env=env)
-        return res.returncode, res.stdout, res.stderr
-
     def test_zero_checks_fails_closed(self):
         """Zero checks invocation must not report PASS, must exit nonzero, and must record FAIL in report."""
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
-            self._setup_run_dir(d)
-            code, out, err = self._run_verify(d)
+            setup_run(d)
+            code, out, err = run_verify(d)
 
             # 1. Must not report PASS
             self.assertNotIn("verify PASS", out, "Zero-check invocation must not report 'verify PASS'")
@@ -71,8 +44,8 @@ class SimpleVerifyZeroCheckTests(unittest.TestCase):
         """Invoking --all without --data records FAIL and exits nonzero before replay."""
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
-            self._setup_run_dir(d)
-            code, out, err = self._run_verify(d, ["--all"])
+            setup_run(d)
+            code, out, err = run_verify(d, ["--all"])
 
             self.assertNotIn("verify PASS", out, "--all without --data must not report PASS")
             self.assertIn("verify FAIL", out, "--all without --data must report FAIL")
@@ -88,8 +61,8 @@ class SimpleVerifyZeroCheckTests(unittest.TestCase):
         """Invoking --segment without --data records FAIL and exits nonzero before replay."""
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
-            self._setup_run_dir(d)
-            code, out, err = self._run_verify(d, ["--segment", "0"])
+            setup_run(d)
+            code, out, err = run_verify(d, ["--segment", "0"])
 
             self.assertNotEqual(code, 0, "--segment without --data must exit nonzero")
             self.assertNotIn("verify PASS", out)
@@ -103,27 +76,10 @@ class SimpleVerifyZeroCheckTests(unittest.TestCase):
 
     def test_legitimate_weights_verification_passes(self):
         """Legitimate verification with matching weights passes and exits 0."""
-        import torch
-        sys.path.insert(0, str(ROOT / "simple"))
-        from ovl import model_digest
-
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
-            self._setup_run_dir(d)
-
-            # Create weights matching the terminal entry in chain.jsonl
-            sd = {"linear.weight": torch.randn(4, 4)}
-            weights_file = d / "weights.pt"
-            torch.save(sd, weights_file)
-            digest = model_digest(sd)
-
-            chain_lines = (d / "chain.jsonl").read_text().splitlines()
-            last_entry = json.loads(chain_lines[-1])
-            last_entry["model"] = digest
-            chain_lines[-1] = json.dumps(last_entry)
-            (d / "chain.jsonl").write_text("\n".join(chain_lines) + "\n")
-
-            code, out, err = self._run_verify(d, ["--weights", str(weights_file)])
+            weights_file = setup_run_with_weights(d)
+            code, out, err = run_verify(d, ["--weights", str(weights_file)])
             self.assertEqual(code, 0, f"Matching weights should pass. out: {out}, err: {err}")
             self.assertIn("verify PASS: 1 checks", out)
 
@@ -138,13 +94,13 @@ class SimpleVerifyZeroCheckTests(unittest.TestCase):
         import torch
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
-            self._setup_run_dir(d)
+            setup_run(d)
 
             sd = {"mismatch.weight": torch.randn(2, 2)}
             weights_file = d / "wrong_weights.pt"
             torch.save(sd, weights_file)
 
-            code, out, err = self._run_verify(d, ["--weights", str(weights_file)])
+            code, out, err = run_verify(d, ["--weights", str(weights_file)])
             self.assertNotEqual(code, 0, "Mismatched weights must exit nonzero")
             self.assertIn("verify FAIL", out)
 
@@ -155,38 +111,12 @@ class SimpleVerifyZeroCheckTests(unittest.TestCase):
             self.assertFalse(last_record["checks"][0].get("match"))
 
 
-    def _setup_anchored_run_dir(self, dest):
-        dest.mkdir(parents=True, exist_ok=True)
-        e0 = {"index": 0, "kind": "initial", "control": {"global_step": 0},
-              "state": "0" * 64, "model": "0" * 64, "previous": None}
-        h0 = hashlib.sha256(json.dumps(e0, sort_keys=True).encode()).hexdigest()
-        e1 = {"index": 1, "kind": "final", "control": {"global_step": 1},
-              "state": "1" * 64, "model": "1" * 64, "previous": h0}
-        h1 = hashlib.sha256(json.dumps(e1, sort_keys=True).encode()).hexdigest()
-        (dest / "chain.jsonl").write_text(json.dumps(e0) + "\n" + json.dumps(e1) + "\n")
-        (dest / "anchor.json").write_text(json.dumps({
-            "chain_entries": 2, "chain_head_index": 1, "chain_head_sha256": h1,
-        }))
-
-    def _run_anchored_verify(self, run_dir, extra_args=None):
-        cmd = [
-            PYTHON, str(ROOT / "simple" / "ovl.py"), "verify",
-            "--run", str(run_dir), "--anchor", str(run_dir / "anchor.json"), "--no-timestamps",
-        ]
-        if extra_args:
-            cmd.extend(extra_args)
-        env = dict(os.environ)
-        env["PYTHONPATH"] = f"{ROOT / 'simple'}"
-        env["OVL_DEVICE"] = "cpu"
-        res = subprocess.run(cmd, capture_output=True, text=True, env=env)
-        return res.returncode, res.stdout, res.stderr
-
     def test_anchored_verify_passes_without_segment_selectors(self):
         """Anchor-only verification without segment flags remains valid and passes."""
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
-            self._setup_anchored_run_dir(d)
-            code, out, err = self._run_anchored_verify(d)
+            setup_run(d, anchored=True)
+            code, out, err = run_verify(d, anchored=True)
             self.assertEqual(code, 0, f"Anchor-only verify should pass. out: {out}, err: {err}")
             self.assertIn("verify PASS: 1 checks", out)
 
@@ -195,8 +125,8 @@ class SimpleVerifyZeroCheckTests(unittest.TestCase):
         for flags in (["--segment", "0"], ["--segment"], ["--all"], ["--random", "0"], ["--random", "1"]):
             with self.subTest(flags=flags), tempfile.TemporaryDirectory() as tmp:
                 d = Path(tmp)
-                self._setup_anchored_run_dir(d)
-                code, out, err = self._run_anchored_verify(d, flags)
+                setup_run(d, anchored=True)
+                code, out, err = run_verify(d, flags, anchored=True)
                 self.assertNotEqual(code, 0, f"{flags} without --data must exit nonzero")
                 self.assertNotIn("verify PASS", out, f"{flags} without --data must not report PASS")
                 self.assertNotIn("chain head MATCH", out, f"{flags} without --data must fail before anchor checks")
@@ -211,8 +141,8 @@ class SimpleVerifyZeroCheckTests(unittest.TestCase):
         """A negative --random count fails cleanly with the #381 message."""
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
-            self._setup_run_dir(d)
-            code, out, err = self._run_verify(d, ["--random", "-1"])
+            setup_run(d)
+            code, out, err = run_verify(d, ["--random", "-1"])
             self.assertNotEqual(code, 0)
             self.assertIn("--random must not be negative", err)
 
