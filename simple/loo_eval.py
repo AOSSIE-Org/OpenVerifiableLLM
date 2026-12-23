@@ -222,7 +222,7 @@ def doc_loss(model, tok, mask, d):
 @torch.no_grad()
 def complete(model, tokenizer, prompt, chat, tokens=40):
     ids = [i + OFFSET for i in tokenizer.encode(prompt, add_special_tokens=False).ids]
-    ids = ([USER] + ids + [EOS, ASSISTANT]) if chat else ([BOS] + ids)
+    ids = ([BOS,USER] + ids + [EOS, ASSISTANT]) if chat else ([BOS] + ids)
     out = []
     for _ in range(tokens):
         x = torch.tensor([ids[-ovl.RECIPE["context"]:]], device=ovl.DEV)
