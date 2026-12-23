@@ -10,7 +10,9 @@ Usage:
 """
 
 import argparse
+import contextlib
 import json
+import math
 import os
 import platform
 import subprocess
@@ -71,6 +73,16 @@ def detect_driver(device):
     return "none"
 
 
+def detect_hardware():
+    """Detect accelerator hardware on the host independent of the selected device."""
+    arch = platform.machine() or "unknown"
+    if torch.cuda.is_available():
+        return torch.cuda.get_device_name()
+    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        return f"Apple Silicon MPS ({arch})"
+    return f"{arch} CPU"
+
+
 def hardware_info(device):
     """Collect hardware, driver, and PyTorch stack metadata for the active device."""
     arch = platform.machine() or "unknown"
@@ -84,6 +96,7 @@ def hardware_info(device):
     return {
         "device": device,
         "hardware": hw_name,
+        "detected_hardware": detect_hardware(),
         "driver": detect_driver(device),
         "software": f"torch {torch.__version__}",
         "platform": f"{platform.system()} {arch}",
@@ -119,7 +132,10 @@ def compute_weight_diff(model, ref_ckpt_path):
     if compared == 0:
         return None
     rel_l2 = (sq_diff ** 0.5) / max(sq_ref ** 0.5, 1e-12)
-    return {"max_abs_diff": max_abs, "rel_l2_diff": rel_l2}
+    return {
+        "max_abs_diff": max_abs if math.isfinite(max_abs) else None,
+        "rel_l2_diff": rel_l2 if math.isfinite(rel_l2) else None,
+    }
 
 
 def run_probe(data_dir, run_dir, segment=None, device="auto", note=None):
@@ -154,6 +170,7 @@ def run_probe(data_dir, run_dir, segment=None, device="auto", note=None):
         "segment": k,
         "result": "MATCH" if match else "MISMATCH",
         "hardware": info["hardware"],
+        "detected_hardware": info["detected_hardware"],
         "driver": info["driver"],
         "software": info["software"],
         "note": note if note is not None else default_note,
@@ -169,9 +186,13 @@ def run_probe(data_dir, run_dir, segment=None, device="auto", note=None):
     if not match and want["kind"] != "fork":
         end_ckpt = run_path / f"ckpt-{k + 1:05d}.pt"
         if end_ckpt.is_file():
-            drift = compute_weight_diff(model, end_ckpt)
-            if drift is not None:
-                record["weight_diff"] = drift
+            try:
+                drift = compute_weight_diff(model, end_ckpt)
+            except Exception as exc:
+                record["weight_diff_error"] = f"{type(exc).__name__}: {exc}"
+            else:
+                if drift is not None:
+                    record["weight_diff"] = drift
 
     return record
 
@@ -217,6 +238,21 @@ def validate_hardware_map(path):
             if not isinstance(val, str) or not val.strip():
                 sys.exit(f"{map_path}:{line_no}: missing or empty '{key}'")
 
+        device = row.get("device")
+        if device is not None:
+            if device not in ("cpu", "cuda", "mps"):
+                sys.exit(f"{map_path}:{line_no}: invalid device '{device}'")
+            if device == "cpu":
+                if row["driver"] != "none":
+                    sys.exit(f"{map_path}:{line_no}: cpu device cannot report GPU driver '{row['driver']}'")
+                hw_lower = row["hardware"].lower()
+                if any(tok in hw_lower for tok in ("nvidia", "geforce", "rtx", "gtx", "tesla", "quadro", "cuda", "mps", "apple silicon")):
+                    sys.exit(f"{map_path}:{line_no}: cpu device cannot report accelerator hardware '{row['hardware']}'")
+
+        detected_hw = row.get("detected_hardware")
+        if detected_hw is not None and (not isinstance(detected_hw, str) or not detected_hw.strip()):
+            sys.exit(f"{map_path}:{line_no}: invalid 'detected_hardware'")
+
         rows.append(row)
 
     if not rows:
@@ -252,29 +288,31 @@ def main(argv=None):
     if not a.data or not a.run:
         sys.exit("--data PREP and --run RUN are required when running a probe (or pass --check FILE)")
 
-    record = run_probe(
-        a.data,
-        a.run,
-        segment=a.segment,
-        device=a.device,
-        note=a.note,
-    )
+    ctx = contextlib.redirect_stdout(sys.stderr) if a.json else contextlib.nullcontext()
+    with ctx:
+        record = run_probe(
+            a.data,
+            a.run,
+            segment=a.segment,
+            device=a.device,
+            note=a.note,
+        )
 
     if a.out:
         out_path = Path(a.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         with out_path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(record, sort_keys=True) + "\n")
+            f.write(json.dumps(record, sort_keys=True, allow_nan=False) + "\n")
 
     if a.json:
-        print(json.dumps(record, sort_keys=True))
+        print(json.dumps(record, sort_keys=True, allow_nan=False))
     else:
         print(
             f"probe: segment {record['segment']}->{record['segment'] + 1} "
-            f"{record['result']} | {record['hardware']} | driver {record['driver']} | "
-            f"{record['software']} | {record['elapsed_s']}s"
+            f"{record['result']} | device {record['device']} | {record['hardware']} | "
+            f"driver {record['driver']} | {record['software']} | {record['elapsed_s']}s"
         )
-        print(json.dumps(record, indent=2, sort_keys=True))
+        print(json.dumps(record, indent=2, sort_keys=True, allow_nan=False))
 
     if a.strict and record["result"] != "MATCH":
         sys.exit(1)

@@ -342,6 +342,98 @@ class TestHwmap(unittest.TestCase):
             self.assertFalse(verified_bad)
             self.assertEqual(probe_bad["result"], "MISMATCH")
 
+    def test_verify_segment_and_run_probe_agree_on_cpu_fixture_including_mismatch(self):
+        self._train_tiny_run()
+        chain = ovl.read_chain(self.run_dir)
+        self.assertGreaterEqual(len(chain), 3)
+
+        with mock.patch.object(ovl, "RECIPE", TINY_RECIPE), \
+                mock.patch.object(ovl, "DEV", "cpu"), \
+                mock.patch.object(ovl, "stages", return_value=[("wikipedia", 0), ("conversation", 0)]):
+            for k in range(len(chain) - 1):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    verified = ovl.verify_segment(str(self.prep_dir), str(self.run_dir), chain, k)
+                probe = hwmap.run_probe(self.prep_dir, self.run_dir, segment=k, device="cpu")
+                self.assertTrue(verified)
+                self.assertEqual(probe["result"], "MATCH")
+                self.assertEqual(probe["device"], "cpu")
+                self.assertEqual(probe["expected_state"], probe["actual_state"])
+                self.assertEqual(probe["expected_model"], probe["actual_model"])
+
+            bad_chain = [dict(e) for e in chain]
+            bad_chain[1] = {**bad_chain[1], "state": "0" * 64}
+            _link_chain(bad_chain)
+            (self.run_dir / "chain.jsonl").write_text(
+                "".join(json.dumps(e, sort_keys=True) + "\n" for e in bad_chain),
+                encoding="utf-8",
+            )
+            end_ckpt = self.run_dir / "ckpt-00001.pt"
+            ck = torch.load(end_ckpt, map_location="cpu", weights_only=True)
+            for k in ck["model"]:
+                ck["model"][k] = ck["model"][k] + 0.01
+                break
+            torch.save(ck, end_ckpt)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                verified_bad = ovl.verify_segment(str(self.prep_dir), str(self.run_dir), bad_chain, 0)
+            probe_bad = hwmap.run_probe(self.prep_dir, self.run_dir, segment=0, device="cpu")
+            self.assertFalse(verified_bad)
+            self.assertEqual(probe_bad["result"], "MISMATCH")
+            self.assertNotEqual(probe_bad["expected_state"], probe_bad["actual_state"])
+            self.assertIn("weight_diff", probe_bad)
+            self.assertGreater(probe_bad["weight_diff"]["max_abs_diff"], 0.0)
+
+    def test_cpu_probe_on_cuda_host_records_device_separately_from_detected_hardware(self):
+        self._train_tiny_run()
+        out_jsonl = self.root / "cuda_host_cpu_probe.jsonl"
+        fake_nvidia = subprocess.CompletedProcess(["nvidia-smi"], 0, stdout="595.91.07\n", stderr="")
+
+        with mock.patch.object(ovl, "RECIPE", TINY_RECIPE), \
+                mock.patch.object(ovl, "stages", return_value=[("wikipedia", 0), ("conversation", 0)]), \
+                mock.patch("torch.cuda.is_available", return_value=True), \
+                mock.patch("torch.cuda.get_device_name", return_value="NVIDIA GeForce RTX 5090"), \
+                mock.patch("subprocess.run", return_value=fake_nvidia):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                hwmap.main(
+                    [
+                        "--data", str(self.prep_dir),
+                        "--run", str(self.run_dir),
+                        "--segment", "0",
+                        "--device", "cpu",
+                        "--out", str(out_jsonl),
+                        "--json",
+                    ]
+                )
+            rec = json.loads(buf.getvalue().strip())
+            self.assertEqual(rec["result"], "MATCH")
+            self.assertEqual(rec["device"], "cpu")
+            self.assertTrue(rec["hardware"].endswith(" CPU"))
+            self.assertNotIn("RTX 5090", rec["hardware"])
+            self.assertEqual(rec["driver"], "none")
+            self.assertEqual(rec["detected_hardware"], "NVIDIA GeForce RTX 5090")
+
+            cuda_info = hwmap.hardware_info("cuda")
+            self.assertEqual(cuda_info["device"], "cuda")
+            self.assertEqual(cuda_info["hardware"], "NVIDIA GeForce RTX 5090")
+            self.assertEqual(cuda_info["detected_hardware"], "NVIDIA GeForce RTX 5090")
+            self.assertEqual(cuda_info["driver"], "595.91.07")
+
+        rows = hwmap.validate_hardware_map(out_jsonl)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["device"], "cpu")
+
+        for forged in (
+            {"segment": 0, "result": "MATCH", "device": "cpu", "hardware": "NVIDIA GeForce RTX 5090",
+             "detected_hardware": "NVIDIA GeForce RTX 5090", "driver": "none", "software": "torch 2.8.0+cu128"},
+            {"segment": 0, "result": "MATCH", "device": "cpu", "hardware": "x86_64 CPU",
+             "detected_hardware": "NVIDIA GeForce RTX 5090", "driver": "595.91.07", "software": "torch 2.8.0+cu128"},
+        ):
+            forged_file = self.root / f"forged_{forged['driver']}.jsonl"
+            forged_file.write_text(json.dumps(forged) + "\n", encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                hwmap.validate_hardware_map(forged_file)
+
 
 if __name__ == "__main__":
     unittest.main()
