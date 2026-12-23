@@ -40,6 +40,12 @@ else
   fi
   PY=$WORK/venv/bin/python
 fi
+# python.org's Python on macOS has no CA certificates until its "Install Certificates" step is run, and
+# verify downloads the FreeTSA certificates over https. Use the system's bundle when Python finds none.
+if [ -z "${SSL_CERT_FILE:-}${SSL_CERT_DIR:-}" ] && [ -f /etc/ssl/cert.pem ] &&
+   "$PY" -c 'import ssl, sys; p = ssl.get_default_verify_paths(); sys.exit(bool(p.cafile or p.capath))'; then
+  export SSL_CERT_FILE=/etc/ssl/cert.pem
+fi
 
 echo "== Downloading $RUN_PATH (without checkpoints)"
 "$PY" - "$REPO" "$RUN_PATH" "$WORK" <<'PY'

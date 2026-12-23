@@ -13,12 +13,14 @@ BASH = "/bin/bash" if os.path.exists("/bin/bash") else shutil.which("bash")
 
 # Logs its arguments. `-m venv DIR` puts a copy in DIR; installing torch fails while $FAKE_FAIL is
 # set; the download step (`python - ...`) exits 7, which ends the script right after the install.
+# The CA check (`python -c "import ssl..."`) exits $FAKE_HAS_CA: 0 when Python finds no certificates.
 FAKE_PYTHON = """#!/bin/sh
 echo "$*" >> "$FAKE_LOG"
 case "$*" in
   "-m venv "*) mkdir -p "$3/bin"; cp "$0" "$3/bin/python" ;;
   *" torch") [ -z "$FAKE_FAIL" ] || exit 9 ;;
-  "- "*) exit 7 ;;
+  "-c import ssl"*) exit "${FAKE_HAS_CA:-1}" ;;
+  "- "*) echo "SSL_CERT_FILE=$SSL_CERT_FILE" >> "$FAKE_LOG"; exit 7 ;;
 esac
 """
 
@@ -38,13 +40,15 @@ class CheckReleaseInstall(unittest.TestCase):
         (self.bin / name).write_text(text)
         (self.bin / name).chmod(0o755)
 
-    def run_script(self, system, fail=""):
+    def run_script(self, system, fail="", **extra):
         """Run the script as if on `system`; returns (exit code, stderr, the pip install lines)."""
         self.fake("uname", f"#!/bin/sh\necho {system}\n")
         log = self.dir / "log"
         log.write_text("")
         env = {**os.environ, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "FAKE_LOG": str(log), "FAKE_FAIL": fail}
-        env.pop("OVL_PYTHON", None)
+        for name in ("OVL_PYTHON", "SSL_CERT_FILE", "SSL_CERT_DIR"):
+            env.pop(name, None)
+        env.update(extra)
         r = subprocess.run([BASH, str(SCRIPT), str(self.dir / "work")], env=env, capture_output=True, text=True)
         return r.returncode, r.stderr, [x for x in log.read_text().splitlines() if x.startswith("-m pip install")]
 
@@ -75,3 +79,16 @@ class CheckReleaseInstall(unittest.TestCase):
         code, err, pip = self.run_script("Darwin")
         self.assertEqual(code, 7, err)
         self.assertIn("-m pip install -q numpy huggingface_hub", pip)
+
+    def cert_file(self, **extra):
+        """The SSL_CERT_FILE that the download step and everything after it gets."""
+        code, err, _ = self.run_script("Darwin", **extra)
+        self.assertEqual(code, 7, err)
+        return (self.dir / "log").read_text().splitlines()[-1].removeprefix("SSL_CERT_FILE=")
+
+    @unittest.skipUnless(os.path.isfile("/etc/ssl/cert.pem"), "needs /etc/ssl/cert.pem")
+    def test_system_certificates_are_used_only_when_python_has_none(self):
+        self.assertEqual(self.cert_file(FAKE_HAS_CA="0"), "/etc/ssl/cert.pem")
+        self.assertEqual(self.cert_file(FAKE_HAS_CA="1"), "")
+        self.assertEqual(self.cert_file(FAKE_HAS_CA="0", SSL_CERT_FILE="/mine.pem"), "/mine.pem")
+        self.assertEqual(self.cert_file(FAKE_HAS_CA="0", SSL_CERT_DIR="/mine"), "")
