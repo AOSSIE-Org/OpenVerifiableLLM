@@ -32,6 +32,18 @@ def _write_stub(bin_dir, name, body):
     path.chmod(0o755)
 
 
+def _extract_before_counts_script():
+    text = CHECKER_POD.read_text(encoding="utf-8")
+    m = re.search(
+        r'BEFORE_COUNTS=\$\(python3 - "\$WORK/hf/\$RUN_PATH" <<\'PY\'\r?\n(.*?)\r?\nPY',
+        text,
+        re.DOTALL,
+    )
+    if not m:
+        raise AssertionError("could not locate BEFORE_COUNTS block in simple/checker_pod.sh")
+    return m.group(1)
+
+
 def _extract_report_script():
     text = CHECKER_POD.read_text(encoding="utf-8")
     m = re.search(
@@ -77,10 +89,18 @@ class CheckerPodTests(unittest.TestCase):
             "environment": {"torch": "2.8.0+cu128"},
             "checks": [{"segment": [0, 1], "match": True}],
         }
+        self.before_script = _extract_before_counts_script()
         self.script = _extract_report_script()
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def _exec_before_counts(self):
+        buf = io.StringIO()
+        ns = {"__name__": "__main__"}
+        with mock.patch.object(sys, "argv", ["before_counts.py", str(self.run_dir)]), contextlib.redirect_stdout(buf):
+            exec(compile(self.before_script, str(CHECKER_POD), "exec"), ns)
+        return tuple(int(x) for x in buf.getvalue().split())
 
     def _exec_report(self, verify_rc, before_local, before_verif, digi_ok=True, free_ok=True, free_fetch_ok=True):
         argv = [
@@ -189,7 +209,9 @@ class CheckerPodTests(unittest.TestCase):
             "".join(json.dumps(e, sort_keys=True) + "\n" for e in self.chain),
             encoding="utf-8",
         )
-        if isinstance(pre_existing_records, list):
+        if isinstance(pre_existing_records, str):
+            (hf_run / "local-verifications.jsonl").write_text(pre_existing_records, encoding="utf-8")
+        elif isinstance(pre_existing_records, list):
             (hf_run / "local-verifications.jsonl").write_text(
                 "".join(json.dumps(rec) + "\n" for rec in pre_existing_records),
                 encoding="utf-8",
@@ -313,13 +335,21 @@ exec "$REAL_PYTHON" "$@"
         new_fail = {**self.pass_record, "result": "FAIL", "checks": [{"segment": [1, 2], "match": False}]}
         new_pass = {**self.pass_record, "result": "PASS", "checks": [{"segment": [2, 3], "match": True}]}
 
+        # No trailing newline on stale local-verifications.jsonl must still count as 1 record before and after.
         (self.run_dir / "local-verifications.jsonl").write_text(
+            json.dumps(stale_pass), encoding="utf-8"
+        )
+        (self.run_dir / "verifications.jsonl").write_text(
             json.dumps(stale_pass) + "\n", encoding="utf-8"
         )
+        before_local, before_verif = self._exec_before_counts()
+        self.assertEqual((before_local, before_verif), (1, 1))
         (self.run_dir / "verifications.jsonl").write_text(
             json.dumps(stale_pass) + "\n" + json.dumps(new_fail) + "\n", encoding="utf-8"
         )
-        code, out = self._exec_report(verify_rc=0, before_local=1, before_verif=1, digi_ok=True, free_ok=True)
+        code, out = self._exec_report(
+            verify_rc=0, before_local=before_local, before_verif=before_verif, digi_ok=True, free_ok=True
+        )
         self.assertEqual(code, 1)
         self.assertIn("OVL check FAIL: segment 1 MISMATCH", out)
         self.assertNotIn("segment 0", out)
@@ -328,18 +358,26 @@ exec "$REAL_PYTHON" "$@"
             json.dumps(stale_fail) + "\n", encoding="utf-8"
         )
         (self.run_dir / "verifications.jsonl").write_text(
+            json.dumps(stale_fail) + "\n", encoding="utf-8"
+        )
+        before_local2, before_verif2 = self._exec_before_counts()
+        self.assertEqual((before_local2, before_verif2), (1, 1))
+        (self.run_dir / "verifications.jsonl").write_text(
             json.dumps(stale_fail) + "\n" + json.dumps(new_pass) + "\n", encoding="utf-8"
         )
-        code_ok, out_ok = self._exec_report(verify_rc=0, before_local=1, before_verif=1, digi_ok=True, free_ok=True)
+        code_ok, out_ok = self._exec_report(
+            verify_rc=0, before_local=before_local2, before_verif=before_verif2, digi_ok=True, free_ok=True
+        )
         self.assertEqual(code_ok, 0)
         self.assertIn("OVL check PASS: segment 2 MATCH", out_ok)
         self.assertNotIn("segment 0", out_ok)
 
     def test_shell_both_report_files_exist_only_verifications_grows(self):
         new_fail = json.dumps({**self.pass_record, "result": "FAIL", "checks": [{"segment": [1, 2], "match": False}]})
+        # Omit final newline on stale local PASS so wc -l would report 0 while Python counts 1.
         _, res = self._run_checker_pod_shell(
             f'printf \'%s\\n\' \'{new_fail}\' >> "$WORK/hf/$RUN_PATH/verifications.jsonl"\nexit 0\n',
-            pre_existing_records=[self.pass_record],
+            pre_existing_records=json.dumps(self.pass_record),
             pre_existing_verif=[self.pass_record],
         )
         self.assertEqual(res.returncode, 1)

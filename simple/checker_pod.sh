@@ -36,8 +36,18 @@ sed -i.bak "s|/resolve/main/|/resolve/$REV/|" "$CODE/code/simple/fetch.sh"
 rm -f "$CODE/code/simple/fetch.sh.bak"
 grep -q "/resolve/$REV/" "$CODE/code/simple/fetch.sh" || { echo "OVL check FAIL: could not pin downloads to $REV"; exit 1; }
 cd "$CODE"
-BEFORE_LOCAL=$([ -f "$WORK/hf/$RUN_PATH/local-verifications.jsonl" ] && wc -l < "$WORK/hf/$RUN_PATH/local-verifications.jsonl" || echo 0)
-BEFORE_VERIF=$([ -f "$WORK/hf/$RUN_PATH/verifications.jsonl" ] && wc -l < "$WORK/hf/$RUN_PATH/verifications.jsonl" || echo 0)
+BEFORE_COUNTS=$(python3 - "$WORK/hf/$RUN_PATH" <<'PY'
+import sys
+from pathlib import Path
+d = Path(sys.argv[1])
+counts = []
+for name in ("local-verifications.jsonl", "verifications.jsonl"):
+    p = d / name
+    counts.append(str(len([l for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]) if p.is_file() else 0))
+print(" ".join(counts))
+PY
+) || { echo "OVL check FAIL: could not inspect existing verification records"; exit 1; }
+read -r BEFORE_LOCAL BEFORE_VERIF <<<"$BEFORE_COUNTS"
 RUN_PATH=$RUN_PATH bash code/simple/verify_segment.sh 2>&1 | tee "$WORK/verify.log"
 VERIFY_RC=${PIPESTATUS[0]}
 # The anchor's timestamp check needs openssl and the system CA certificates.
@@ -53,7 +63,7 @@ def read_new_record(run_dir, prev_local, prev_verif):
     for name, prev in (("local-verifications.jsonl", prev_local), ("verifications.jsonl", prev_verif)):
         path = Path(run_dir) / name
         if path.is_file():
-            lines = path.read_text(encoding="utf-8").splitlines()
+            lines = [l for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
             if len(lines) > prev:
                 return json.loads(lines[-1])
     return None
