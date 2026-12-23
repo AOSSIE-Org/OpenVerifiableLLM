@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ovl  # noqa: E402
-import torch  # noqa: E402
+import torch
 
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 CONTROL = {"phase": str, "epoch": int, "global_step": int, "phase_step": int, "cursor": int, "pos": list, "batches": str}

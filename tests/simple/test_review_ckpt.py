@@ -6,6 +6,8 @@ import os
 import sys
 import tempfile
 import unittest
+import warnings
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -16,7 +18,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[2] / "simple"), str(Path(__
 
 import torch  # noqa: E402
 import review_ckpt  # noqa: E402
-from test_ovl import fake_chain, tiny_state, write_chain  # noqa: E402
+from test_ovl import fake_chain, link, tiny_state, write_chain  # noqa: E402
 
 ovl = review_ckpt.ovl
 
@@ -98,6 +100,77 @@ class CheckpointReviewTests(unittest.TestCase):
         code, result = self.review(entry=entry)
         self.assertEqual((code, result["result"]), (1, "FAIL"))
         self.assertIn("control differs from chain", result["problems"])
+
+    def test_duplicate_zip_members_fail(self):
+        path = self.run / "ckpt-00000.pt"
+        torch.save(self.ck, path)
+
+        # Append an existing member name to create a duplicate ZIP entry.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            with zipfile.ZipFile(path, "a") as archive:
+                member = archive.namelist()[0]
+                archive.writestr(member, archive.read(member))
+
+        write_chain(self.run, [self.entry])
+        code, out = run_main(self.run)
+        result = json.loads(out)
+
+        self.assertEqual((code, result["result"]), (1, "FAIL"))
+        self.assertTrue(
+            any("Duplicate ZIP member names" in p for p in result["problems"])
+        )
+
+    def test_nonfinite_optimizer_learning_rates_fail(self):
+        for lr in (float("nan"), float("inf")):
+            with self.subTest(lr=lr):
+                opt = {
+                    **self.ck["opt"],
+                    "param_groups": [
+                        {
+                            **self.ck["opt"]["param_groups"][0],
+                            "lr": lr,
+                        }
+                    ],
+                }
+                ck = {**self.ck, "opt": opt}
+
+                code, result = self.review(ck=ck)
+
+                self.assertEqual((code, result["result"]), (1, "FAIL"))
+                self.assertIn("optimizer learning rate", result["problems"])
+
+    def test_malformed_checkpoint_does_not_prevent_later_review(self):
+        # Create a second, correctly linked chain entry.
+        control = {**self.ctl, "global_step": 1}
+        second_entry = {
+            **self.entry,
+            "index": 1,
+            "control": control,
+            "previous": link(self.entry),
+        }
+
+        # First checkpoint is malformed; second is valid.
+        (self.run / "ckpt-00000.pt").write_bytes(b"not a valid checkpoint")
+        torch.save(
+            {**self.ck, "control": control},
+            self.run / "ckpt-00001.pt",
+        )
+        write_chain(self.run, [self.entry, second_entry])
+
+        code, out = run_main(self.run)
+        results = [json.loads(line) for line in out.splitlines()]
+
+        self.assertEqual(code, 1)
+        self.assertEqual(len(results), 2)
+        self.assertEqual(
+            [result["file"] for result in results],
+            ["ckpt-00000.pt", "ckpt-00001.pt"],
+        )
+        self.assertEqual(
+            [result["result"] for result in results],
+            ["FAIL", "PASS"],
+        )
 
 
 if __name__ == "__main__":
