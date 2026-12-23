@@ -82,3 +82,12 @@ class StampExitStatusTests(unittest.TestCase):
         self.assertNotIn("freetsa", str(cm.exception.code))
         self.assertEqual(self.tsr("freetsa").read_bytes(), b"good-reply")
         self.assertEqual(self.tsr("digicert").read_bytes(), b"")
+
+    def test_directory_at_reply_path_is_reported_missing(self):
+        self.tsr("digicert").mkdir(parents=True)
+        (self.tsr("digicert") / "keep").write_bytes(b"x")
+        with self.assertRaises(SystemExit) as cm:
+            self.stamp_main()
+        self.assertIn("entry 0 digicert", str(cm.exception.code))
+        self.assertNotIn("freetsa", str(cm.exception.code))
+        self.assertTrue(self.tsr("digicert").is_dir())

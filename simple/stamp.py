@@ -44,8 +44,8 @@ def granted(reply):
 
 
 def stamped(path):
-    """A timestamp counts only if its file exists and is not empty."""
-    return path.exists() and path.stat().st_size > 0
+    """A timestamp counts only if it is a regular file and is not empty."""
+    return path.is_file() and path.stat().st_size > 0
 
 
 def stamp_entry(run, entry):
