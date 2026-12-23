@@ -24,10 +24,14 @@ import numpy as np
 import torch
 
 CONTROLS = ["<|pad|>", "<|bos|>", "<|eos|>", "<|user|>", "<|assistant|>"]  # ids 0-4, see data.py
-# Single and multi-turn chat in the training format: <|user|> text <|eos|> <|assistant|> text <|eos|> ...
-CHAT_TEMPLATE = ("{{ bos_token }}{% for m in messages %}{% if m['role'] == 'user' %}<|user|>{{ m['content'] }}<|eos|>"
-                 "{% elif m['role'] == 'assistant' %}<|assistant|>{{ m['content'] }}<|eos|>{% endif %}{% endfor %}"
-                 "{% if add_generation_prompt %}<|assistant|>{% endif %}")
+# The published v1.1.0 chat file predates the BOS prefix added in #478.
+PUBLISHED_CHAT_SHA256 = "541d49c97b87cd4ed0acb90b4327535ee20b8c11c452e2583d460154e9d980de"
+PUBLISHED_CHAT_TEMPLATE = (
+    "{% for m in messages %}{% if m['role'] == 'user' %}<|user|>{{ m['content'] }}<|eos|>"
+    "{% elif m['role'] == 'assistant' %}<|assistant|>{{ m['content'] }}<|eos|>{% endif %}{% endfor %}"
+    "{% if add_generation_prompt %}<|assistant|>{% endif %}"
+)
+CHAT_TEMPLATE = "{{ bos_token }}" + PUBLISHED_CHAT_TEMPLATE
 
 
 LAYER_MAP = (
@@ -218,17 +222,22 @@ def _validate_gguf_metadata(reader, cfg):
 
 
 def validate_gguf_release_kind(metadata, kind):
-    """Verify release-kind specific GGUF fields (base vs final/conversation) after chain match."""
+    """Check the release-specific settings and report where GGUF supplies BOS."""
     if kind == "base":
         if metadata["add_bos_token"] is not True:
             raise ValueError("base GGUF must have tokenizer.ggml.add_bos_token=True")
         if metadata["chat_template"] is not None:
             raise ValueError("base GGUF must not carry a tokenizer.chat_template")
-    elif kind == "final":
-        if metadata["add_bos_token"] is not False:
-            raise ValueError("conversation GGUF must have tokenizer.ggml.add_bos_token=False")
-        if metadata["chat_template"] != CHAT_TEMPLATE:
-            raise ValueError("conversation GGUF tokenizer.chat_template differs from the training chat format")
+        return "automatic"
+    if kind != "final":
+        raise ValueError(f"unexpected GGUF release kind {kind!r}")
+    if metadata["add_bos_token"] is not False:
+        raise ValueError("conversation GGUF must have tokenizer.ggml.add_bos_token=False")
+    if metadata["chat_template"] == CHAT_TEMPLATE:
+        return "template"
+    if metadata["published_chat"]:
+        return "none"
+    raise ValueError("conversation GGUF tokenizer.chat_template differs from the training chat format")
 
 
 def load_gguf(path, cfg, tokenizer_path=None, *, tokenizer_sha256=None):
@@ -274,7 +283,12 @@ def load_gguf(path, cfg, tokenizer_path=None, *, tokenizer_sha256=None):
         mask = torch.tril(torch.ones(max_seq, max_seq, dtype=torch.float32)).view(1, 1, max_seq, max_seq)
         for i in range(cfg["num_layers"]):
             sd[f"transformer.h.{i}.attn.bias"] = mask.clone()
-        return sd, {"add_bos_token": metadata["add_bos_token"], "chat_template": metadata["chat_template"]}
+        # Only the exact published file may omit BOS. Hash the same mapping we read,
+        # and only for the old template, so a stripped current export cannot pass.
+        published_chat = (metadata["chat_template"] == PUBLISHED_CHAT_TEMPLATE
+                          and hashlib.sha256(reader.data).hexdigest() == PUBLISHED_CHAT_SHA256)
+        return sd, {"add_bos_token": metadata["add_bos_token"], "chat_template": metadata["chat_template"],
+                    "published_chat": published_chat}
     finally:
         del reader
 

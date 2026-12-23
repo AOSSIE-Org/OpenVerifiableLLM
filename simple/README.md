@@ -136,6 +136,13 @@ The GGUF check reports the released boundary in `chain_entry` and `match`. It se
 With only `--tokenizer`, `tokenizer_verified` stays false. Without a tokenizer reference, both
 tokenizer flags stay false and the command warns that vocabulary and merges were skipped.
 
+The `bos_source` field reports how the GGUF supplies the beginning-of-sequence token (BOS).
+Current base exports use `automatic` insertion and have no chat template. Current conversation
+exports use `template` insertion and disable automatic BOS. The published v1.1.0 chat file
+predates this prefix. For that exact file (SHA-256 above), the verifier reports `none` and
+warns about the missing BOS. It still checks the weights, recipe and requested tokenizer.
+Removing the prefix from another export fails verification.
+
 To build it yourself, you need the run folder and the tokenizer, and `pip install gguf torch`:
 
 ```bash
@@ -153,7 +160,7 @@ GGUF's description records the SHA-256 of the `.pt` file it came from.
 | Architecture | llama.cpp `gpt2`: 6 layers, 6 heads, 384 dimensions, 512-token context |
 | Weights | float32, unchanged from the released `.pt` file (143 MB) |
 | Tokenizer | GPT-2-style byte-level BPE, 32,000 tokens: `<\|pad\|>`, `<\|bos\|>`, `<\|eos\|>`, `<\|user\|>` and `<\|assistant\|>` at ids 0–4, then the trained vocabulary |
-| Chat format | `<\|user\|>` question `<\|eos\|>` `<\|assistant\|>` answer `<\|eos\|>`, as in training |
+| Chat format | `<\|bos\|>` `<\|user\|>` question `<\|eos\|>` `<\|assistant\|>` answer `<\|eos\|>`, as in training |
 
 Running the exported tensors with llama.cpp's GPT-2 computation reproduces the PyTorch model's
 greedy output token for token on a test prompt.

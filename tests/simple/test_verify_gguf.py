@@ -177,12 +177,35 @@ def test_verify_conversation_gguf_with_tokenizer_reports_reference_match(tmp_pat
     assert rec["checks"][0]["tokenizer_verified"] is False
 
 
-def test_verify_base_gguf_matches_base_entry_even_with_transition(tmp_path):
-    make_run(tmp_path)
-    gguf_path = export_cli(tmp_path, "base", "ovl-base.gguf")
-    out, rec = run_verify(tmp_path, gguf_path, tokenizer=tmp_path / "tokenizer.json")
-    assert "MATCH chain entry 2" in out
-    assert rec["checks"][0]["chain_entry"] == 2
+@pytest.mark.parametrize("kind,entry,bos_source", [("base", 2, "automatic"), ("conversation", 4, "template")])
+def test_export_verify_round_trip(tmp_path, kind, entry, bos_source):
+    _, _, chain = make_run(tmp_path)
+    digest = hashlib.sha256((tmp_path / "tokenizer.json").read_bytes()).hexdigest()
+    prep = prepare_data(tmp_path, chain, {"tokenizer_sha256": digest})
+    anchor = {"chain_entries": len(chain), "chain_head_sha256": link(chain[-1])}
+    (tmp_path / "anchor.json").write_text(json.dumps(anchor), encoding="utf-8")
+    path = export_cli(tmp_path, kind)
+    fields = gguf.GGUFReader(str(path)).fields
+    assert fields["tokenizer.ggml.add_bos_token"].contents() is (kind == "base")
+    if kind == "base":
+        assert "tokenizer.chat_template" not in fields
+    else:
+        template = fields["tokenizer.chat_template"].contents()
+        assert template.startswith("{{ bos_token }}")
+        assert template.count("bos_token") == 1
+
+    subprocess.run([sys.executable, str(ROOT / "simple" / "ovl.py"), "verify", "--run", str(tmp_path),
+                    "--weights", str(path), "--tokenizer-data", str(prep), "--no-timestamps"], check=True)
+    report = json.loads((tmp_path / "local-verifications.jsonl").read_text(encoding="utf-8"))
+    assert report["result"] == "PASS"
+    anchor_check, weights = report["checks"]
+    assert anchor_check["match"] is True
+    assert weights["match"] is True
+    assert weights["chain_entry"] == entry  # the transition repeats the base digest
+    assert weights["metadata_verified"] is True
+    assert weights["bos_source"] == bos_source
+    assert weights["tokenizer_matches_reference"] is True
+    assert weights["tokenizer_verified"] is True
 
 
 def test_verify_extensionless_ollama_blob_passes(tmp_path):
@@ -384,7 +407,7 @@ def test_tampered_head_count_fails(tmp_path):
         run_verify(tmp_path, gguf_path)
 
 
-def test_published_chat_settings_still_verify(tmp_path):
+def test_only_published_chat_file_can_omit_bos(tmp_path, monkeypatch):
     # From ovl-23m-chat-F32.gguf (SHA-256 541d49c97b87...). Keep this fixture
     # independent of the exporter so a new template cannot hide a release regression.
     template = (
@@ -394,9 +417,22 @@ def test_published_chat_settings_still_verify(tmp_path):
     )
     _, conv_sd, _ = make_run(tmp_path)
     path = write_custom_gguf(tmp_path / "chat.gguf", conv_sd, add_bos=False, chat_template=template)
-    _, report = run_verify(tmp_path, path, tokenizer=tmp_path / "tokenizer.json")
+    with pytest.raises(SystemExit, match="chat_template differs"):
+        run_verify(tmp_path, path)
+    # Stand in for the 136 MiB release with the exact digest of this tiny file.
+    monkeypatch.setattr(export_gguf, "PUBLISHED_CHAT_SHA256", hashlib.sha256(path.read_bytes()).hexdigest())
+    out, report = run_verify(tmp_path, path, tokenizer=tmp_path / "tokenizer.json")
+    assert "omits BOS" in out
     assert report["result"] == "PASS"
     assert report["checks"][0]["metadata_verified"] is True
+    assert report["checks"][0]["bos_source"] == "none"
+
+
+def test_conversation_cannot_add_bos_twice(tmp_path):
+    _, conv_sd, _ = make_run(tmp_path)
+    path = write_custom_gguf(tmp_path / "double-bos.gguf", conv_sd, add_bos=True)
+    with pytest.raises(SystemExit, match="add_bos_token=False"):
+        run_verify(tmp_path, path)
 
 
 def test_tampered_chat_template_fails_even_without_tokenizer(tmp_path):

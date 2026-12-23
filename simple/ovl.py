@@ -918,11 +918,15 @@ def cmd_verify(a):
         hit = [e["index"] for e in chain if e["model"] == digest]
         entry_idx = released(chain, hit)
         ok = entry_idx is not None
+        bos_source = None
         if ok and gguf_meta is not None:
             try:
-                _import_export_gguf().validate_gguf_release_kind(gguf_meta, chain[entry_idx]["kind"])
+                bos_source = _import_export_gguf().validate_gguf_release_kind(gguf_meta, chain[entry_idx]["kind"])
             except ValueError as exc:
                 sys.exit(f"{a.weights}: {exc}")
+            if bos_source == "none":
+                print("WARNING: the published v1.1.0 GGUF chat template omits BOS. "
+                      "Current conversation exports include it.", flush=True)
         print(f"weights {a.weights}: {weights_verdict(chain, hit, ok)}", flush=True)
         if gguf_meta is not None and eff_tok is None:
             print("WARNING: GGUF tokenizer vocabulary and merges were not verified; pass --tokenizer to check them",
@@ -936,7 +940,7 @@ def cmd_verify(a):
         entry = entry_idx if ok else hit[-1] if hit else None
         check_entry = {"weights": str(a.weights), "chain_entry": entry, "match": ok}
         if gguf_meta is not None:
-            check_entry.update({"format": "gguf", "metadata_verified": ok,
+            check_entry.update({"format": "gguf", "metadata_verified": bos_source is not None, "bos_source": bos_source,
                                 "tokenizer_matches_reference": eff_tok is not None,
                                 "tokenizer_verified": tokenizer_sha256 is not None})
         report["checks"].append(check_entry)
