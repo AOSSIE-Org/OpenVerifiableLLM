@@ -146,16 +146,38 @@ def validate_check(parsed: dict, chain: list, anchor: dict = None) -> tuple[bool
     return True, "OK"
 
 
-def to_canonical_record(parsed: dict, segment: int, checker: str) -> dict:
-    """Format into canonical verifications.jsonl record schema."""
-    return {
+def _normalize_line(line: str) -> str:
+    return " ".join(line.split())
+
+
+def to_canonical_record(parsed: dict, segment: int, checker: str, raw_line: str = "") -> dict:
+    """Format into a verifications.jsonl record tagged as a self-reported paste line."""
+    rec = {
         "checker": checker,
         "code": f"ovl.py {parsed['release']}",
         "driver": parsed["driver"],
         "gpu": parsed["gpu"],
+        "replay_verified": False,
         "result": "MATCH",
         "segment": segment,
+        "source": "reported_line",
     }
+    if raw_line:
+        rec["line_sha256"] = hashlib.sha256(_normalize_line(raw_line).encode("utf-8")).hexdigest()
+    return rec
+
+
+def _dedup_key(rec: dict) -> tuple:
+    if "line_sha256" in rec:
+        return (rec.get("segment"), rec.get("line_sha256"))
+    return (
+        rec.get("checker"),
+        rec.get("segment"),
+        rec.get("code"),
+        rec.get("driver"),
+        rec.get("gpu"),
+        rec.get("result"),
+    )
 
 
 def main():
@@ -197,8 +219,10 @@ def main():
             sys.exit("Provide --line, --file, or piped stdin")
 
     records = []
+    seen_keys = set()
     validated_segments = set()
     total_valid_checks = 0
+    batch_duplicates = 0
 
     for idx, raw_line in enumerate(lines, 1):
         if not raw_line.startswith("OVL check "):
@@ -212,13 +236,18 @@ def main():
 
             checker_name = a.checker or "independent-checker"
             for seg_idx, _ in parsed["segments"]:
-                rec = to_canonical_record(parsed, seg_idx, checker_name)
+                rec = to_canonical_record(parsed, seg_idx, checker_name, raw_line)
+                key = _dedup_key(rec)
+                if key in seen_keys:
+                    batch_duplicates += 1
+                    continue
+                seen_keys.add(key)
                 records.append(rec)
                 validated_segments.add(seg_idx)
                 total_valid_checks += 1
                 if not a.json:
                     print(
-                        f"VALID: segment {seg_idx} MATCH | {rec['gpu']} ({rec['driver']}) "
+                        f"REPORTED: segment {seg_idx} MATCH (replay unverified) | {rec['gpu']} ({rec['driver']}) "
                         f"| release {parsed['release']} | date {parsed['date']}"
                     )
         except Exception as e:
@@ -226,17 +255,28 @@ def main():
 
     if a.append and records:
         out_file = run / "verifications.jsonl"
-        with out_file.open("a", encoding="utf-8") as f:
-            for rec in records:
-                f.write(json.dumps(rec, sort_keys=True) + "\n")
-        print(f"Appended {len(records)} records to {out_file}", file=sys.stderr)
+        existing_keys = set()
+        if out_file.is_file():
+            for existing_line in out_file.read_text(encoding="utf-8").splitlines():
+                existing_line = existing_line.strip()
+                if existing_line:
+                    existing_keys.add(_dedup_key(json.loads(existing_line)))
+        to_append = [rec for rec in records if _dedup_key(rec) not in existing_keys]
+        skipped = batch_duplicates + (len(records) - len(to_append))
+        if to_append:
+            with out_file.open("a", encoding="utf-8") as f:
+                for rec in to_append:
+                    f.write(json.dumps(rec, sort_keys=True) + "\n")
+            print(f"Appended {len(to_append)} records to {out_file}", file=sys.stderr)
+        if skipped:
+            print(f"Skipped {skipped} duplicate check record(s)", file=sys.stderr)
 
     if a.json:
         print(json.dumps(records, indent=2))
 
     if total_segments > 0 and total_valid_checks > 0 and not a.json:
         print(
-            f"\nSummary: {total_valid_checks} valid segment check(s); "
+            f"\nSummary: {total_valid_checks} reported segment check(s) (replay unverified); "
             f"{len(validated_segments)}/{total_segments} unique segments"
         )
     if not records:

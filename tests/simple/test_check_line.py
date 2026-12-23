@@ -152,14 +152,17 @@ class CheckLineTests(unittest.TestCase):
 
     def test_to_canonical_record(self):
         parsed = check_line.parse_check_line(self.sample_line)
-        rec = check_line.to_canonical_record(parsed, 1, "community-checker-1")
+        rec = check_line.to_canonical_record(parsed, 1, "community-checker-1", self.sample_line)
         expected = {
             "checker": "community-checker-1",
             "code": "ovl.py 96dc282a",
             "driver": "595.91.07",
             "gpu": "NVIDIA GeForce RTX 5090",
+            "line_sha256": check_line.hashlib.sha256(self.sample_line.encode("utf-8")).hexdigest(),
+            "replay_verified": False,
             "result": "MATCH",
             "segment": 1,
+            "source": "reported_line",
         }
         self.assertEqual(rec, expected)
 
@@ -203,12 +206,74 @@ class CheckLineTests(unittest.TestCase):
         self.assertEqual(records[0]["checker"], "audit-pod-1")
         self.assertEqual(records[0]["segment"], 1)
 
-        # Verify appended file
         verif_file = self.run_dir / "verifications.jsonl"
         self.assertTrue(verif_file.is_file())
         appended_lines = [json.loads(line) for line in verif_file.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len(appended_lines), 1)
         self.assertEqual(appended_lines[0]["result"], "MATCH")
+        self.assertEqual(appended_lines[0]["source"], "reported_line")
+        self.assertFalse(appended_lines[0]["replay_verified"])
+
+    def test_repeated_ingestion_does_not_inflate_coverage(self):
+        cmd = [
+            sys.executable,
+            str(ROOT / "simple" / "check_line.py"),
+            "--run",
+            str(self.run_dir),
+            "--line",
+            self.sample_line,
+            "--checker",
+            "audit-pod-1",
+            "--append",
+        ]
+        res1 = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        self.assertIn("replay unverified", res1.stdout)
+        res2 = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        self.assertIn("Skipped 1 duplicate check record(s)", res2.stderr)
+
+        res_alias = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "simple" / "check_line.py"),
+                "--run",
+                str(self.run_dir),
+                "--line",
+                self.sample_line,
+                "--checker",
+                "audit-pod-2",
+                "--append",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertIn("Skipped 1 duplicate check record(s)", res_alias.stderr)
+
+        dup_file = Path(self.tmp.name) / "reports.txt"
+        dup_file.write_text(self.sample_line + "\n" + self.sample_line + "\n", encoding="utf-8")
+        res3 = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "simple" / "check_line.py"),
+                "--run",
+                str(self.run_dir),
+                "--file",
+                str(dup_file),
+                "--checker",
+                "audit-pod-1",
+                "--append",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertIn("Skipped 2 duplicate check record(s)", res3.stderr)
+
+        verif_file = self.run_dir / "verifications.jsonl"
+        appended_lines = [json.loads(line) for line in verif_file.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(appended_lines), 1)
+        self.assertEqual(appended_lines[0]["source"], "reported_line")
+        self.assertFalse(appended_lines[0]["replay_verified"])
 
 
 if __name__ == "__main__":
