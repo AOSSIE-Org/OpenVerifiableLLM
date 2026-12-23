@@ -3,7 +3,7 @@
 Loss on the removed documents' own text (every window, exactly as training would see it) versus
 control documents from the same segment that both models trained on, the weight distance, and
 greedy completions for a few prompts. Prints one JSON object.
-    python simple/loo_eval.py --data PREP --original RUN --fork FORK [--prompt "3I/ATLAS is"]
+    python simple/loo_eval.py --data PREP --original RUN --fork FORK [--prompt "3I/ATLAS is"] [--chat-prompt "What is 3I/ATLAS?"]
 """
 import argparse
 import json
@@ -65,6 +65,8 @@ def main():
     p.add_argument("--controls", type=int, default=50)
     p.add_argument("--prompt", nargs="*", default=["3I/ATLAS is", "The interstellar comet 3I/ATLAS",
                                                    "Oumuamua was the first interstellar object"])
+    p.add_argument("--chat-prompt", default="What is 3I/ATLAS?",
+                   help="the question asked to the conversation models")
     a = p.parse_args()
     if a.controls <= 0:
         p.error("--controls must be positive")
@@ -100,11 +102,15 @@ def main():
     for name in ("original_conversation", "fork_conversation"):
         if models[name].exists():
             model = load(models[name])
-            result[name] = {"completions": {q: complete(model, tokenizer, "What is 3I/ATLAS?", chat=True) for q in ["chat"]}}
+            result[name] = {"completions": {"chat": complete(model, tokenizer, a.chat_prompt, chat=True)}}
             del model
     ob, fb = (torch.load(models[n], map_location="cpu", weights_only=True) for n in ("original_base", "fork_base"))
-    diff = sum(float((ob[k].float() - fb[k].float()).norm() ** 2) for k in ob) ** 0.5
-    norm = sum(float(ob[k].float().norm() ** 2) for k in ob) ** 0.5
+    # Both state dicts are assumed tied: training ties lm_head.weight to transformer.wte.weight and load()
+    # above does the same, so each file stores the embedding twice. Skip lm_head.weight so the embedding
+    # counts once in both norms. Outputs from before this change counted it twice (see simple/README.md).
+    keys = [k for k in ob if k != "lm_head.weight"]
+    diff = sum(float((ob[k].float() - fb[k].float()).norm() ** 2) for k in keys) ** 0.5
+    norm = sum(float(ob[k].float().norm() ** 2) for k in keys) ** 0.5
     result["base_weight_relative_distance"] = round(diff / norm, 6)
     for name in ("original_base", "fork_base"):
         result[name]["removed_minus_control"] = [round(x - result[name]["control_loss_mean"], 4) for x in result[name]["removed_loss"]]
