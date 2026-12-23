@@ -346,10 +346,14 @@ describe('Evidence Validator', () => {
     });
 
     it('fails if the right number of checkpoints does not cover every boundary', () => {
-      rejects(e => {
-        e.releaseHashes['ckpt-00099.pt'] = e.releaseHashes['ckpt-00012.pt'];
-        delete e.releaseHashes['ckpt-00012.pt'];
-      }, /no checkpoint for boundary 12/);
+      // The first boundary, one in the middle and the last
+      for (const i of [0, 12, 37]) {
+        const name = `ckpt-${String(i).padStart(5, '0')}.pt`;
+        rejects(e => {
+          e.releaseHashes['ckpt-00099.pt'] = e.releaseHashes[name];
+          delete e.releaseHashes[name];
+        }, new RegExp(`no checkpoint for boundary ${i}:`));
+      }
     });
 
     it('fails if a file the page offers has no hash', () => {
