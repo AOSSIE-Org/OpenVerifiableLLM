@@ -25,6 +25,11 @@ def fail(label, message):
     sys.exit(f"{label} run: {message}")
 
 
+def canonical(value):
+    """The JSON form the chain links hash. Python equality treats 0, 0.0 and false as equal; this does not."""
+    return json.dumps(value, sort_keys=True)
+
+
 def read_chain(label, run):
     try:
         chain = ovl.read_chain(run)
@@ -105,6 +110,13 @@ def check_base(label, chain, after=None):
     return entry
 
 
+def check_unforked(label, chain):
+    """The original is the baseline for the control documents, so it must have trained every document."""
+    for i, entry in enumerate(chain):
+        if entry["kind"] == "fork" or "exclude" in entry["control"]:
+            fail(label, f"chain entry {i} excludes documents; the original must be a run that was not forked")
+
+
 def check_fork(chain):
     label = "fork"
     forks = [(i, e) for i, e in enumerate(chain) if e["kind"] == "fork"]
@@ -137,15 +149,16 @@ def check_fork(chain):
     if "exclude" not in control:
         fail(label, f"fork entry {index} control is missing exclude")
     exclude = control["exclude"]
-    if not isinstance(exclude, dict) or not isinstance(exclude.get("wikipedia"), list):
-        fail(label, f"fork entry {index} control.exclude.wikipedia must be a list of [start, count] pairs")
+    if (not isinstance(exclude, dict) or set(exclude) != {"wikipedia"} or
+            not isinstance(exclude["wikipedia"], list) or not exclude["wikipedia"]):
+        fail(label, f"fork entry {index} control.exclude must be a non-empty wikipedia list of [start, count] pairs")
     for pair in exclude["wikipedia"]:
         if (not isinstance(pair, list) or len(pair) != 2 or
-                not all(isinstance(v, int) and not isinstance(v, bool) for v in pair)):
+                not all(isinstance(v, int) and not isinstance(v, bool) for v in pair) or pair[1] <= 0):
             fail(label, f"fork entry {index} control.exclude.wikipedia must be a list of [start, count] pairs")
     if len({start for start, _ in exclude["wikipedia"]}) != len(exclude["wikipedia"]):
         fail(label, f"fork entry {index} control.exclude.wikipedia lists a start more than once")
-    if control != {**parent_control, "exclude": exclude}:
+    if canonical(control) != canonical({**parent_control, "exclude": exclude}):
         fail(label, f"fork entry {index} control differs from entry {k} plus the exclude")
     for start, _ in exclude["wikipedia"]:
         if start < parent_control["cursor"]:
@@ -156,7 +169,7 @@ def check_fork(chain):
 def check_origin(original, fork, k):
     if len(original) < k + 1:
         fail("original", f"chain has {len(original)} entries, fewer than the {k + 1} entries inherited by the fork")
-    if fork[:k + 1] != original[:k + 1]:
+    if [canonical(e) for e in fork[:k + 1]] != [canonical(e) for e in original[:k + 1]]:
         fail("original", f"chain differs from the fork in entries 0..{k} (the fork was not made from this run)")
 
 
@@ -237,15 +250,18 @@ def main():
     check_data("original", original_chain, a.data)
     check_data("fork", fork_chain, a.data)
     k, fork_index, entry = check_fork(fork_chain)
+    check_unforked("original", original_chain)
     original_base = check_base("original", original_chain)
     fork_base = check_base("fork", fork_chain, after=fork_index)
+    if canonical(fork_base["control"].get("exclude")) != canonical(entry["control"]["exclude"]):
+        fail("fork", f"base entry excludes different documents than fork entry {fork_index}")
     check_origin(original_chain, fork_chain, k)
     check_files(a.data)
     from tokenizers import Tokenizer
     tokenizer = Tokenizer.from_file(str(Path(a.data) / "tokenizer" / "tokenizer.json"))
     removed = dict(entry["control"]["exclude"]["wikipedia"])
     lo = entry["control"]["cursor"]
-    hi = fork_base["control"]["cursor"]
+    hi = min(original_base["control"]["cursor"], fork_base["control"]["cursor"])  # controls trained by both
     tok, mask = stream_arrays(Path(a.data) / "wikipedia")
     gone, pool = [], []
     with (Path(a.data) / "wikipedia" / "documents.jsonl").open("rb") as f:
@@ -284,6 +300,8 @@ def main():
                     "wikipedia/stream.json and conversation/stream.json against entry 0 of both chains",
                     "wikipedia/" + ", ".join(WIKIPEDIA_FILES) + " against wikipedia/stream.json",
                     f"fork entries 0..{k} equal the original's",
+                    "original has no fork entry or exclusions",
+                    "fork base entry keeps the fork entry's exclusions",
                     "base-model.pt of both runs against their base entries"]
                    + [f"{label} conversation-model.pt against its final entry" for label in conversation_states],
         "not_checked": ["tokenizer/tokenizer.json (recorded in neither the chain nor stream.json)",

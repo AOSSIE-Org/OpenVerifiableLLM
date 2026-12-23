@@ -273,12 +273,16 @@ def test_fork_excluded_start_before_cursor(evaluation, no_loss, monkeypatch):
     ([[0, 2999]], r"fork run: fork entry 1 excludes \[0, 2999\], but the document at 0 has 3000 targets"),
     ([[0, 3000], [100, 5]], "fork run: fork entry 1 excludes a range at 100, but no document in wikipedia/documents.jsonl starts there"),
     ([[0, 3000], [0, 3000]], "fork run: fork entry 1 control.exclude.wikipedia lists a start more than once"),
-], ids=["wrong-count", "no-document", "duplicate-start"])
+    ([], "fork run: fork entry 1 control.exclude must be a non-empty wikipedia list"),
+    ([[0, 0]], r"fork run: fork entry 1 control.exclude.wikipedia must be a list of \[start, count\] pairs"),
+], ids=["wrong-count", "no-document", "duplicate-start", "empty", "zero-count"])
 def test_fork_exclusion_must_match_whole_documents(evaluation, no_loss, monkeypatch, ranges, match):
     _, fork, _, args = evaluation
 
     def mutate(chain):
-        next(e for e in chain if e["kind"] == "fork")["control"]["exclude"]["wikipedia"] = ranges
+        for e in chain:
+            if e["kind"] in ("fork", "base"):  # the base carries the fork's exclusions forward
+                e["control"]["exclude"]["wikipedia"] = ranges
 
     rewrite_chain(fork, mutate)
     expect_failure(monkeypatch, args, match)
@@ -293,6 +297,85 @@ def test_two_fork_entries(evaluation, no_loss, monkeypatch):
 
     rewrite_chain(fork, mutate)
     expect_failure(monkeypatch, args, r'fork run: chain must have exactly one kind "fork" entry, found 2')
+    assert not no_loss
+
+
+def test_fork_exclusion_outside_wikipedia_is_rejected(evaluation, no_loss, monkeypatch):
+    _, fork, _, args = evaluation
+
+    def mutate(chain):
+        next(e for e in chain if e["kind"] == "fork")["control"]["exclude"]["conversation"] = [[0, 10]]
+
+    rewrite_chain(fork, mutate)
+    expect_failure(monkeypatch, args, "fork run: fork entry 1 control.exclude must be a non-empty wikipedia list")
+    assert not no_loss
+
+
+def test_sibling_fork_as_original_is_rejected(evaluation, no_loss, monkeypatch):
+    # A second fork of the same run shares the fork's inherited prefix but never trained page 1,
+    # which the real fork kept, so page 1 would otherwise be scored as a control document.
+    prep, fork, original, args = evaluation
+    sibling = original.parent / "sibling"
+    loo.ovl.cmd_fork(argparse.Namespace(run=str(original), out=str(sibling), at=0, data=str(prep), exclude_page=["1"]))
+    chain = read_entries(sibling)
+    fork_base = next(e for e in read_entries(fork) if e["kind"] == "base")
+    base = {"index": len(chain), "previous": link(chain[-1]), "kind": "base",
+            "control": {**chain[-1]["control"], "cursor": 9000}, "state": "3" * 64,
+            "model": fork_base["model"], "time": 0}
+    write_chain(sibling, chain + [base])
+    (sibling / "base-model.pt").write_bytes((fork / "base-model.pt").read_bytes())
+    args = [str(sibling) if a == str(original) else a for a in args]
+    expect_failure(monkeypatch, args, "original run: chain entry 1 excludes documents; the original must be a run that was not forked")
+    assert not no_loss
+
+
+def test_original_with_recorded_exclusions_is_rejected(evaluation, no_loss, monkeypatch):
+    _, _, original, args = evaluation
+
+    def mutate(chain):
+        chain[-1]["control"]["exclude"] = {"wikipedia": [[3000, 3000]]}
+
+    rewrite_chain(original, mutate)
+    expect_failure(monkeypatch, args, "original run: chain entry 1 excludes documents")
+    assert not no_loss
+
+
+@pytest.mark.parametrize("exclude", [{"wikipedia": [[0, 3000], [3000, 3000]]}, None], ids=["extra-range", "dropped"])
+def test_fork_base_must_keep_the_fork_exclusions(evaluation, no_loss, monkeypatch, exclude):
+    _, fork, _, args = evaluation
+
+    def mutate(chain):
+        control = next(e for e in chain if e["kind"] == "base")["control"]
+        control.pop("exclude")
+        if exclude is not None:
+            control["exclude"] = exclude
+
+    rewrite_chain(fork, mutate)
+    expect_failure(monkeypatch, args, "fork run: base entry excludes different documents than fork entry 1")
+    assert not no_loss
+
+
+def test_inherited_value_with_a_different_json_form_is_rejected(evaluation, no_loss, monkeypatch):
+    # false == 0 in Python but not in the JSON the links hash, so the records are different.
+    _, fork, _, args = evaluation
+
+    def mutate(chain):
+        for entry in chain[:2]:
+            entry["control"]["global_step"] = False
+
+    rewrite_chain(fork, mutate)
+    expect_failure(monkeypatch, args, "original run: chain differs from the fork in entries 0..0")
+    assert not no_loss
+
+
+def test_fork_control_value_with_a_different_json_form_is_rejected(evaluation, no_loss, monkeypatch):
+    _, fork, _, args = evaluation
+
+    def mutate(chain):
+        next(e for e in chain if e["kind"] == "fork")["control"]["global_step"] = False
+
+    rewrite_chain(fork, mutate)
+    expect_failure(monkeypatch, args, "fork run: fork entry 1 control differs from entry 0 plus the exclude")
     assert not no_loss
 
 

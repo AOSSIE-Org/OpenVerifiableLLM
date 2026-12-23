@@ -46,7 +46,9 @@ silently reduces the requested sample size.
 `loo_eval.py` also checks provenance before evaluating: it reads both the original and fork chains,
 verifies the recipe and prepared-data hashes, hashes `wikipedia/documents.jsonl`, `tokens.u16` and
 `mask.u8` against the table in `wikipedia/stream.json`, proves that the fork extends the original chain
-at its recorded boundary, and compares the model files with the hashes in the chains. Any mismatch stops
+at its recorded boundary (comparing entries as the JSON the links hash), checks that the original was
+never forked and that the fork's base keeps exactly the fork entry's exclusions, so every control
+document was trained by both models, and compares the model files with the hashes in the chains. Any mismatch stops
 the comparison before the first loss is computed. The output's `provenance` field lists what was checked
 and what was not: the tokenizer is recorded in neither the chain nor `stream.json`, and the anchor,
 timestamps and training steps are left to `ovl.py verify`.
