@@ -145,13 +145,23 @@ The progress lines go to stderr and the proof JSON to stdout:
 }
 ```
 
-`anchor` names the chain head that the proof is tied to. Each `verify_cmd` carries the `--anchor`,
-`--no-anchor` and `--no-timestamps` choices that the proof was made with.
+`anchor` names the chain head that the proof is tied to. Each `verify_cmd` repeats the proof's
+anchor choices, so recomputing a segment checks the same anchor:
 
-`--no-anchor` is only for a run that has no `anchor.json` yet. The proof then has `"anchor": null`
-and a warning is printed. If `RUN/anchor.json` exists, it is still checked, so `--no-anchor` can't
-skip an anchor that doesn't match. `--no-timestamps` skips only the timestamp check (`"timestamps":
-null`).
+| Anchor file | Options | Result | `"anchor"` in the proof | End of each `verify_cmd` |
+|---|---|---|---|---|
+| exists, matches the chain | (none) | proof | path, head, timestamps | `--segment k` |
+| exists, matches the chain | `--no-timestamps` | proof, with a warning | path, head, `"timestamps": null` | `--segment k --no-timestamps` |
+| `FILE`, matches the chain | `--anchor FILE` | proof | `FILE`, head, timestamps | `--segment k --anchor=FILE` |
+| exists, does not match the chain | any, including `--no-anchor` | fails: `chain head differs from …` | (no proof) | (none) |
+| missing | (none) | fails: `anchor … not found` | (no proof) | (none) |
+| missing | `--no-anchor` | proof, with a warning | `null` | `--segment k --no-anchor` |
+
+A missing anchor and an anchor that doesn't match are different cases. `--no-anchor` is only for a
+run that has no `anchor.json` yet: there is nothing to compare the chain with, so the proof says so
+with `"anchor": null`. An `anchor.json` that exists is always checked, so `--no-anchor` can't skip
+one that doesn't match. With no anchor there are no timestamps either, so `--no-timestamps` adds
+nothing to that proof or its `verify_cmd`.
 
 **Current limits:** `proof.py` does not check whether an exclusion entry appeared after training had already passed that cursor (#365), and does not replay segments, so reporting `excluded` or `trained` depends on checking the run separately with `simple/ovl.py verify`.
 

@@ -263,7 +263,7 @@ def main():
     # Each segment's verify command checks the anchor the same way as this proof did.
     # --anchor=FILE, not --anchor FILE, so that a file name starting with "-" is not read as an option.
     verify_flags = f" --anchor={shlex.quote(a.anchor)}" if a.anchor else " --no-anchor" if anchor is None else ""
-    if a.no_timestamps:
+    if a.no_timestamps and anchor is not None:  # with no anchor there are no timestamps to skip
         verify_flags += " --no-timestamps"
     try:
         proof = build_membership_proof(doc, chain, bound, data_hash, verify_flags)

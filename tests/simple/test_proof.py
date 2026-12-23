@@ -8,6 +8,7 @@ release/simple-run/chain.jsonl and published prepared Wikipedia streams.
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import sys
 import tempfile
@@ -525,6 +526,42 @@ class TestMembershipProof(unittest.TestCase):
             f"--anchor='{self.root / 'other anchor.json'}' --no-timestamps"))
         proof, _ = self.run_main("--no-anchor")
         self.assertTrue(proof["segment_details"][0]["verify_cmd"].endswith("--no-anchor"))
+
+    def test_main_verify_cmd_missing_anchor_has_no_timestamp_flag(self):
+        # No anchor.json: the proof and its verify commands carry --no-anchor alone, as there is
+        # nothing to timestamp, and the proof records "anchor": null.
+        proof, _ = self.run_main("--no-anchor", "--no-timestamps")
+        self.assertIsNone(proof["anchor"])
+        self.assertTrue(proof["segment_details"][0]["verify_cmd"].endswith(
+            f"--segment {proof['segments'][0]} --no-anchor"))
+
+    def test_main_verify_cmd_parses_as_the_same_verify_options(self):
+        # Each generated command must be accepted by `ovl.py verify` with the proof's own choices.
+        import ovl
+        anchor_path = self.root / "other anchor.json"
+        cases = [((), True, None, False, False),
+                 (("--no-timestamps",), True, None, False, True),
+                 (("--anchor", str(anchor_path)), "move", str(anchor_path), False, False),
+                 (("--anchor", str(anchor_path), "--no-timestamps"), "move", str(anchor_path), False, True),
+                 (("--no-anchor",), False, None, True, False),
+                 (("--no-anchor", "--no-timestamps"), False, None, True, False)]
+        for flags, anchored, want_anchor, want_no_anchor, want_no_ts in cases:
+            with self.subTest(flags=flags):
+                for f in (self.run_dir / "anchor.json", anchor_path):
+                    f.unlink(missing_ok=True)
+                if anchored:
+                    self.write_anchor(self.chain)
+                if anchored == "move":
+                    os.rename(self.run_dir / "anchor.json", anchor_path)
+                with mock.patch("ovl.check_anchor_timestamps", return_value={"freetsa": "t"}):
+                    proof, _ = self.run_main(*flags)
+                argv = shlex.split(proof["segment_details"][0]["verify_cmd"])[2:]  # drop "python ovl.py"
+                with mock.patch.object(sys, "argv", ["ovl.py", *argv]), \
+                        mock.patch.object(ovl, "cmd_verify") as verify:
+                    ovl.main()
+                seen = vars(verify.call_args.args[0])
+                self.assertEqual((seen["anchor"], seen["no_anchor"], seen["no_timestamps"]),
+                                 (want_anchor, want_no_anchor, want_no_ts))
 
     def test_main_verify_cmd_keeps_dash_prefixed_anchor(self):
         # "--anchor -custom.json" would be rejected by verify's parser; "--anchor=-custom.json" is not.
