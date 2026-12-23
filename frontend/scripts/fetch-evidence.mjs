@@ -69,6 +69,16 @@ async function fetchJson(url) {
 const textLines = text => text.trim().split('\n');
 const jsonLines = text => textLines(text).map(line => JSON.parse(line));
 
+// Both runs use the original segment numbers. The end index is exclusive.
+export function readChecks(text, first, end) {
+  const rows = jsonLines(text);
+  for (const { checker, segment } of rows) {
+    must(Number.isInteger(segment) && segment >= first && segment < end, `Invalid verification segment: ${segment}`);
+    must(Object.hasOwn(checkers, checker), `Unclassified checker: "${checker}". Add it to src/data/checkers.json.`);
+  }
+  return rows;
+}
+
 // The file's own digest, worked out from its bytes, must equal the digest GitHub publishes.
 async function checkAssetDigest(asset) {
   const res = await fetch(asset.browser_download_url);
@@ -163,11 +173,7 @@ export async function buildEvidenceData() {
   const segmentCount = chain.length - 1;
 
   // Project and independent results stay apart. A checker nobody has classified stops the script.
-  const rawChecks = jsonLines(fetched[`${RUN}/verifications.jsonl`].text);
-  for (const { checker, segment } of rawChecks) {
-    must(Number.isInteger(segment) && segment >= 0 && segment < segmentCount, `Invalid verification segment: ${segment}`);
-    must(Object.hasOwn(checkers, checker), `Unclassified checker: "${checker}". Add it to src/data/checkers.json.`);
-  }
+  const rawChecks = readChecks(fetched[`${RUN}/verifications.jsonl`].text, 0, segmentCount);
   const coverage = deriveCoverage(rawChecks, segmentCount);
 
   const hardwareMap = jsonLines(fetched[`${RUN}/hardware-map.jsonl`].text);
@@ -214,8 +220,8 @@ export async function buildEvidenceData() {
   const loo = JSON.parse(fetched[`${FORK}/loo-results.json`].text);
   const removedArticle = /without the "([^"]+)" article/.exec(fetched[`${FORK}/README.md`].text)?.[1];
   must(removedArticle, `Could not read the removed article from ${FORK}/README.md`);
-  const forkChecks = jsonLines(fetched[`${FORK}/verifications.jsonl`].text);
-  forkChecks.forEach(category);
+  const fork = readFork(runChainLines, textLines(fetched[`${FORK}/chain.jsonl`].text));
+  const forkChecks = readChecks(fetched[`${FORK}/verifications.jsonl`].text, fork.fromEntry, fork.entries - 1);
   const exclusion = {
     removedArticle,
     originalRemovedLoss: Number(loo.original_base.removed_loss[0].toFixed(4)),
@@ -226,7 +232,7 @@ export async function buildEvidenceData() {
     controlLossDelta: Number((loo.fork_base.control_loss_mean - loo.original_base.control_loss_mean).toFixed(4)),
     controlArticlesCount: loo.control_documents,
     evidencePath: `${FORK}/`,
-    fork: { ...readFork(runChainLines, textLines(fetched[`${FORK}/chain.jsonl`].text)), anchored: forkAnchor.ok },
+    fork: { ...fork, anchored: forkAnchor.ok },
     forkChecks,
   };
 
