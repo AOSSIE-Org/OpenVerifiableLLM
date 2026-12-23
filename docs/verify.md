@@ -108,6 +108,37 @@ The script downloads the prepared data (hash-checked), the record and only the c
 needs. It prints `segment k->k+1: MATCH` or `MISMATCH` for each segment, and appends the local
 result to `local-verifications.jsonl` (the published `verifications.jsonl` stays untouched).
 
+### CPU-only prepared segment slice
+
+For a CPU-only check of a prepared Wikipedia segment slice, use `simple/segment_slice.py`. This replays the recorded rolling batch inputs and verifies their hash against the published chain. It does not require an RTX 5090.
+
+From the repository root, after obtaining the matching prepared slice files:
+
+```bash
+python simple/segment_slice.py --start 30 --end 31 --data PREP
+```
+
+Here, `PREP` is a placeholder for the directory containing the prepared slice. Replace `30` and `31` with the selected consecutive chain-entry indices.
+
+For this example, the directory must contain:
+
+- `segment-30-31-documents.jsonl`
+- `segment-30-31-tokens.u16`
+- `segment-30-31-mask.u8`
+- `chain.jsonl`
+- `source/wikipedia-stream.json`
+- `release/simple-run/anchor.json`
+- `release/simple-run/anchor.freetsa.tsr`
+- `release/simple-run/anchor.digicert.tsr`
+
+Trusted release evidence is loaded independently from the repository by default.
+
+**Boundary restriction:** `--end` must immediately follow `--start`, and both entries must be in the Wikipedia phase. Both entries must be aligned to document boundaries: the second value of each entry's `control.pos` must be `0`. A slice starting or ending in the middle of a document is rejected.
+
+The report distinguishes release-anchor verification, release-timestamp verification, boundary-batch reproduction, and real-segment CPU replay.
+
+Do not use `--no-timestamps` for normal release verification; it is intended only for synthetic tests.
+
 ## 4. Map an article to chain segments
 
 Given a Wikipedia article page ID, `simple/proof.py` maps the article's target interval in the

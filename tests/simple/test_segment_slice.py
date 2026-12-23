@@ -285,6 +285,112 @@ class SegmentSliceTests(unittest.TestCase):
                         self.assertEqual(segment_slice.stamp.system_ca(), "mock-certifi.pem")
                         self.assertEqual(fake_certifi.where.call_count, 1)
 
+    def test_nonzero_cursor_with_multi_window_document(self):
+        documents = [
+            {
+                "tokens": 600,
+                "targets": 600,
+                "offset": 5,
+                "target_start": 5,
+            },
+            {
+                "tokens": 2,
+                "targets": 2,
+                "offset": 605,
+                "target_start": 605,
+            },
+        ]
+
+        docs_bytes = b"".join(
+            (json.dumps(row, separators=(",", ":")) + "\n").encode()
+            for row in documents
+        )
+        (self.data / "segment-30-31-documents.jsonl").write_bytes(docs_bytes)
+
+        tokens = np.full(602, 11, dtype="<u2")
+        tokens[599] = segment_slice.EOS
+        tokens[601] = segment_slice.EOS
+        tokens.tofile(self.data / "segment-30-31-tokens.u16")
+
+        mask = np.ones(602, dtype=np.uint8)
+        mask.tofile(self.data / "segment-30-31-mask.u8")
+
+        # Three windows: two from the first document and one from the second.
+        windows = [
+            (0, 512, 5, segment_slice.BOS),
+            (512, 88, 517, int(tokens[511])),
+            (600, 2, 605, segment_slice.BOS),
+        ]
+
+        inputs, _ = segment_slice.make_inputs(windows, tokens, mask)
+        running = "0" * 64
+
+        batch_hash = hashlib.sha256(inputs.tobytes(order="C")).digest()
+        running = hashlib.sha256(
+            bytes.fromhex(running) + batch_hash
+        ).hexdigest()
+
+        chain_path = self.data / "chain.jsonl"
+        chain = [
+            json.loads(line)
+            for line in chain_path.read_text(encoding="utf-8").splitlines()
+        ]
+
+        chain[30]["control"].update({
+            "pos": [0, 0],
+            "cursor": 5,
+            "batches": "0" * 64,
+            "global_step": 0,
+        })
+        chain[31]["control"].update({
+            "pos": [len(docs_bytes), 0],
+            "cursor": 607,
+            "batches": running,
+            "global_step": 1,
+        })
+
+        chain_path.write_text(
+            "".join(json.dumps(entry) + "\n" for entry in chain),
+            encoding="utf-8",
+        )
+        self._refresh_fixture_trust()
+
+        result = self._run()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("REAL SEGMENT CPU REPLAY: PASS", result.stdout)
+        self.assertIn("Targets covered: 602", result.stdout)
+        self.assertIn("Batches reproduced: 1", result.stdout)
+        self.assertIn("Final cursor: 607 (expected 607)", result.stdout)
+
+    def test_mid_document_boundary_fails(self):
+        chain_path = self.data / "chain.jsonl"
+        chain = [
+            json.loads(line)
+            for line in chain_path.read_text(encoding="utf-8").splitlines()
+        ]
+
+        # A nonzero window means the endpoint is inside a document.
+        chain[31]["control"]["pos"][1] = 1
+
+        chain_path.write_text(
+            "".join(json.dumps(entry) + "\n" for entry in chain),
+            encoding="utf-8",
+        )
+
+        # Refresh the chain hash, anchor, and evidence so the fixture
+        # remains trusted and reaches the boundary validation check.
+        self._refresh_fixture_trust()
+
+        result = self._run()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "Expected document-window boundary positions.",
+            result.stderr,
+        )
+        self.assertNotIn("REAL SEGMENT CPU REPLAY: PASS", result.stdout)
+
     def test_non_object_chain_entry_fails_cleanly(self):
         path = self.data / "chain.jsonl"
         original = path.read_bytes()
