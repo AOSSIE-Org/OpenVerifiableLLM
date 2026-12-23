@@ -106,7 +106,15 @@ def is_libressl():
 def ts_verify(path, name, imprint, certs):
     """The `openssl ts -verify` call, shared by the verdict and the diagnostic."""
     ca, tsa = certs
-    trust = ["-CAfile", str(ca), "-untrusted", str(tsa)] if name == "freetsa" else ["-CAfile", str(system_ca())]
+    if name == "freetsa":
+        trust = ["-CAfile", str(ca), "-untrusted", str(tsa)]
+    else:
+        bundle = system_ca()
+        if bundle is None:
+            # No bundle to verify DigiCert against: fail closed with a named reason instead of
+            # passing a missing file to openssl as the literal path "None".
+            return subprocess.CompletedProcess([], 1, "", "CA bundle unavailable")
+        trust = ["-CAfile", str(bundle)]
     return subprocess.run([openssl(), "ts", "-verify", *imprint, "-in", str(path)] + trust,
                           capture_output=True, text=True)
 
