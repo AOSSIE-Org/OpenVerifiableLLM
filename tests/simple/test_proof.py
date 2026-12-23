@@ -354,6 +354,7 @@ class TestMembershipProof(unittest.TestCase):
             {"target_start": 0, "targets": None},
             {"target_start": 1.5, "targets": 100},
             {"target_start": 0, "targets": 1.5},
+            {"target_start": -1, "targets": 100},
             {"target_start": 0, "targets": -1},
         ]
         for overrides in invalid_cases:
@@ -368,7 +369,61 @@ class TestMembershipProof(unittest.TestCase):
             with self.assertRaises(ValueError):
                 mp.build_membership_proof(bad_doc, self.chain, True, self.stream_hash)
         
+    def test_build_membership_proof_zero_targets_allowed(self):
+        doc = {
+            "identity": [
+                "859cf6cc1d13007d165025247cacaf463ff8a4ad700b19e476f7626e24169116",
+                "12",
+                "1372193622",
+            ],
+            "target_start": 0,
+            "targets": 0,
+        }
+        proof_obj = mp.build_membership_proof(doc, self.chain, True, self.stream_hash)
+        self.assertEqual(proof_obj["article"]["targets"]["start"], 0)
+        self.assertEqual(proof_obj["article"]["targets"]["count"], 0)
+        self.assertEqual(proof_obj["article"]["targets"]["end"], 0)
 
+    def test_main_malformed_row_exits_nonzero(self):
+        import io
+        from contextlib import redirect_stderr
+        from unittest import mock
+
+        bad_docs = self.wiki_dir / "documents.jsonl"
+        bad_docs.write_text(
+            json.dumps(
+                {
+                    "identity": [
+                        "859cf6cc1d13007d165025247cacaf463ff8a4ad700b19e476f7626e24169116",
+                        "12",
+                        "1372193622",
+                    ],
+                    "target_start": -1,
+                    "targets": 100,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        out_path = self.root / "proofs.jsonl"
+
+        stderr_buf = io.StringIO()
+        argv = [
+            "proof.py",
+            "--run",
+            str(self.run_dir),
+            "--data",
+            str(self.data_dir),
+            "--page-id",
+            "12",
+            "--out",
+            str(out_path),
+        ]
+        with mock.patch("sys.argv", argv), redirect_stderr(stderr_buf):
+            with self.assertRaises(SystemExit) as ctx:
+                mp.main()
+
+        self.assertNotEqual(ctx.exception.code, 0)
 
 if __name__ == "__main__":
     unittest.main()

@@ -108,6 +108,10 @@ def _require_int_field(doc, field):
 def build_membership_proof(doc, chain, data_bound, data_hash):
     target_start = _require_int_field(doc, "target_start")
     target_count = _require_int_field(doc, "targets")
+    if target_start < 0:
+        raise ValueError(
+            f"document 'target_start' must be non-negative, got {target_start}"
+        )
     if target_count < 0:
         raise ValueError(f"document 'targets' must be non-negative, got {target_count}")
     target_end = target_start + target_count
