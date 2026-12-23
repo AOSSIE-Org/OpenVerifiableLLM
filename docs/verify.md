@@ -21,13 +21,18 @@ folder `release/simple-run/`. The terms (segment, boundary, chain entry, anchor)
 Run `bash simple/check_release.sh` from a clone of this repository (about 2 minutes). It also checks
 the SHA-256 of `release-hashes.txt` against `anchor.json` and requires both model files, the chain
 and the recipe. The manual commands below skip missing files and do not authenticate the hash list.
+On native Windows, `check_release.sh` expects `venv/bin/python` (whereas native venvs use
+`Scripts\python.exe`), even in Git Bash, so either pass `OVL_PYTHON` pointing to a Python with the
+dependencies installed or follow the manual steps below.
 
 The manual check needs Python 3.12 or newer, `git`, `openssl`, `sha256sum` and network access. On
 macOS, `sha256sum` comes with `brew install coreutils` (as `gsha256sum`). On Windows, Git for
 Windows provides `sha256sum.exe` and `openssl.exe` in `C:\Program Files\Git\usr\bin` (add that
 directory to `PATH`, or run the steps in Git Bash; PowerShell users without `sha256sum` can check
-hashes with `Get-FileHash`). Download `release/simple-run/` without the `ckpt-*.pt` files, then
-from that folder:
+hashes with `Get-FileHash`). Note that the `v1.1.0` checkout predates the Windows CA bundle fallback
+(#291), so on native Windows pass `--no-timestamps` to `verify` and verify both timestamps using
+`openssl` as described in [Check the timestamps by hand](#check-the-timestamps-by-hand). Download
+`release/simple-run/` without the `ckpt-*.pt` files, then from that folder:
 
 ```bash
 # On Linux, add --index-url https://download.pytorch.org/whl/cpu to the torch install: the default
