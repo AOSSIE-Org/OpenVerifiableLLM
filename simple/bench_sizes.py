@@ -35,10 +35,13 @@ def main():
             _, ctl["cursor"], _ = ovl.step(model, opt, b, ctl)
             n += 1
             if n == 30:
-                torch.cuda.synchronize(); t0 = time.time()
-            if t0 and time.time() - t0 >= a.seconds:
+                if ovl.DEV == "cuda": torch.cuda.synchronize()
+                t0 = time.time()
+            elif t0 and time.time() - t0 >= a.seconds:
                 break
-        torch.cuda.synchronize()
+        if n <= 30:
+            sys.exit(f"the stream ended after {n} updates; timing starts after update 30")
+        if ovl.DEV == "cuda": torch.cuda.synchronize()
         ms = 1000 * (time.time() - t0) / (n - 30)
         hours = updates * ms / 3.6e6
         ckpt_gb = params * 12 / 1e9  # fp32 weights + two Adam moments
@@ -46,9 +49,10 @@ def main():
                           "ms_per_update": round(ms, 1), "train_hours": round(hours, 1),
                           "train_plus_full_check_usd": round(2 * hours * a.price, 1),
                           "checkpoint_gb": round(ckpt_gb, 2), "all_checkpoints_gb": round(ckpt_gb * 32, 0),
-                          "peak_mem_gb": round(torch.cuda.max_memory_allocated() / 1e9, 1)}), flush=True)
+                          "peak_mem_gb": round(torch.cuda.max_memory_allocated() / 1e9, 1) if ovl.DEV == "cuda" else None}),
+              flush=True)
         del model, opt
-        torch.cuda.empty_cache(); torch.cuda.reset_peak_memory_stats()
+        if ovl.DEV == "cuda": torch.cuda.empty_cache(); torch.cuda.reset_peak_memory_stats()
 
 
 if __name__ == "__main__":

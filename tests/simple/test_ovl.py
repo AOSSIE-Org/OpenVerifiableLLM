@@ -2,10 +2,12 @@
 import argparse
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import sys
 import tempfile
+import errno
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -223,6 +225,25 @@ class CoverageTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "coverage error"):
             ovl.step(self.model, self.opt, self.batch([10, 11, 15, 16]), c)
 
+    def test_empty_batch_coverage_fails(self):
+        empty = torch.zeros((1, 0), dtype=torch.int64)
+        b = {
+            "inputs": empty,
+            "targets": empty,
+            "mask": torch.zeros((1, 0), dtype=torch.bool),
+            "target_ids": empty,
+        }
+        with self.assertRaisesRegex(SystemExit, "coverage error"):
+            ovl.step(self.model, self.opt, b, self.ctl(10))
+
+    def test_vectorized_coverage_advances_cursor_over_large_span(self):
+        span = list(range(1000, 2048))
+        ids = torch.tensor(span, dtype=torch.int64).view(-1, 4)
+        b = {"inputs": torch.ones_like(ids), "targets": torch.ones_like(ids),
+             "mask": ids >= 0, "target_ids": ids}
+        _, cursor, _ = ovl.step(self.model, self.opt, b, self.ctl(1000))
+        self.assertEqual(cursor, 2048)
+
 
 class WeightsMatchTests(unittest.TestCase):
     def setUp(self):
@@ -308,6 +329,23 @@ class WeightsMatchTests(unittest.TestCase):
                                    random=random, all=False, anchor=None, no_anchor=True)
             with self.assertRaisesRegex(SystemExit, error):
                 ovl.cmd_verify(a)
+
+    def test_weights_are_hashed_once_across_chain_entries(self):
+        with mock.patch.object(ovl, "model_digest", wraps=ovl.model_digest) as digest_mock:
+            report = self.verify(self.states[3])
+            self.assertEqual(digest_mock.call_count, 1)
+            self.assertEqual(report["result"], "PASS")
+            self.assertEqual(report["checks"][0]["chain_entry"], 3)
+
+            digest_mock.reset_mock()
+            tampered = {k: v.clone() for k, v in self.states[3].items()}
+            tampered["w"][0, 0] += 1e-6
+            with self.assertRaises(SystemExit):
+                self.verify(tampered)
+            self.assertEqual(digest_mock.call_count, 1)
+            fail_report = json.loads((self.run / "local-verifications.jsonl").read_text().splitlines()[-1])
+            self.assertEqual(fail_report["result"], "FAIL")
+            self.assertIsNone(fail_report["checks"][0]["chain_entry"])
 
 
 class TrainResumeTests(unittest.TestCase):
@@ -416,6 +454,32 @@ class NextTargetAndExclusionTests(unittest.TestCase):
         self.assertEqual(ovl.next_target(15, ranges), 20)
 
 
+class BenchTests(unittest.TestCase):
+    def test_stream_exhausted_before_51_updates_exits(self):
+        for count in (0, 10, 50):
+            with self.subTest(count=count):
+                batches = [(torch.zeros(1), None) for _ in range(count)]
+                with mock.patch.object(ovl, "fresh", return_value=(mock.MagicMock(), mock.MagicMock())), \
+                     mock.patch.object(ovl, "step", return_value=(torch.tensor(1.0), [0, 0], None)), \
+                     mock.patch.object(ovl, "prefetch", return_value=iter(batches)):
+                    a = argparse.Namespace(data="unused", seconds=60)
+                    msg = rf"^stream ended after {count} updates; need at least 51 to time after 50 warm-up steps$"
+                    with self.assertRaisesRegex(SystemExit, msg):
+                        ovl.cmd_bench(a)
+
+    def test_stream_with_at_least_51_updates_succeeds(self):
+        batches = [(torch.zeros(1), None) for _ in range(52)]
+        with mock.patch.object(ovl, "fresh", return_value=(mock.MagicMock(), mock.MagicMock())), \
+             mock.patch.object(ovl, "step", return_value=(torch.tensor(1.23), [0, 0], None)), \
+             mock.patch.object(ovl, "prefetch", return_value=iter(batches)), \
+             mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            a = argparse.Namespace(data="unused", seconds=60)
+            ovl.cmd_bench(a)
+            report = json.loads(out.getvalue())
+            self.assertEqual(report["updates_timed"], 2)
+            self.assertAlmostEqual(report["loss"], 1.23, places=2)
+            self.assertIn("ms_per_update", report)
+
 
 class ForkBoundaryTests(unittest.TestCase):
     def setUp(self):
@@ -501,6 +565,299 @@ class ForkBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "RECIPE differs"):
             ovl.cmd_fork(self.args(0))
         self.assertFalse(Path(self.args(0).out).exists())
+
+
+    def test_fork_preserves_inherited_receipts_and_stamps_new_entry(self):
+        source_timestamps = self.run / "timestamps"
+        source_timestamps.mkdir()
+        expected = {}
+
+        for i in range(2):
+            for name in ovl.stamp.TSA:
+                filename = f"entry-{i:05d}.{name}.tsr"
+                payload = f"original-{i}-{name}".encode()
+                (source_timestamps / filename).write_bytes(payload)
+                expected[filename] = payload
+
+        def fake_stamp_entry(run, entry):
+            self.assertEqual(entry["index"], 2)
+            target_dir = Path(run) / "timestamps"
+            target_dir.mkdir(exist_ok=True)
+            for name in ovl.stamp.TSA:
+                filename = f"entry-00002.{name}.tsr"
+                (target_dir / filename).write_bytes(f"new-{name}".encode())
+
+        with mock.patch.object(ovl, "TIMESTAMP", True), \
+             mock.patch.object(ovl.stamp, "stamp_entry",
+                               side_effect=fake_stamp_entry) as stamp_entry:
+            ovl.cmd_fork(self.args(1))
+
+        stamp_entry.assert_called_once()
+        output_timestamps = self.root / "fork-1" / "timestamps"
+
+        for filename, payload in expected.items():
+            self.assertEqual((output_timestamps / filename).read_bytes(), payload)
+
+        for name in ovl.stamp.TSA:
+            self.assertTrue((output_timestamps / f"entry-00002.{name}.tsr").is_file())
+
+    def test_fork_does_not_copy_missing_source_timestamps(self):
+        args = self.args(1)
+
+        with mock.patch.object(ovl, "TIMESTAMP", True), \
+             mock.patch.object(ovl.stamp, "stamp_entry") as stamp_entry:
+            ovl.cmd_fork(args)
+
+        stamp_entry.assert_called_once()
+        self.assertEqual(stamp_entry.call_args.args[1]["index"], 2)
+        self.assertFalse((Path(args.out) / "timestamps").exists())
+
+class ForkExclusionVerificationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.run_dir = self.root / "run"
+        self.run_dir.mkdir()
+        self.data = self.root / "data"
+        self.model, self.opt = ovl.fresh()
+        self.state = ovl.state_digest(self.model, self.opt)
+        self.model_hash = ovl.model_digest(self.model.state_dict())
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def verify_fork(self, base_ctl, excl):
+        e0 = {
+            "index": 0, "kind": "initial", "control": base_ctl,
+            "state": self.state, "model": self.model_hash,
+            "previous": None, "time": 0,
+        }
+        fork_ctl = {**base_ctl, "exclude": excl}
+        e1 = {
+            "index": 1, "kind": "fork", "control": fork_ctl,
+            "state": self.state, "model": self.model_hash,
+            "previous": link(e0), "time": 0,
+        }
+        chain = [e0, e1]
+        write_chain(self.run_dir, chain)
+        torch.save(
+            {"control": fork_ctl, "model": self.model.state_dict(), "opt": self.opt.state_dict()},
+            self.run_dir / "ckpt-00001.pt",
+        )
+        return ovl.verify_segment(str(self.data), str(self.run_dir), chain, 0)
+
+    def test_valid_range_starting_at_cursor_matches(self):
+        base_ctl = {**ovl.initial_control(), "cursor": 100}
+        self.assertTrue(self.verify_fork(base_ctl, {"wikipedia": [[100, 5]]}))
+
+    def test_rejects_empty_wrong_phase_non_positive_or_malformed_exclusions(self):
+        wiki_ctl = {**ovl.initial_control(), "cursor": 100}
+        conv_ctl = {**ovl.initial_control(), "phase": "conversation", "cursor": 100}
+        cases = [
+            ("empty mapping", wiki_ctl, {}),
+            ("empty range list", wiki_ctl, {"wikipedia": []}),
+            ("zero length", wiki_ctl, {"wikipedia": [[100, 0]]}),
+            ("negative length", wiki_ctl, {"wikipedia": [[100, -5]]}),
+            ("start before cursor", wiki_ctl, {"wikipedia": [[99, 5]]}),
+            ("wrong phase key", wiki_ctl, {"conversation": [[100, 5]]}),
+            ("extra phase key", wiki_ctl, {"wikipedia": [[100, 5]], "conversation": [[0, 100]]}),
+            ("non-wikipedia base phase", conv_ctl, {"wikipedia": [[100, 5]]}),
+            ("bool in range", wiki_ctl, {"wikipedia": [[True, 5]]}),
+            ("short range", wiki_ctl, {"wikipedia": [[100]]}),
+            ("long range", wiki_ctl, {"wikipedia": [[100, 5, 1]]}),
+        ]
+        for label, base_ctl, excl in cases:
+            with self.subTest(label=label, excl=excl):
+                self.assertFalse(self.verify_fork(base_ctl, excl))
+
+
+class VerifySoundnessTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.run_dir = self.root / "run"
+        self.run_dir.mkdir()
+        self.data = self.root / "data"
+        data_hashes = {}
+        for phase in ("wikipedia", "conversation"):
+            (self.data / phase).mkdir(parents=True)
+            (self.data / phase / "stream.json").write_text("{}")
+            data_hashes[phase] = hashlib.sha256(b"{}").hexdigest()
+        self.model, self.opt = ovl.fresh()
+        self.base_entry = {
+            "index": 0,
+            "kind": "initial",
+            "control": ovl.initial_control(),
+            "state": ovl.state_digest(self.model, self.opt),
+            "model": ovl.model_digest(self.model.state_dict()),
+            "previous": None,
+            "time": 0,
+            "recipe": hashlib.sha256(json.dumps(ovl.RECIPE, sort_keys=True).encode()).hexdigest(),
+            "data": data_hashes,
+        }
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_verify_accepts_matching_initial_entry(self):
+        write_chain(self.run_dir, [self.base_entry])
+        a = argparse.Namespace(
+            run=str(self.run_dir), data=str(self.data), weights=None,
+            segment=None, random=0, all=False, anchor=None, no_anchor=True,
+        )
+        ovl.cmd_verify(a)
+        report = json.loads((self.run_dir / "local-verifications.jsonl").read_text().splitlines()[-1])
+        self.assertTrue(report["checks"][0]["initialization"])
+        self.assertEqual(report["result"], "PASS")
+
+    def test_verify_rejects_forged_initial_kind_control_or_model(self):
+        forgeries = [
+            {"kind": "final"},
+            {"model": "0" * 64},
+            {"control": {**ovl.initial_control(), "phase": "conversation", "epoch": 2}},
+            {"control": {**ovl.initial_control(), "exclude": {"wikipedia": [[0, 100]]}}},
+        ]
+        for patch in forgeries:
+            with self.subTest(patch=patch):
+                chain = [{**self.base_entry, **patch}]
+                write_chain(self.run_dir, chain)
+                a = argparse.Namespace(
+                    run=str(self.run_dir), data=str(self.data), weights=None,
+                    segment=None, random=0, all=False, anchor=None, no_anchor=True,
+                )
+                with self.assertRaises(SystemExit) as cm:
+                    ovl.cmd_verify(a)
+                self.assertEqual(cm.exception.code, 1)
+                report = json.loads((self.run_dir / "local-verifications.jsonl").read_text().splitlines()[-1])
+                self.assertFalse(report["checks"][0]["initialization"])
+                self.assertEqual(report["result"], "FAIL")
+
+
+class TrainLockTests(unittest.TestCase):
+    @unittest.skipUnless(ovl.fcntl, "requires POSIX fcntl locking")
+    def test_second_train_exits_when_folder_locked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "run"
+            out.mkdir()
+            with (out / ".train.lock").open("a+") as held:
+                ovl.fcntl.flock(held.fileno(), ovl.fcntl.LOCK_EX | ovl.fcntl.LOCK_NB)
+                try:
+                    args = argparse.Namespace(data="fake_data", out=str(out))
+                    with self.assertRaisesRegex(SystemExit, f"another train is using {out}"):
+                        ovl.cmd_train(args)
+                    self.assertFalse((out / "recipe.json").exists())
+                    self.assertFalse((out / "chain.jsonl").exists())
+                finally:
+                    ovl.fcntl.flock(held.fileno(), ovl.fcntl.LOCK_UN)
+
+    @unittest.skipUnless(ovl.fcntl, "requires POSIX fcntl locking")
+    def test_non_contention_flock_error_is_reraised(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "run"
+            args = argparse.Namespace(data="fake_data", out=str(out))
+            with mock.patch.object(ovl.fcntl, "flock", side_effect=OSError(errno.ENOLCK, "no locks")):
+                with self.assertRaises(OSError) as cm:
+                    ovl.cmd_train(args)
+            self.assertEqual(cm.exception.errno, errno.ENOLCK)
+            self.assertFalse((out / "recipe.json").exists())
+
+    @unittest.skipUnless(ovl.fcntl, "requires POSIX fcntl locking")
+    def test_second_train_allowed_after_first_releases_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "run"
+            args = argparse.Namespace(data="fake_data", out=str(out))
+            with mock.patch.object(ovl, "run_phases", return_value=None), \
+                 mock.patch.object(ovl, "fresh", return_value=(mock.MagicMock(), mock.MagicMock())):
+                ovl.cmd_train(args)
+                ovl.cmd_train(args)
+            self.assertTrue((out / "recipe.json").exists())
+
+    def test_windows_fallback_runs_without_locking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "run"
+            args = argparse.Namespace(data="fake_data", out=str(out))
+            with mock.patch.object(ovl, "fcntl", None), \
+                 mock.patch.object(ovl, "run_phases", return_value=None), \
+                 mock.patch.object(ovl, "fresh", return_value=(mock.MagicMock(), mock.MagicMock())):
+                ovl.cmd_train(args)
+            # Without fcntl, .train.lock is only a marker file; no exclusion is enforced on Windows.
+            self.assertTrue((out / ".train.lock").exists())
+            self.assertTrue((out / "recipe.json").exists())
+
+
+class AtomicSaveTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.run = Path(self.tmp.name) / "run"
+        self.run.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_atomic_torch_save_preserves_target_and_cleans_tmp_on_error(self):
+        for filename, tmp_name in (("conversation-model.pt", None), ("ckpt-00000.pt", "ckpt.tmp")):
+            with self.subTest(filename=filename, tmp_name=tmp_name):
+                target = self.run / filename
+                target.write_bytes(b"intact")
+                tmp = target.with_name(tmp_name or f"{filename}.tmp")
+
+                def partial_save(_obj, path):
+                    Path(path).write_bytes(b"partial")
+                    raise OSError("disk full")
+
+                with mock.patch.object(ovl.torch, "save", side_effect=partial_save):
+                    with self.assertRaises(OSError):
+                        ovl._atomic_torch_save({"a": 1}, target, tmp_name=tmp_name)
+                self.assertEqual(target.read_bytes(), b"intact")
+                self.assertFalse(tmp.exists())
+
+    def test_atomic_write_text_preserves_target_and_cleans_tmp_on_error(self):
+        target = self.run / "recipe.json"
+        target.write_bytes(b"intact")
+        tmp = target.with_name("recipe.json.tmp")
+        with mock.patch.object(ovl.os, "replace", side_effect=OSError("rename failed")):
+            with self.assertRaises(OSError):
+                ovl._atomic_write_text(target, '{"new": true}')
+        self.assertEqual(target.read_bytes(), b"intact")
+        self.assertFalse(tmp.exists())
+
+    def test_boundary_interrupted_model_save_preserves_target_and_chain(self):
+        tiny_recipe = {
+            **ovl.RECIPE,
+            "context": 4,
+            "batch_size": 2,
+            "model": {"attn_impl": "manual", "dropout": 0, "embed_dim": 8,
+                      "max_seq_len": 4, "num_heads": 2, "num_layers": 1, "vocab_size": 16},
+        }
+        with mock.patch.object(ovl, "RECIPE", tiny_recipe):
+            model, opt = ovl.fresh()
+        model_file = self.run / "conversation-model.pt"
+        model_file.write_bytes(b"intact")
+        model_tmp = model_file.with_name("conversation-model.pt.tmp")
+        real_save = ovl.torch.save
+
+        def fail_on_model_save(obj, path, *args, **kwargs):
+            p = Path(path)
+            if p == model_tmp:
+                p.write_bytes(b"partial")
+                raise OSError("interrupted")
+            return real_save(obj, path, *args, **kwargs)
+
+        def invoke_final_boundary(_data, _model, o, on_boundary, *_rest):
+            on_boundary("final", ovl.initial_control(), o)
+
+        args = argparse.Namespace(data=str(self.run), out=str(self.run))
+        with mock.patch.object(ovl, "RECIPE", tiny_recipe), \
+             mock.patch.object(ovl, "fresh", return_value=(model, opt)), \
+             mock.patch.object(ovl, "run_phases", side_effect=invoke_final_boundary), \
+             mock.patch.object(ovl.torch, "save", side_effect=fail_on_model_save):
+            with self.assertRaises(OSError):
+                ovl._run_train(args, self.run)
+
+        self.assertEqual(model_file.read_bytes(), b"intact")
+        self.assertFalse(model_tmp.exists())
+        self.assertFalse((self.run / "chain.jsonl").exists())
+        self.assertTrue((self.run / "ckpt-00000.pt").is_file())
 
 
 if __name__ == "__main__":
