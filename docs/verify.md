@@ -165,8 +165,9 @@ nothing to that proof or its `verify_cmd`.
 
 **Exclusions and limits.** `proof.py` rejects an exclusion if Wikipedia training had already
 passed the start of the range when the exclusion first appeared. Later entries can carry that
-exclusion forward. The proof does not replay training. Use the listed `ovl.py verify` commands
-to recompute the relevant segments.
+exclusion forward. The proof does not replay training. A `trained` result lists an `ovl.py verify`
+command for each overlapping segment. An `excluded` result gives the exclusion range and boundary.
+Neither `excluded` nor `unreached` results list replay commands.
 
 ## Check the timestamps by hand
 
