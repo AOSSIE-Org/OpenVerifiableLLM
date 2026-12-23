@@ -17,10 +17,10 @@ import sys
 segs_raw, k_raw = sys.argv[1:]
 if segs_raw != "":
     parts = segs_raw.split()
-    if not parts or any(not p.isdigit() for p in parts):
+    if not parts or any(not (p.isascii() and p.isdigit()) for p in parts):
         sys.exit(f"SEGMENTS must be non-empty non-negative integers, got {segs_raw!r}")
 else:
-    if not k_raw.isdigit() or int(k_raw) <= 0:
+    if not (k_raw.isascii() and k_raw.isdigit()) or int(k_raw) <= 0:
         sys.exit(f"K must be a positive integer, got {k_raw!r}")
 PY
 source simple/fetch.sh

@@ -62,7 +62,18 @@ class VerifySegmentScriptTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_precheck_rejects_invalid_k_and_segments(self):
-        for segs, k in (("", "0"), ("", "-2"), ("", "abc"), ("   ", "1"), ("-1", "1"), ("1 foo", "1")):
+        for segs, k in (
+            ("", "0"),
+            ("", "-2"),
+            ("", "abc"),
+            ("", "\u00b2"),
+            ("", "\u0660"),
+            ("   ", "1"),
+            ("-1", "1"),
+            ("1 foo", "1"),
+            ("\u00b2", "1"),
+            ("0 \u00b2", "1"),
+        ):
             rc, msg = _exec_block(self.precheck, [segs, k])
             self.assertNotEqual(rc, 0, f"expected failure for segs={segs!r}, k={k!r}")
             self.assertTrue(msg)
@@ -80,6 +91,7 @@ class VerifySegmentScriptTests(unittest.TestCase):
         test_chain = work / "remote-chain.jsonl"
         test_chain.write_text(chain_text, encoding="utf-8")
         fetch_log = work / "fetched.log"
+        fetch_log.unlink(missing_ok=True)
 
         stub_bin = work / "bin"
         stub_bin.mkdir(exist_ok=True)
@@ -187,10 +199,17 @@ exit 0
 
     def test_invalid_k_or_segments_fetches_nothing(self):
         chain_text = "\n".join(json.dumps({"index": i}) for i in range(3)) + "\n"
-        res, fetched = self._run_verify_sh(chain_text, K="0")
-        self.assertNotEqual(res.returncode, 0)
-        self.assertIn("positive integer", res.stderr)
-        self.assertEqual(fetched, [])
+        for env_args, needle in (
+            ({"K": "0"}, "positive integer"),
+            ({"K": "\u00b2"}, "positive integer"),
+            ({"SEGMENTS": "\u00b2"}, "non-negative integers"),
+        ):
+            with self.subTest(env=env_args):
+                res, fetched = self._run_verify_sh(chain_text, **env_args)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertNotIn("Traceback", res.stderr)
+                self.assertIn(needle, res.stderr)
+                self.assertEqual(fetched, [])
 
     def test_fetches_chain_before_prepared_data(self):
         text = VERIFY_SH.read_text(encoding="utf-8")
