@@ -144,6 +144,22 @@ def build_membership_proof(doc, chain, data_bound, data_hash):
                         f"but its cursor {cursor} is already past the start of that range, "
                         "so the run had trained on part of the article before the exclusion"
                     )
+                # The entry's own cursor is not enough: an earlier entry may already have
+                # trained past ex_start. Conversation cursors restart at 0, so skip them.
+                for j, prior in enumerate(chain[:k]):
+                    prior_control = prior.get("control", {})
+                    reached = prior_control.get("cursor")
+                    if (
+                        prior_control.get("phase") == "wikipedia"
+                        and type(reached) is int
+                        and reached > ex_start
+                    ):
+                        sys.exit(
+                            f"chain entry {k} excludes targets "
+                            f"[{ex_start}, {ex_start + ex_len}) but chain entry {j} had "
+                            f"already reached cursor {reached}, so the run had trained on "
+                            "part of the article before the exclusion"
+                        )
                 is_excluded = True
                 exclusion_detail = {
                     "at_boundary": k,

@@ -333,6 +333,7 @@ class TestMembershipProof(unittest.TestCase):
         doc = mp.find_article(self.data_dir, "12")
         with self.assertRaises(SystemExit) as ctx:
             mp.build_membership_proof(doc, no_cursor_chain, True, self.stream_hash)
+        self.assertIn("chain entry 1", str(ctx.exception))
         self.assertIn("has no cursor", str(ctx.exception))
 
     def test_membership_exclusion_with_a_non_integer_cursor_is_rejected(self):
@@ -355,6 +356,7 @@ class TestMembershipProof(unittest.TestCase):
                 ]
                 with self.assertRaises(SystemExit) as ctx:
                     mp.build_membership_proof(doc, bad_chain, True, self.stream_hash)
+                self.assertIn("chain entry 1", str(ctx.exception))
                 self.assertIn("is not an integer", str(ctx.exception))
 
     def test_membership_exclusion_proof_is_unchanged_after_the_cursor_advances(self):
@@ -385,6 +387,30 @@ class TestMembershipProof(unittest.TestCase):
         )
         self.assertEqual(at_fork["membership_status"], "excluded")
         self.assertEqual(advanced, at_fork)
+
+    def test_membership_exclusion_behind_an_earlier_cursor_is_rejected(self):
+        # The fork entry claims a cursor of 0, but an earlier entry had already trained
+        # past the start of the range, so its own cursor cannot be trusted alone
+        rewound_chain = [
+            self.chain[0],
+            self.chain[1],
+            {
+                "index": 2,
+                "kind": "fork",
+                "control": {
+                    "phase": "wikipedia",
+                    "cursor": 0,
+                    "exclude": {"wikipedia": [[0, 9037]]},
+                },
+                "state": "state_fork",
+                "previous": "prev_hash_2",
+            },
+        ]
+        doc = mp.find_article(self.data_dir, "12")
+        with self.assertRaises(SystemExit) as ctx:
+            mp.build_membership_proof(doc, rewound_chain, True, self.stream_hash)
+        self.assertIn("chain entry 2", str(ctx.exception))
+        self.assertIn("chain entry 1 had already reached", str(ctx.exception))
 
     def test_membership_exclusion_starting_at_the_fork_cursor_is_accepted(self):
         # The excluded range starts exactly where the fork entry's cursor is: not reached yet
