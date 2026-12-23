@@ -47,6 +47,15 @@ silently reduces the requested sample size.
 the question asked to the conversation models. Both default to prompts about the
 removed 3I/ATLAS articles, so pass your own when a fork removes other pages.
 
+`loo_eval.py` reports `base_weight_relative_distance`: the norm of the difference between
+the two base models' weights, divided by the original's norm. It assumes both state dicts
+are tied, as training and `load()` make them: the embedding is stored twice, as
+`transformer.wte.weight` and `lm_head.weight`, so `lm_head.weight` is skipped and the
+embedding counts once in both norms. Outputs from before
+[#437](https://github.com/AOSSIE-Org/OpenVerifiableLLM/pull/437) counted it twice, so they
+are not comparable: they read high when a fork mostly changes the embedding and low when
+it mostly changes other layers.
+
 ## Files
 
 | File | What it does |
