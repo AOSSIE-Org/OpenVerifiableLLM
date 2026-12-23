@@ -397,13 +397,30 @@ class TestMembershipProof(unittest.TestCase):
 
     def test_main_verify_cmd_uses_the_same_anchor(self):
         self.write_anchor(self.chain)
-        proof, _ = self.run_main("--no-timestamps")
+        with mock.patch("ovl.check_anchor_timestamps", return_value={"freetsa": "t"}):
+            proof, _ = self.run_main()
         self.assertTrue(proof["segment_details"][0]["verify_cmd"].endswith(f"--segment {proof['segments'][0]}"))
+        proof, _ = self.run_main("--no-timestamps")
+        self.assertTrue(proof["segment_details"][0]["verify_cmd"].endswith(
+            f"--segment {proof['segments'][0]} --no-timestamps"))
         os.rename(self.run_dir / "anchor.json", self.root / "other anchor.json")
         proof, _ = self.run_main("--anchor", str(self.root / "other anchor.json"), "--no-timestamps")
-        self.assertIn(f"--anchor '{self.root / 'other anchor.json'}'", proof["segment_details"][0]["verify_cmd"])
+        self.assertTrue(proof["segment_details"][0]["verify_cmd"].endswith(
+            f"--anchor='{self.root / 'other anchor.json'}' --no-timestamps"))
         proof, _ = self.run_main("--no-anchor")
         self.assertTrue(proof["segment_details"][0]["verify_cmd"].endswith("--no-anchor"))
+
+    def test_main_verify_cmd_keeps_dash_prefixed_anchor(self):
+        # "--anchor -custom.json" would be rejected by verify's parser; "--anchor=-custom.json" is not.
+        self.write_anchor(self.chain)
+        os.rename(self.run_dir / "anchor.json", self.root / "-custom.json")
+        cwd = os.getcwd()
+        os.chdir(self.root)
+        try:
+            proof, _ = self.run_main("--anchor=-custom.json", "--no-timestamps")
+        finally:
+            os.chdir(cwd)
+        self.assertIn(" --anchor=-custom.json ", proof["segment_details"][0]["verify_cmd"])
 
     def test_main_explicit_anchor_path(self):
         self.write_anchor(self.chain[:2])  # anchor of an older head: must not match

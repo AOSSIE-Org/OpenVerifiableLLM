@@ -244,8 +244,11 @@ def main():
     bound, data_hash = verify_data_commitment(a.data, chain[0])
     if not bound:
         sys.exit(f"data commitment check failed: {data_hash}")
-    # Each segment's verify command checks the same anchor as this proof did.
-    verify_flags = f" --anchor {shlex.quote(a.anchor)}" if a.anchor else " --no-anchor" if anchor is None else ""
+    # Each segment's verify command checks the anchor the same way as this proof did.
+    # --anchor=FILE, not --anchor FILE, so that a file name starting with "-" is not read as an option.
+    verify_flags = f" --anchor={shlex.quote(a.anchor)}" if a.anchor else " --no-anchor" if anchor is None else ""
+    if a.no_timestamps:
+        verify_flags += " --no-timestamps"
     proof = build_membership_proof(doc, chain, bound, data_hash, verify_flags)
     # What the proof is tied to: the anchored chain head, or null with --no-anchor.
     proof["anchor"] = None

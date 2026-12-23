@@ -141,7 +141,8 @@ links have been recomputed. The progress lines go to stderr and the proof to std
 
 `membership_status` is `trained`, `excluded` (an exclusion fork skipped the article, and the proof
 then has an `exclusion_proof`) or `unreached`. `anchor` names the chain head that the proof is tied
-to. Run each `verify_cmd` to recompute that segment.
+to. Run each `verify_cmd` to recompute that segment. It carries the `--anchor`, `--no-anchor` and
+`--no-timestamps` choices that the proof was made with.
 
 `--no-anchor` is only for a run that has no `anchor.json` yet. The proof then has `"anchor": null`
 and a warning is printed. If `RUN/anchor.json` exists, it is still checked, so `--no-anchor` can't
