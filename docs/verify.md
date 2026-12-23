@@ -163,7 +163,7 @@ with `"anchor": null`. An `anchor.json` that exists is always checked, so `--no-
 one that doesn't match. With no anchor there are no timestamps either, so `--no-timestamps` adds
 nothing to that proof or its `verify_cmd`.
 
-**Current limits:** `proof.py` does not check whether an exclusion entry appeared after training had already passed that cursor (#365), and does not replay segments, so reporting `excluded` or `trained` depends on checking the run separately with `simple/ovl.py verify`.
+**Current limits:** when an exclusion covers the article, `proof.py` rejects a chain whose exclusion entry has no integer cursor, or where that cursor or an earlier Wikipedia cursor is already past the start of the excluded range. It does not replay segments, so reporting `excluded` or `trained` still depends on checking the run separately with `simple/ovl.py verify`.
 
 ## Check the timestamps by hand
 
