@@ -124,6 +124,8 @@ def verify_reply(path, name, imprint, certs):
 
     A nonzero exit is a failure even if stdout happens to contain 'Verification: OK'; fail closed.
     """
+    if name != "freetsa" and system_ca() is None:
+        return False, "CA bundle unavailable"
     r = ts_verify(path, name, imprint, certs)
     when = subprocess.run([openssl(), "ts", "-reply", "-in", str(path), "-text"], capture_output=True, text=True).stdout
     when = next((l.split(":", 1)[1].strip() for l in when.splitlines() if l.startswith("Time stamp:")), "?")
