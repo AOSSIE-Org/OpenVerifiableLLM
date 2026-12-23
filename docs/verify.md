@@ -111,19 +111,59 @@ result to `local-verifications.jsonl` (the published `verifications.jsonl` stays
 ## 4. Map an article to chain segments
 
 Given a Wikipedia article page ID, `simple/proof.py` maps the article's target interval in the
-prepared Wikipedia stream to the segments in a supplied `chain.jsonl`. It runs on any CPU.
+prepared Wikipedia stream to the segments in the run's `chain.jsonl`. It runs on any CPU.
 
 ```bash
-python simple/proof.py --data PREP --run RUN --article 12
+python simple/proof.py --data PREP --run RUN --article 12 > proof-12.json
+# anchor RUN/anchor.json: chain head MATCH (38 entries)
+# anchor timestamp freetsa: OK (Oct 20 14:38:43 2026 GMT)
+# anchor timestamp digicert: OK (Oct 20 14:38:43 2026 GMT)
 ```
 
 How the mapping works:
 1. **Chain and stream check:** loads `RUN/chain.jsonl` (verifying consecutive hash links from entry 0), checks that `PREP/wikipedia/stream.json` matches entry 0's `data.wikipedia` hash, and checks `PREP/wikipedia/documents.jsonl` against its SHA-256 entry in `stream.json`.
-2. **Target interval lookup:** finds the document matching `--article` in `wikipedia/documents.jsonl` and reads its half-open target-ID interval `[target_start, target_start + targets)`.
-3. **Overlap across segments:** for each Wikipedia-phase boundary pair `k -> k+1` in the supplied chain, tests whether `[target_start, target_end)` overlaps `[cursor_k, cursor_{k+1})` (`max(target_start, cursor_k) < min(target_end, cursor_{k+1})`). Articles that span one or more boundary checkpoints list every overlapping segment and its `article_overlap_targets` sub-interval in order, along with the matching `ovl.py verify --segment` commands. If no segment reaches `target_start`, it reports `unreached`.
-4. **Recorded exclusions:** scans `control.exclude.wikipedia` across entries in the supplied chain; if any range covers `[target_start, target_end)`, it reports `excluded` with an empty `segments` list.
+2. **Anchor check:** compares the chain with `RUN/anchor.json` (or `--anchor FILE`) and the anchor's RFC 3161 timestamps, the same check `ovl.py verify` runs. A rewritten chain fails here, even when its links have been recomputed.
+3. **Target interval lookup:** finds the document matching `--article` in `wikipedia/documents.jsonl` and reads its half-open target-ID interval `[target_start, target_start + targets)`.
+4. **Overlap across segments:** for each Wikipedia-phase boundary pair `k -> k+1` in the chain, tests whether `[target_start, target_end)` overlaps `[cursor_k, cursor_{k+1})` (`max(target_start, cursor_k) < min(target_end, cursor_{k+1})`). Articles that span one or more boundary checkpoints list every overlapping segment and its `article_overlap_targets` sub-interval in order, along with the matching `ovl.py verify --segment` commands. If no segment reaches `target_start`, it reports `unreached`.
+5. **Recorded exclusions:** scans `control.exclude.wikipedia` across entries in the chain; if any range covers `[target_start, target_end)`, it reports `excluded` with an empty `segments` list.
 
-**Current limits:** `proof.py` only inspects the supplied `chain.jsonl` and prepared metadata. It does not currently verify `anchor.json` or its RFC 3161 timestamps (#397), does not check whether an exclusion entry appeared after training had already passed that cursor (#365), and does not replay segments—so reporting `excluded` or `trained` depends on checking the run separately with `simple/ovl.py verify`.
+The progress lines go to stderr and the proof JSON to stdout:
+
+```json
+{
+  "article": {"page_id": "12", "revision_id": "1372193622", "source_sha256": "859cf6cc…",
+              "targets": {"start": 0, "end": 9037, "count": 9037}, "tokens": 9037},
+  "membership_status": "trained",
+  "data_provenance": {"bound_to_chain": true, "stream_genesis_hash": "77911f50…"},
+  "segments": [0],
+  "segment_details": [{"segment": 0, "boundary_start": 0, "boundary_end": 1,
+                       "cursor_interval": [0, 274561003], "article_overlap_targets": [0, 9037],
+                       "boundary_start_state": "64041a47…", "boundary_end_state": "ef509032…",
+                       "verify_cmd": "python simple/ovl.py verify --data PREP --run RUN --segment 0"}],
+  "anchor": {"path": "RUN/anchor.json", "chain_entries": 38, "chain_head_sha256": "26191cd9…",
+             "timestamps": {"freetsa": "Oct 20 14:38:43 2026 GMT", "digicert": "Oct 20 14:38:43 2026 GMT"}}
+}
+```
+
+`anchor` names the chain head that the proof is tied to. Each `verify_cmd` repeats the proof's
+anchor choices, so recomputing a segment checks the same anchor:
+
+| Anchor file | Options | Result | `"anchor"` in the proof | End of each `verify_cmd` |
+|---|---|---|---|---|
+| exists, matches the chain | (none) | proof | path, head, timestamps | `--segment k` |
+| exists, matches the chain | `--no-timestamps` | proof, with a warning | path, head, `"timestamps": null` | `--segment k --no-timestamps` |
+| `FILE`, matches the chain | `--anchor FILE` | proof | `FILE`, head, timestamps | `--segment k --anchor=FILE` |
+| exists, does not match the chain | any, including `--no-anchor` | fails: `chain head differs from …` | (no proof) | (none) |
+| missing | (none) | fails: `anchor … not found` | (no proof) | (none) |
+| missing | `--no-anchor` | proof, with a warning | `null` | `--segment k --no-anchor` |
+
+A missing anchor and an anchor that doesn't match are different cases. `--no-anchor` is only for a
+run that has no `anchor.json` yet: there is nothing to compare the chain with, so the proof says so
+with `"anchor": null`. An `anchor.json` that exists is always checked, so `--no-anchor` can't skip
+one that doesn't match. With no anchor there are no timestamps either, so `--no-timestamps` adds
+nothing to that proof or its `verify_cmd`.
+
+**Current limits:** `proof.py` does not check whether an exclusion entry appeared after training had already passed that cursor (#365), and does not replay segments, so reporting `excluded` or `trained` depends on checking the run separately with `simple/ovl.py verify`.
 
 ## Check the timestamps by hand
 
