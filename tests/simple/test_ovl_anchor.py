@@ -239,6 +239,32 @@ class AnchorTimestamps(unittest.TestCase):
         self.assertIn(ca_error, message)
         self.assertIn("OVL_OPENSSL", message)
 
+    def test_ca_lookup_failure_still_fails_and_identifies_the_authority(self):
+        """Imprint matches but the local CA lookup fails: fail, name the authority, never blame the anchor.
+
+        This is the non-LibreSSL counterpart of the case above, and the path #291's Windows CA
+        bundle support also ends in: no system bundle to verify DigiCert against. Verification
+        must still fail closed, and the diagnostic must identify the affected authority.
+        """
+        original = (self.run / "anchor.json").read_bytes()
+        digest = hashlib.sha256(original).hexdigest()
+        (self.run / "anchor.digicert.tsr").write_bytes(reply_with_imprint(digest))
+
+        def openssl_stub(tsr, name, imprint, certs):
+            if name == "digicert":
+                return False, "CA bundle unavailable"
+            return True, "Oct 20 14:38:43 2026 GMT"
+
+        with mock.patch.object(ovl.stamp, "verify_reply", side_effect=openssl_stub), \
+             mock.patch.object(ovl.stamp, "verify_failure_detail", return_value="CA bundle unavailable"), \
+             mock.patch.object(ovl.stamp, "is_libressl", return_value=False):
+            with self.assertRaises(SystemExit) as cm:
+                self.verify()
+        message = str(cm.exception)
+        self.assertIn("anchor.digicert.tsr", message)
+        self.assertIn("CA bundle unavailable", message)
+        self.assertNotIn("the anchor was changed", message)
+
     def test_freetsa_failure_is_not_reported_with_digicert_libressl_advice(self):
         """A FreeTSA failure on LibreSSL is its own error, not a DigiCert chain problem."""
         original = (self.run / "anchor.json").read_bytes()
@@ -390,6 +416,14 @@ class ReplyVerification(unittest.TestCase):
         ok, when = self._verify(0, "Verification: OK\n")
         self.assertTrue(ok)
         self.assertEqual(when, "Oct 20 14:38:43 2026 GMT")
+
+    def test_failure_detail_reports_missing_ca_bundle_without_openssl(self):
+        """No CA bundle to verify DigiCert against: say so instead of asking openssl with no file."""
+        with mock.patch.object(ovl.stamp, "system_ca", return_value=None), \
+             mock.patch.object(ovl.stamp.subprocess, "run") as run:
+            detail = ovl.stamp.verify_failure_detail("reply.tsr", "digicert", ["-data", "anchor.json"], (None, None))
+        self.assertEqual(detail, "CA bundle unavailable")
+        run.assert_not_called()
 
     def test_reply_imprint_accepts_both_parameter_forms_and_rejects_short_digests(self):
         """Both RFC 5754 forms yield the digest; a missing or partial digest yields None."""
