@@ -397,6 +397,23 @@ class TestMembershipProof(unittest.TestCase):
         self.assertEqual(at_fork["membership_status"], "excluded")
         self.assertEqual(advanced, at_fork)
 
+    def test_exclusion_requires_valid_wikipedia_cursors_through_the_fork(self):
+        doc = mp.find_article(self.data_dir, "39")
+        for index in (0, 1):
+            for value in (None, "9500", True, 0.0, -1):
+                with self.subTest(index=index, cursor=value):
+                    controls = [
+                        {"phase": "wikipedia", "cursor": 0},
+                        {"phase": "wikipedia", "cursor": 9037, "exclude": {"wikipedia": [[9037, 5721]]}},
+                    ]
+                    if value is None:
+                        del controls[index]["cursor"]
+                    else:
+                        controls[index]["cursor"] = value
+                    chain = [{"index": i, "control": control} for i, control in enumerate(controls)]
+                    with self.assertRaisesRegex(SystemExit, f"chain entry {index}[: ].*cursor"):
+                        mp.build_membership_proof(doc, chain, True, self.stream_hash)
+
     def test_membership_exclusion_behind_an_earlier_cursor_is_rejected(self):
         # The fork entry claims a cursor of 0, but an earlier entry had already trained
         # past the start of the range, so its own cursor cannot be trusted alone
