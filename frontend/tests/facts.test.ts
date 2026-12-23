@@ -65,6 +65,15 @@ describe('verdict and coverage', () => {
     expect(coverage[2]).toMatchObject({ projectResult: null, independentResult: null });
   });
 
+  it('groups interleaved checks in source order, including repeat checks', () => {
+    const first = check(1, 'us', 'MATCH');
+    const second = check(1, 'us', 'MISMATCH');
+    const rows = [first, check(0, 'them', 'MATCH'), second];
+    const coverage = deriveCoverage(rows, 2, { us: 'project', them: 'independent' });
+    expect(coverage[1].checks).toEqual([first, second]);
+    expect(coverage[1].projectResult).toBe('MISMATCH');
+  });
+
   it('never lets a missing segment pass a combined result', () => {
     expect(combine(['MATCH', 'MATCH'])).toBe('MATCH');
     expect(combine(['MATCH', null])).toBeNull();

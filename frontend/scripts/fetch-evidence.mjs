@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import checkers from '../src/data/checkers.json' with { type: 'json' };
+import { deriveCoverage, KNOWN_CHECKER_MAP as checkers } from '../src/data/coverage.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -103,12 +103,6 @@ function readFork(runLines, forkLines) {
   };
 }
 
-// A segment passes only if every check on it matched. No checks means no result.
-function verdict(checks) {
-  if (checks.length === 0) return null;
-  return checks.every(c => c.result === 'MATCH') ? 'MATCH' : 'MISMATCH';
-}
-
 // The first GeneralizedTime in an RFC 3161 reply is the stamp's genTime. This reads
 // the time for display only; `ovl.py verify` is what checks the signature.
 function stampTime(bytes, name) {
@@ -170,19 +164,11 @@ export async function buildEvidenceData() {
 
   // Project and independent results stay apart. A checker nobody has classified stops the script.
   const rawChecks = jsonLines(fetched[`${RUN}/verifications.jsonl`].text);
-  const category = check => {
-    must(Object.hasOwn(checkers, check.checker), `Unclassified checker: "${check.checker}". Add it to src/data/checkers.json.`);
-    return checkers[check.checker];
-  };
-  const coverage = Array.from({ length: segmentCount }, (_, segment) => {
-    const checks = rawChecks.filter(c => c.segment === segment);
-    return {
-      segment,
-      projectResult: verdict(checks.filter(c => category(c) === 'project')),
-      independentResult: verdict(checks.filter(c => category(c) === 'independent')),
-      checks,
-    };
-  });
+  for (const { checker, segment } of rawChecks) {
+    must(Number.isInteger(segment) && segment >= 0 && segment < segmentCount, `Invalid verification segment: ${segment}`);
+    must(Object.hasOwn(checkers, checker), `Unclassified checker: "${checker}". Add it to src/data/checkers.json.`);
+  }
+  const coverage = deriveCoverage(rawChecks, segmentCount);
 
   const hardwareMap = jsonLines(fetched[`${RUN}/hardware-map.jsonl`].text);
 
@@ -260,8 +246,8 @@ export async function buildEvidenceData() {
     verifications: {
       totalChecks: rawChecks.length,
       uniqueSegments: segmentCount,
-      projectChecksCount: rawChecks.filter(c => category(c) === 'project').length,
-      independentChecksCount: rawChecks.filter(c => category(c) === 'independent').length,
+      projectChecksCount: rawChecks.filter(c => checkers[c.checker] === 'project').length,
+      independentChecksCount: rawChecks.filter(c => checkers[c.checker] === 'independent').length,
       coverage,
       rawChecks,
     },

@@ -60,7 +60,7 @@ frontend/
 ├── src/
 │   ├── components/  # React components (Hero, HowItWorks, Results, TrainingHistory, CheckLadder, etc.)
 │   ├── content/     # copy.ts (static text) and claims.ts (sentences worked out from the evidence)
-│   ├── data/        # contracts.ts, facts.ts (results and counts), validate.ts, sha256.ts, checkers.json
+│   ├── data/        # contracts.ts, coverage.mjs (shared with the fetch script), facts.ts, validate.ts, sha256.ts, checkers.json
 │   └── styles/      # tokens.css (color tokens and ratios) and base.css (typography and layouts)
 └── tests/
     ├── browser/     # Playwright + axe-core accessibility and interaction test suite
