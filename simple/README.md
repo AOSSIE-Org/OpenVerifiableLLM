@@ -43,6 +43,16 @@ instead of a base; the recorded control and state digests must still match exact
 control-document pool. Invalid counts fail before model loading; evaluation never
 silently reduces the requested sample size.
 
+`loo_eval.py` also checks provenance before evaluating: it reads both the original and fork chains,
+verifies the recipe and prepared-data hashes, hashes `wikipedia/documents.jsonl`, `tokens.u16` and
+`mask.u8` against the table in `wikipedia/stream.json`, proves that the fork extends the original chain
+at its recorded boundary (comparing entries as the JSON the links hash), checks that the original was
+never forked and that the fork's base keeps exactly the fork entry's exclusions, so every control
+document was trained by both models, and compares the model files with the hashes in the chains. Any mismatch stops
+the comparison before the first loss is computed. The output's `provenance` field lists what was checked
+and what was not: the tokenizer is recorded in neither the chain nor `stream.json`, and the anchor,
+timestamps and training steps are left to `ovl.py verify`.
+
 `loo_eval.py --prompt` sets the completions of the base models and `--chat-prompt`
 the question asked to the conversation models. Both default to prompts about the
 removed 3I/ATLAS articles, so pass your own when a fork removes other pages.
@@ -72,10 +82,10 @@ it mostly changes other layers.
 | [`fetch.sh`](fetch.sh) | Parallel ranged downloads from the release dataset; sourced by the other scripts |
 | [`rebuild_prep.sh`](rebuild_prep.sh) | Rebuilds the prepared token streams from the raw Wikipedia dump and compares them with the published `preparation.json` |
 | [`hwmap_check.sh`](hwmap_check.sh) | Recomputes one short published segment (32→33) on whatever GPU it runs on and reports MATCH or MISMATCH |
-| [`loo_eval.py`](loo_eval.py) | Compares an original run with a fork that removed documents: loss on the removed text against control articles |
+| [`loo_eval.py`](loo_eval.py) | Compares an original run with a fork that removed documents: loss on the removed text against control articles, after checking both chains, the recipe and prepared data, the fork's inherited prefix, and the model hashes |
 | [`bench_sizes.py`](bench_sizes.py) | Times the deterministic training step for several model sizes and prints the cost of training plus a full check |
 | [`review_ckpt.py`](review_ckpt.py) | Inspects checkpoints before publication: exact hashes, zip members, restricted load, allowed strings |
-| [`proof.py`](proof.py) | Maps a Wikipedia article's target interval in `documents.jsonl` to overlapping segments (or recorded exclusion ranges) in a supplied `chain.jsonl`, checked against entry 0's `stream.json` commitment |
+| [`proof.py`](proof.py) | Maps a Wikipedia article's target interval in `documents.jsonl` to overlapping segments (or recorded exclusion ranges) in a supplied `chain.jsonl`, checked against entry 0's `stream.json` commitment and against `anchor.json` and its timestamps, as `verify` does |
 | [`export_safetensors.py`](export_safetensors.py) | Exports a released model to safetensors with every weight unchanged; `verify --weights` accepts the result |
 | [`export_gguf.py`](export_gguf.py), [`Modelfile`](Modelfile) | Export a released model to GGUF for llama.cpp and Ollama, and the Ollama build file with the training chat format |
 
