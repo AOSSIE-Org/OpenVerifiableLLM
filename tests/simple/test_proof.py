@@ -12,6 +12,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+import io
+from contextlib import redirect_stderr
+from unittest import mock
+
 
 # Add repo root to path
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -385,27 +389,46 @@ class TestMembershipProof(unittest.TestCase):
         self.assertEqual(proof_obj["article"]["targets"]["end"], 0)
 
     def test_main_malformed_row_exits_nonzero(self):
-        import io
-        from contextlib import redirect_stderr
-        from unittest import mock
-
+        bad_doc = {
+            "identity": [
+                "859cf6cc1d13007d165025247cacaf463ff8a4ad700b19e476f7626e24169116",
+                "12",
+                "1372193622",
+            ],
+            "target_start": -1,
+            "targets": 100,
+        }
         bad_docs = self.wiki_dir / "documents.jsonl"
-        bad_docs.write_text(
-            json.dumps(
-                {
-                    "identity": [
-                        "859cf6cc1d13007d165025247cacaf463ff8a4ad700b19e476f7626e24169116",
-                        "12",
-                        "1372193622",
-                    ],
-                    "target_start": -1,
-                    "targets": 100,
-                }
-            )
-            + "\n",
-            encoding="utf-8",
+        bad_content = json.dumps(bad_doc) + "\n"
+        bad_docs.write_text(bad_content, encoding="utf-8")
+
+        stream_path = self.wiki_dir / "stream.json"
+        stream_data = json.loads(stream_path.read_text(encoding="utf-8"))
+        stream_data["documents"] = 1
+        stream_data["files"][0]["bytes"] = len(bad_content.encode("utf-8"))
+        stream_data["files"][0]["sha256"] = hashlib.sha256(
+            bad_content.encode("utf-8")
+        ).hexdigest()
+        stream_bytes = json.dumps(stream_data).encode("utf-8")
+        stream_path.write_bytes(stream_bytes)
+
+        chain_entry_0 = dict(self.chain[0])
+        chain_entry_0["data"] = {
+            **chain_entry_0["data"],
+            "wikipedia": hashlib.sha256(stream_bytes).hexdigest(),
+        }
+        chain_lines = [json.dumps(chain_entry_0, sort_keys=True)]
+        for i in range(1, len(self.chain)):
+            entry = dict(self.chain[i])
+            entry["previous"] = hashlib.sha256(
+                json.dumps(
+                    chain_entry_0 if i == 1 else self.chain[i - 1], sort_keys=True
+                ).encode()
+            ).hexdigest()
+            chain_lines.append(json.dumps(entry, sort_keys=True))
+        (self.run_dir / "chain.jsonl").write_text(
+            "\n".join(chain_lines) + "\n", encoding="utf-8"
         )
-        out_path = self.root / "proofs.jsonl"
 
         stderr_buf = io.StringIO()
         argv = [
@@ -414,16 +437,17 @@ class TestMembershipProof(unittest.TestCase):
             str(self.run_dir),
             "--data",
             str(self.data_dir),
-            "--page-id",
+            "--article",
             "12",
-            "--out",
-            str(out_path),
         ]
         with mock.patch("sys.argv", argv), redirect_stderr(stderr_buf):
             with self.assertRaises(SystemExit) as ctx:
                 mp.main()
 
+        err_output = stderr_buf.getvalue()
         self.assertNotEqual(ctx.exception.code, 0)
+        self.assertIn("invalid proof input", err_output)
+        self.assertIn("target_start", err_output)
 
 if __name__ == "__main__":
     unittest.main()
