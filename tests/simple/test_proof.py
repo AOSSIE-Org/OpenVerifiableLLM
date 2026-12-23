@@ -859,7 +859,179 @@ class TestMembershipProof(unittest.TestCase):
         ]
         res_v = subprocess.run(cmd_verify, capture_output=True, text=True, check=True)
         self.assertIn("proof PASS: article 12 (trained) verified", res_v.stdout)
+        self.assertIn("supplied chain only (--no-anchor)", res_v.stdout)
+        self.assertIn("page_id->targets unchecked without --data", res_v.stdout)
         self.assertIn("proof PASS: article 39 (trained) verified", res_v.stdout)
+
+
+class BatchLookupTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data_dir = Path(self.tmp.name) / "data"
+        self.wiki_dir = self.data_dir / "wikipedia"
+        self.wiki_dir.mkdir(parents=True)
+        self.docs = [
+            {"identity": ["h1", "12", "r1"], "target_start": 0, "targets": 100},
+            {"identity": ["h2", "39", "r2"], "target_start": 100, "targets": 200},
+            {"identity": ["h3", "99", "r3"], "target_start": 300, "targets": 150},
+        ]
+        (self.wiki_dir / "documents.jsonl").write_text(
+            "\n".join(json.dumps(d) for d in self.docs) + "\n", encoding="utf-8"
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_parse_article_args_and_find_articles_single_pass(self):
+        ids = mp.parse_article_args(["12, 39", "12", "99"])
+        self.assertEqual(ids, ["12", "39", "99"])
+        found = mp.find_articles(self.data_dir, set(ids) | {"missing"})
+        self.assertEqual(set(found.keys()), {"12", "39", "99"})
+        self.assertEqual(found["39"]["target_start"], 100)
+
+
+class OfflineProofVerificationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.data_dir = self.root / "data"
+        self.run_dir = self.root / "run"
+        self.wiki_dir = self.data_dir / "wikipedia"
+        self.wiki_dir.mkdir(parents=True)
+        self.run_dir.mkdir(parents=True)
+
+        self.docs = [
+            {"identity": ["a" * 64, "12", "101"], "offset": 0, "target_start": 0, "targets": 9037, "tokens": 9037},
+            {"identity": ["b" * 64, "39", "102"], "offset": 9037, "target_start": 9037, "targets": 5721, "tokens": 5721},
+            {"identity": ["c" * 64, "555", "103"], "offset": 274560500, "target_start": 274560500, "targets": 272754000, "tokens": 272754000},
+        ]
+        doc_bytes = ("\n".join(json.dumps(d) for d in self.docs) + "\n").encode("utf-8")
+        (self.wiki_dir / "documents.jsonl").write_bytes(doc_bytes)
+        doc_hash = hashlib.sha256(doc_bytes).hexdigest()
+        stream_bytes = json.dumps({
+            "documents": len(self.docs),
+            "files": [{"bytes": len(doc_bytes), "path": "documents.jsonl", "sha256": doc_hash}],
+            "phase": "wikipedia",
+        }).encode("utf-8")
+        (self.wiki_dir / "stream.json").write_bytes(stream_bytes)
+        self.stream_hash = hashlib.sha256(stream_bytes).hexdigest()
+
+        cursors = [0, 274561003, 547313827, 800000000]
+        self.chain = []
+        for idx, cursor in enumerate(cursors):
+            entry = {
+                "index": idx,
+                "kind": "initial" if idx == 0 else "progress",
+                "control": {"phase": "wikipedia", "cursor": cursor},
+                "state": f"{idx + 1:064x}",
+                "model": f"{idx + 10:064x}",
+                "previous": link(self.chain[-1]) if idx else None,
+            }
+            if idx == 0:
+                entry["data"] = {"wikipedia": self.stream_hash}
+            self.chain.append(entry)
+        (self.run_dir / "chain.jsonl").write_text(
+            "\n".join(json.dumps(e, sort_keys=True) for e in self.chain) + "\n", encoding="utf-8"
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_article_spanning_two_boundaries_requires_complete_segment_list(self):
+        doc_span = self.docs[2]
+        proof = mp.build_membership_proof(doc_span, self.chain, True, self.stream_hash)
+        self.assertEqual(proof["segments"], [0, 1, 2])
+        self.assertEqual(
+            [s["article_overlap_targets"] for s in proof["segment_details"]],
+            [[274560500, 274561003], [274561003, 547313827], [547313827, 547314500]],
+        )
+
+        docs_map = {str(d["identity"][1]): d for d in self.docs}
+        ok, _ = mp.verify_proof(proof, self.chain, docs=docs_map)
+        self.assertTrue(ok)
+
+        for drop_idx in (0, 1, 2):
+            with self.subTest(dropped=drop_idx):
+                incomplete = json.loads(json.dumps(proof))
+                incomplete["segment_details"].pop(drop_idx)
+                ok_bad, msg = mp.verify_proof(incomplete, self.chain, docs=docs_map)
+                self.assertFalse(ok_bad)
+                self.assertIn("segment_details length", msg)
+
+                also_dropped = json.loads(json.dumps(incomplete))
+                also_dropped["segments"].pop(drop_idx)
+                ok_bad2, msg2 = mp.verify_proof(also_dropped, self.chain, docs=docs_map)
+                self.assertFalse(ok_bad2)
+                self.assertIn("do not match expected chain segments", msg2)
+
+    def test_rejects_false_unreached_and_late_exclusion(self):
+        forged_unreached = {
+            "article": {"page_id": "12", "targets": {"start": 0, "end": 9037, "count": 9037}},
+            "membership_status": "unreached",
+            "data_provenance": {"bound_to_chain": True, "stream_genesis_hash": self.stream_hash},
+            "segments": [],
+            "segment_details": [],
+        }
+        ok, msg = mp.verify_proof(forged_unreached, self.chain)
+        self.assertFalse(ok)
+        self.assertIn("overlaps segments", msg)
+
+        late_chain = [dict(e) for e in self.chain]
+        late_chain[2] = {
+            **late_chain[2],
+            "kind": "fork",
+            "control": {"phase": "wikipedia", "cursor": 547313827, "exclude": {"wikipedia": [[0, 9037]]}},
+        }
+        forged_excl = {
+            "article": {"page_id": "12", "targets": {"start": 0, "end": 9037, "count": 9037}},
+            "membership_status": "excluded",
+            "data_provenance": {"bound_to_chain": True, "stream_genesis_hash": self.stream_hash},
+            "segments": [],
+            "segment_details": [],
+            "exclusion_proof": {"at_boundary": 2, "excluded_range": [0, 9037], "fork_entry_state": late_chain[2]["state"]},
+        }
+        ok_excl, msg_excl = mp.verify_proof(forged_excl, late_chain)
+        self.assertFalse(ok_excl)
+        self.assertIn("already past the start", msg_excl)
+
+    def test_data_binding_rejects_swapped_page_id_and_cli_reports_trust_scope(self):
+        proof = mp.build_membership_proof(self.docs[0], self.chain, True, self.stream_hash)
+        swapped = json.loads(json.dumps(proof))
+        swapped["article"]["page_id"] = "39"
+
+        ok_no_docs, _ = mp.verify_proof(swapped, self.chain)
+        self.assertTrue(ok_no_docs)
+
+        docs_map = {str(d["identity"][1]): d for d in self.docs}
+        ok_with_docs, msg = mp.verify_proof(swapped, self.chain, docs=docs_map)
+        self.assertFalse(ok_with_docs)
+        self.assertIn("differs from documents.jsonl", msg)
+
+        proof_path = self.root / "proof.json"
+        proof_path.write_text(json.dumps(proof), encoding="utf-8")
+
+        res_unanchored = subprocess.run(
+            [sys.executable, str(ROOT / "simple" / "proof.py"),
+             "--run", str(self.run_dir), "--no-anchor", "--verify", str(proof_path)],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertIn("supplied chain only (--no-anchor)", res_unanchored.stdout)
+        self.assertIn("page_id->targets unchecked without --data", res_unanchored.stdout)
+
+        anchor_path = self.run_dir / "anchor.json"
+        anchor_path.write_text(json.dumps({
+            "chain_entries": len(self.chain),
+            "chain_head_sha256": link(self.chain[-1]),
+        }), encoding="utf-8")
+
+        res_anchored = subprocess.run(
+            [sys.executable, str(ROOT / "simple" / "proof.py"),
+             "--run", str(self.run_dir), "--data", str(self.data_dir),
+             "--no-timestamps", "--verify", str(proof_path)],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertIn(f"release anchor {anchor_path}", res_anchored.stdout)
+        self.assertIn("page_id bound to --data", res_anchored.stdout)
 
 
 if __name__ == "__main__":
