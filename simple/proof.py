@@ -5,17 +5,29 @@ trained on it, or proves that an exclusion fork never saw it, tied to the
 cryptographic chain commitments.
 
 Usage:
-    python simple/proof.py --data PREP --run RUN --article 12
+    python simple/proof.py --data PREP --run RUN --article 12 > proof-12.json
+    python simple/proof.py --data PREP --run RUN --article 12 --anchor ANCHOR.json
+    python simple/proof.py --data PREP --run RUN --article 12 --no-anchor   # run with no anchor yet
+
+Before proving anything, the chain is compared with RUN/anchor.json (or --anchor) and the
+anchor's RFC 3161 timestamps, the same check as `ovl.py verify`. The proof JSON goes to stdout and
+the progress lines to stderr, so stdout can be redirected to a file.
+
+--no-anchor only allows a run that has no anchor.json yet: the proof's "anchor" is then null and a
+warning is printed. If RUN/anchor.json exists, it is still checked, as in verify, so --no-anchor
+cannot be used to skip a mismatching anchor. --no-timestamps skips only the timestamp check, and
+the proof's "anchor.timestamps" is then null. See docs/verify.md for an example proof.
 """
 
 import argparse
 import hashlib
 import json
+import shlex
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ovl import read_chain
+from ovl import check_anchor, read_chain
 
 
 def find_article(data_dir, article_id):
@@ -105,7 +117,7 @@ def _require_int_field(doc, field):
     return val
 
 
-def build_membership_proof(doc, chain, data_bound, data_hash):
+def build_membership_proof(doc, chain, data_bound, data_hash, verify_flags=""):
     target_start = _require_int_field(doc, "target_start")
     target_count = _require_int_field(doc, "targets")
     if target_start < 0:
@@ -168,7 +180,7 @@ def build_membership_proof(doc, chain, data_bound, data_hash):
                     "article_overlap_targets": [overlap_start, overlap_end],
                     "boundary_start_state": chain[k].get("state"),
                     "boundary_end_state": chain[k + 1].get("state"),
-                    "verify_cmd": f"python simple/ovl.py verify --data PREP --run RUN --segment {k}",
+                    "verify_cmd": f"python simple/ovl.py verify --data PREP --run RUN --segment {k}{verify_flags}",
                 }
             )
 
@@ -216,9 +228,29 @@ def main():
     p.add_argument(
         "--article", required=True, help="Wikipedia page ID (e.g. 12)"
     )
+    anchored = p.add_mutually_exclusive_group()
+    anchored.add_argument(
+        "--anchor", help="Anchor file to compare the chain with (default: RUN/anchor.json)"
+    )
+    anchored.add_argument(
+        "--no-anchor",
+        action="store_true",
+        help="Allow a run with no anchor.json yet (an existing RUN/anchor.json is still checked)",
+    )
+    p.add_argument(
+        "--no-timestamps",
+        action="store_true",
+        help="Skip the anchor's RFC 3161 timestamp check",
+    )
     a = p.parse_args()
 
     chain = read_chain(a.run)
+    # The links in chain.jsonl only show that the entries follow each other. Anyone can rewrite
+    # them, so tie the chain to its timestamped anchor before proving anything from it, as verify does.
+    # Progress lines go to stderr so stdout stays the proof JSON.
+    anchor = check_anchor(
+        a.run, chain, a.anchor, a.no_anchor, a.no_timestamps, out=sys.stderr
+    )
     doc = find_article(a.data, a.article)
     if not doc:
         sys.exit(
@@ -228,11 +260,26 @@ def main():
     bound, data_hash = verify_data_commitment(a.data, chain[0])
     if not bound:
         sys.exit(f"data commitment check failed: {data_hash}")
+    # Each segment's verify command checks the anchor the same way as this proof did.
+    # --anchor=FILE, not --anchor FILE, so that a file name starting with "-" is not read as an option.
+    verify_flags = f" --anchor={shlex.quote(a.anchor)}" if a.anchor else " --no-anchor" if anchor is None else ""
+    if a.no_timestamps and anchor is not None:  # with no anchor there are no timestamps to skip
+        verify_flags += " --no-timestamps"
     try:
-        proof = build_membership_proof(doc, chain, bound, data_hash)
+        proof = build_membership_proof(doc, chain, bound, data_hash, verify_flags)
     except ValueError as err:
         sys.exit(f"invalid proof input: {err}")
-   
+    # What the proof is tied to: the anchored chain head, or null with --no-anchor.
+    proof["anchor"] = None
+    if anchor:
+        proof["anchor"] = {
+            "path": anchor["anchor"],
+            "chain_entries": len(chain),
+            "chain_head_sha256": hashlib.sha256(
+                json.dumps(chain[-1], sort_keys=True).encode()
+            ).hexdigest(),
+            "timestamps": anchor["timestamps"],
+        }
 
     print(json.dumps(proof, indent=2, ensure_ascii=False))
 
