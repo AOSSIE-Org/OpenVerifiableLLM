@@ -169,6 +169,38 @@ class FollowScriptTests(unittest.TestCase):
         after = [json.loads(l) for l in (self.mirror / "chain.jsonl").read_text(encoding="utf-8").splitlines()]
         self.assertEqual(after, chain)
 
+    def test_corrupt_chain_interrupted_between_replacements_recovers_on_restart(self):
+        chain = _make_chain(2)
+        corrupt_text = '{"index": 0'
+        (self.mirror / "chain.jsonl").write_text(corrupt_text, encoding="utf-8")
+        (self.mirror / "chain.tmp").write_text(
+            "".join(json.dumps(e, sort_keys=True) + "\n" for e in chain) + '{"index": 2',
+            encoding="utf-8",
+        )
+
+        real_replace = os.replace
+        calls = []
+
+        def interrupt_on_second_replace(src, dst):
+            calls.append((Path(src).name, Path(dst).name))
+            if len(calls) == 1:
+                return real_replace(src, dst)
+            raise RuntimeError("interrupted before installing chain.jsonl")
+
+        with mock.patch("os.replace", side_effect=interrupt_on_second_replace):
+            with self.assertRaisesRegex(RuntimeError, "interrupted before installing chain.jsonl"):
+                self._run_sync()
+
+        self.assertEqual(calls, [("chain.jsonl", "chain.jsonl.corrupt"), ("chain.part", "chain.jsonl")])
+        self.assertFalse((self.mirror / "chain.jsonl").exists())
+        self.assertEqual((self.mirror / "chain.jsonl.corrupt").read_text(encoding="utf-8"), corrupt_text)
+        self.assertTrue((self.mirror / "chain.part").is_file())
+
+        self._run_sync()
+        self.assertEqual((self.mirror / "chain.jsonl.corrupt").read_text(encoding="utf-8"), corrupt_text)
+        after = [json.loads(l) for l in (self.mirror / "chain.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(after, chain)
+
     def _prepare_shell_workspace(self, work, chain, rsync_script="exit 0\n"):
         prep = work / "hf" / "prepared" / PREP_ID
         for rel in PREP_FILES:
@@ -334,6 +366,69 @@ fi
         res_retry = self._run_follow_shell(work_tamper, stub_t, extra_bin)
         self.assertEqual(res_retry.returncode, 0, res_retry.stderr + res_retry.stdout)
         self.assertEqual((mirror_t / "conversation-model.pt").read_bytes(), b"valid-final")
+
+    def test_shell_restart_after_corrupt_chain_interruption_ignores_incomplete_trailing_line(self):
+        bash, extra_bin = _find_posix_bash()
+        if not bash:
+            self.skipTest("POSIX bash required")
+
+        work = Path(self.tmp.name) / "work_restart"
+        chain = self._make_release_chain()
+        mirror, stub_bin, chain_text = self._prepare_shell_workspace(work, chain)
+        (mirror / "base-model.pt").write_bytes(b"valid-base")
+        (mirror / "conversation-model.pt").write_bytes(b"valid-final")
+
+        corrupt_text = '{"index": 0'
+        poll1_remote = "".join(json.dumps(e, sort_keys=True) + "\n" for e in chain[:2]) + '{"index": 2, "kind": "final"'
+        (mirror / "chain.jsonl").write_text(corrupt_text, encoding="utf-8")
+        (mirror / "chain.tmp").write_text(poll1_remote, encoding="utf-8")
+
+        real_replace = os.replace
+        calls = []
+
+        def interrupt_on_second_replace(src, dst):
+            calls.append((Path(src).name, Path(dst).name))
+            if len(calls) == 1:
+                return real_replace(src, dst)
+            raise RuntimeError("interrupted before installing chain.jsonl")
+
+        with mock.patch("os.replace", side_effect=interrupt_on_second_replace), \
+             mock.patch.object(sys, "argv", ["sync.py", str(mirror)]), \
+             contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(RuntimeError, "interrupted before installing chain.jsonl"):
+                exec(compile(self.script, str(FOLLOW_SH), "exec"), {"__name__": "__main__"})
+
+        self.assertFalse((mirror / "chain.jsonl").exists())
+        self.assertEqual((mirror / "chain.jsonl.corrupt").read_text(encoding="utf-8"), corrupt_text)
+        (mirror / "chain.part").write_text('{"index": 99', encoding="utf-8")
+
+        remote_chain = work / "remote_chain.jsonl"
+        remote_chain.write_text(poll1_remote, encoding="utf-8")
+        slept_flag = work / "slept"
+        full_remote = work / "full_remote_chain.jsonl"
+        full_remote.write_text(chain_text + '{"index": 3, "kind": "progress"', encoding="utf-8")
+        _write_stub(
+            stub_bin,
+            "sleep",
+            f"""
+if [ -f "{slept_flag.as_posix()}" ]; then
+  echo "unexpected second sleep $*" >&2
+  exit 99
+fi
+touch "{slept_flag.as_posix()}"
+cp "{full_remote.as_posix()}" "{remote_chain.as_posix()}"
+exit 0
+""",
+        )
+
+        res = self._run_follow_shell(work, stub_bin, extra_bin)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertTrue(slept_flag.is_file())
+        self.assertEqual((mirror / "chain.jsonl.corrupt").read_text(encoding="utf-8"), corrupt_text)
+        self.assertEqual((mirror / "chain.jsonl").read_text(encoding="utf-8"), chain_text)
+        self.assertEqual((work / "segments.txt").read_text(encoding="utf-8").splitlines(), ["0 MATCH", "1 MATCH"])
+        self.assertIn("all 2 segments checked: 2 MATCH, 0 MISMATCH", res.stdout)
+        self.assertNotIn("segment 2->3", res.stdout + (work / "follow.log").read_text(encoding="utf-8"))
 
     def test_shell_syntax_on_posix(self):
         bash, _ = _find_posix_bash()
