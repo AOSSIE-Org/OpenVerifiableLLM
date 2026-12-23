@@ -173,7 +173,7 @@ class CheckerPodTests(unittest.TestCase):
         self.assertIn("anchor: FreeTSA timestamp OK", out)
         self.assertIn("OVL check PASS: segment 0 MATCH | anchor MATCH, timestamp OK", out)
 
-    def _run_checker_pod_shell(self, stub_verify_body, pre_existing_records=1):
+    def _run_checker_pod_shell(self, stub_verify_body, pre_existing_records=1, pre_existing_verif=None):
         bash, extra_bin = _find_posix_bash()
         if not bash:
             self.skipTest("POSIX bash required")
@@ -189,9 +189,19 @@ class CheckerPodTests(unittest.TestCase):
             "".join(json.dumps(e, sort_keys=True) + "\n" for e in self.chain),
             encoding="utf-8",
         )
-        if pre_existing_records:
+        if isinstance(pre_existing_records, list):
+            (hf_run / "local-verifications.jsonl").write_text(
+                "".join(json.dumps(rec) + "\n" for rec in pre_existing_records),
+                encoding="utf-8",
+            )
+        elif pre_existing_records:
             (hf_run / "local-verifications.jsonl").write_text(
                 "".join(json.dumps(self.pass_record) + "\n" for _ in range(pre_existing_records)),
+                encoding="utf-8",
+            )
+        if pre_existing_verif:
+            (hf_run / "verifications.jsonl").write_text(
+                "".join(json.dumps(rec) + "\n" for rec in pre_existing_verif),
                 encoding="utf-8",
             )
         (pub_run / "anchor.json").write_bytes((self.pub_dir / "anchor.json").read_bytes())
@@ -296,6 +306,46 @@ exec "$REAL_PYTHON" "$@"
         combined = res.stdout + res.stderr
         self.assertIn("OVL check FAIL:", combined)
         self.assertNotIn("OVL check PASS:", combined)
+
+    def test_both_report_files_exist_only_verifications_grows(self):
+        stale_pass = self.pass_record
+        stale_fail = {**self.pass_record, "result": "FAIL", "checks": [{"segment": [0, 1], "match": False}]}
+        new_fail = {**self.pass_record, "result": "FAIL", "checks": [{"segment": [1, 2], "match": False}]}
+        new_pass = {**self.pass_record, "result": "PASS", "checks": [{"segment": [2, 3], "match": True}]}
+
+        (self.run_dir / "local-verifications.jsonl").write_text(
+            json.dumps(stale_pass) + "\n", encoding="utf-8"
+        )
+        (self.run_dir / "verifications.jsonl").write_text(
+            json.dumps(stale_pass) + "\n" + json.dumps(new_fail) + "\n", encoding="utf-8"
+        )
+        code, out = self._exec_report(verify_rc=0, before_local=1, before_verif=1, digi_ok=True, free_ok=True)
+        self.assertEqual(code, 1)
+        self.assertIn("OVL check FAIL: segment 1 MISMATCH", out)
+        self.assertNotIn("segment 0", out)
+
+        (self.run_dir / "local-verifications.jsonl").write_text(
+            json.dumps(stale_fail) + "\n", encoding="utf-8"
+        )
+        (self.run_dir / "verifications.jsonl").write_text(
+            json.dumps(stale_fail) + "\n" + json.dumps(new_pass) + "\n", encoding="utf-8"
+        )
+        code_ok, out_ok = self._exec_report(verify_rc=0, before_local=1, before_verif=1, digi_ok=True, free_ok=True)
+        self.assertEqual(code_ok, 0)
+        self.assertIn("OVL check PASS: segment 2 MATCH", out_ok)
+        self.assertNotIn("segment 0", out_ok)
+
+    def test_shell_both_report_files_exist_only_verifications_grows(self):
+        new_fail = json.dumps({**self.pass_record, "result": "FAIL", "checks": [{"segment": [1, 2], "match": False}]})
+        _, res = self._run_checker_pod_shell(
+            f'printf \'%s\\n\' \'{new_fail}\' >> "$WORK/hf/$RUN_PATH/verifications.jsonl"\nexit 0\n',
+            pre_existing_records=[self.pass_record],
+            pre_existing_verif=[self.pass_record],
+        )
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("OVL check FAIL: segment 1 MISMATCH", res.stdout)
+        self.assertNotIn("segment 0", res.stdout)
+        self.assertNotIn("OVL check PASS", res.stdout)
 
     def test_shell_syntax_on_posix(self):
         bash, _ = _find_posix_bash()
