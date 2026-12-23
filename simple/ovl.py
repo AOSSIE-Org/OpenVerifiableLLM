@@ -445,7 +445,7 @@ def read_chain(run):
     if not chain:
         sys.exit(f"{path} has no chain entries")
     for i, e in enumerate(chain):
-        want = hashlib.sha256(json.dumps(chain[i - 1], sort_keys=True).encode()).hexdigest() if i else None
+        want = stamp.entry_hash(chain[i - 1]) if i else None
         if e["index"] != i or e["previous"] != want:
             sys.exit(f"chain link broken at entry {i}")
     return chain
@@ -469,18 +469,25 @@ def _atomic_torch_save(obj, path, tmp_name=None):
     _atomic_replace(path, lambda tmp: torch.save(obj, tmp), tmp_name=tmp_name)
 
 
-def check_recipe_and_data(chain, data):
-    """Stop unless this ovl.py's RECIPE and the prepared data are the ones entry 0 recorded."""
-    recipe = hashlib.sha256(json.dumps(RECIPE, sort_keys=True).encode()).hexdigest()
-    if chain[0].get("recipe") not in (None, recipe):
-        sys.exit("this ovl.py's RECIPE differs from the one the chain was trained with; use ovl.py from the release's tag")
-    stream_hashes = {}
+def recipe_digest():
+    return hashlib.sha256(json.dumps(RECIPE, sort_keys=True).encode()).hexdigest()
+
+
+def stream_hashes(data):
+    hashes = {}
     for phase in ("wikipedia", "conversation"):
         manifest = Path(data) / phase / "stream.json"
         if not manifest.is_file():
             sys.exit(f"{data} is not a prepared data directory: {phase}/stream.json not found")
-        stream_hashes[phase] = hashlib.sha256(manifest.read_bytes()).hexdigest()
-    if chain[0]["data"] != stream_hashes:
+        hashes[phase] = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    return hashes
+
+
+def check_recipe_and_data(chain, data):
+    """Stop unless this ovl.py's RECIPE and the prepared data are the ones entry 0 recorded."""
+    if chain[0].get("recipe") not in (None, recipe_digest()):
+        sys.exit("this ovl.py's RECIPE differs from the one the chain was trained with; use ovl.py from the release's tag")
+    if stream_hashes(data) != chain[0]["data"]:
         sys.exit("prepared data differs from the data the chain trained on (the stream.json hashes in entry 0)")
 
 
@@ -542,13 +549,12 @@ def _run_train(a, out):
     def boundary(kind, ctl, o):
         entry = {"index": len(chain), "kind": kind, "control": ctl, "state": state_digest(model, o),
                  "model": model_digest(model.state_dict()),
-                 "previous": hashlib.sha256(json.dumps(chain[-1], sort_keys=True).encode()).hexdigest() if chain else None,
+                 "previous": stamp.entry_hash(chain[-1]) if chain else None,
                  "time": time.time()}
         if kind == "initial":
             entry["environment"] = environment()
-            entry["recipe"] = hashlib.sha256(json.dumps(RECIPE, sort_keys=True).encode()).hexdigest()
-            entry["data"] = {p: hashlib.sha256((Path(a.data) / p / "stream.json").read_bytes()).hexdigest()
-                             for p in ("wikipedia", "conversation")}
+            entry["recipe"] = recipe_digest()
+            entry["data"] = stream_hashes(a.data)
         # Every boundary checkpoint is kept: each one is the start of a verifiable segment.
         # Checkpoint first, then the chain entry, so a crash between them is harmless.
         _atomic_torch_save(
@@ -610,7 +616,7 @@ def cmd_fork(a):
     ctl = {**start, "exclude": {"wikipedia": sorted(ranges)}}
     torch.save({**ck, "control": ctl}, out / f"ckpt-{k + 1:05d}.pt")
     entry = {"index": k + 1, "kind": "fork", "control": ctl, "state": chain[k]["state"], "model": chain[k]["model"],
-             "previous": hashlib.sha256(json.dumps(chain[k], sort_keys=True).encode()).hexdigest(),
+             "previous": stamp.entry_hash(chain[k]),
              "time": time.time(), "fork": {"from_entry": k, "documents": sorted(docs)}}
     (out / "chain.jsonl").write_text("\n".join(lines + [json.dumps(entry, sort_keys=True)]) + "\n", encoding="utf-8")
 
@@ -764,7 +770,7 @@ def check_anchor(run, chain, anchor=None, no_anchor=False, no_timestamps=False, 
             want = None
         if not isinstance(want, dict) or not {"chain_entries", "chain_head_sha256"} <= want.keys():
             sys.exit(f"{path} is not an anchor file: it needs chain_entries and chain_head_sha256")
-        head = hashlib.sha256(json.dumps(chain[-1], sort_keys=True).encode()).hexdigest()
+        head = stamp.entry_hash(chain[-1])
         if (len(chain), head) != (want["chain_entries"], want["chain_head_sha256"]):
             sys.exit(f"chain head differs from {path}: {len(chain)} entries, head {head}")
         print(f"anchor {path}: chain head MATCH ({len(chain)} entries)", file=out, flush=True)
@@ -809,9 +815,11 @@ def cmd_verify(a):
         sd = load_weights(a.weights)
         digest = model_digest(sd)  # hash once, not once per chain entry
         hit = [e["index"] for e in chain if e["model"] == digest]
-        ok = released(chain, hit) is not None
+        entry = released(chain, hit)
+        ok = entry is not None
         print(f"weights {a.weights}: {weights_verdict(chain, hit, ok)}", flush=True)
-        entry = released(chain, hit) if ok else hit[-1] if hit else None
+        if not ok and hit:
+            entry = hit[-1]
         report["checks"].append({"weights": str(a.weights), "chain_entry": entry, "match": ok})
     if a.data:
         model, opt = fresh()  # regenerate the seeded initialization

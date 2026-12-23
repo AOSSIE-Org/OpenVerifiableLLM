@@ -24,10 +24,12 @@ import hashlib
 import json
 import shlex
 import sys
+from itertools import pairwise
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ovl import check_anchor, read_chain
+from stamp import entry_hash
 
 
 def find_article(data_dir, article_id):
@@ -90,11 +92,8 @@ def verify_data_commitment(data_dir, chain_entry_0):
 
         # Chunked stream hashing to avoid loading large documents.jsonl into memory
         doc_file_path = Path(data_dir) / "wikipedia" / "documents.jsonl"
-        h = hashlib.sha256()
         with doc_file_path.open("rb") as f:
-            while chunk := f.read(65536):
-                h.update(chunk)
-        actual_doc_hash = h.hexdigest()
+            actual_doc_hash = hashlib.file_digest(f, "sha256").hexdigest()
 
         if actual_doc_hash != expected_doc_hash:
             return (
@@ -117,87 +116,56 @@ def _require_int_field(doc, field):
     return val
 
 
-def build_membership_proof(doc, chain, data_bound, data_hash, verify_flags=""):
-    target_start = _require_int_field(doc, "target_start")
-    target_count = _require_int_field(doc, "targets")
-    if target_start < 0:
-        raise ValueError(
-            f"document 'target_start' must be non-negative, got {target_start}"
-        )
-    if target_count < 0:
-        raise ValueError(f"document 'targets' must be non-negative, got {target_count}")
-    target_end = target_start + target_count
-
-    # documents.jsonl identity format: [source_sha256, page_id, revision_id]
-    ident = doc.get("identity", [])
-    source_sha256 = str(ident[0]) if len(ident) > 0 else None
-    page_id = str(ident[1]) if len(ident) > 1 else None
-    revision_id = str(ident[2]) if len(ident) > 2 else None
-
-    # Find the Wikipedia phase boundaries
-    segments = []
-    is_excluded = False
-    exclusion_detail = None
-
-    # Scan every entry for exclusions (including if the fork entry is the last entry)
+def _exclusion_proof(chain, target_start, target_end):
+    """Check the first covering exclusion, before later entries carry it forward."""
     for k, entry in enumerate(chain):
         control = entry.get("control", {})
-        exclude_ranges = control.get("exclude", {}).get("wikipedia", [])
-        for ex_start, ex_len in exclude_ranges:
-            if (
-                not is_excluded
-                and ex_start <= target_start
-                and (ex_start + ex_len) >= target_end
-            ):
-                # An exclusion only shows the run never saw the article if it was in force
-                # before the run reached it. `fork` refuses a document trained before the
-                # fork and `verify` checks every excluded range starts at or after the fork
-                # entry's cursor, so do not report "excluded" for a chain that breaks that.
-                cursor = control.get("cursor")
-                if cursor is None:
+        for ex_start, ex_len in control.get("exclude", {}).get("wikipedia", []):
+            if ex_start > target_start or ex_start + ex_len < target_end:
+                continue
+            label = f"chain entry {k} excludes targets [{ex_start}, {ex_start + ex_len})"
+            cursor = control.get("cursor")
+            if cursor is None:
+                sys.exit(
+                    f"{label} but has no cursor, so the chain does not show the exclusion came "
+                    "before the run reached that range"
+                )
+            # Not isinstance: bool is a subclass of int.
+            if type(cursor) is not int:
+                sys.exit(f"{label} but its cursor {cursor!r} is not an integer")
+            if ex_start < cursor:
+                sys.exit(
+                    f"{label} but its cursor {cursor} is already past the start of that range, "
+                    "so the run had trained on part of the article before the exclusion"
+                )
+            # The entry's own cursor is not enough: an earlier entry may already have
+            # trained past ex_start. Conversation cursors restart at 0, so skip them.
+            for j, prior in enumerate(chain[:k]):
+                prior_control = prior.get("control", {})
+                reached = prior_control.get("cursor")
+                if (
+                    prior_control.get("phase") == "wikipedia"
+                    and type(reached) is int
+                    and reached > ex_start
+                ):
                     sys.exit(
-                        f"chain entry {k} excludes targets [{ex_start}, {ex_start + ex_len}) "
-                        "but has no cursor, so the chain does not show the exclusion came "
-                        "before the run reached that range"
+                        f"{label} but chain entry {j} had "
+                        f"already reached cursor {reached}, so the run had trained on "
+                        "part of the article before the exclusion"
                     )
-                # Not isinstance: bool is a subclass of int.
-                if type(cursor) is not int:
-                    sys.exit(
-                        f"chain entry {k} excludes targets [{ex_start}, {ex_start + ex_len}) "
-                        f"but its cursor {cursor!r} is not an integer"
-                    )
-                if ex_start < cursor:
-                    sys.exit(
-                        f"chain entry {k} excludes targets [{ex_start}, {ex_start + ex_len}) "
-                        f"but its cursor {cursor} is already past the start of that range, "
-                        "so the run had trained on part of the article before the exclusion"
-                    )
-                # The entry's own cursor is not enough: an earlier entry may already have
-                # trained past ex_start. Conversation cursors restart at 0, so skip them.
-                for j, prior in enumerate(chain[:k]):
-                    prior_control = prior.get("control", {})
-                    reached = prior_control.get("cursor")
-                    if (
-                        prior_control.get("phase") == "wikipedia"
-                        and type(reached) is int
-                        and reached > ex_start
-                    ):
-                        sys.exit(
-                            f"chain entry {k} excludes targets "
-                            f"[{ex_start}, {ex_start + ex_len}) but chain entry {j} had "
-                            f"already reached cursor {reached}, so the run had trained on "
-                            "part of the article before the exclusion"
-                        )
-                is_excluded = True
-                exclusion_detail = {
-                    "at_boundary": k,
-                    "excluded_range": [ex_start, ex_start + ex_len],
-                    "fork_entry_state": entry.get("state"),
-                }
+            return {
+                "at_boundary": k,
+                "excluded_range": [ex_start, ex_start + ex_len],
+                "fork_entry_state": entry.get("state"),
+            }
+    return None
 
-    for k in range(len(chain) - 1):
-        c_k = chain[k].get("control", {})
-        c_next = chain[k + 1].get("control", {})
+
+def _overlapping_segments(chain, target_start, target_end, verify_flags):
+    segments = []
+    for k, (start, end) in enumerate(pairwise(chain)):
+        c_k = start.get("control", {})
+        c_next = end.get("control", {})
 
         if c_k.get("phase") != "wikipedia":
             continue
@@ -216,13 +184,35 @@ def build_membership_proof(doc, chain, data_bound, data_hash, verify_flags=""):
                     "boundary_end": k + 1,
                     "cursor_interval": [cur_start, cur_end],
                     "article_overlap_targets": [overlap_start, overlap_end],
-                    "boundary_start_state": chain[k].get("state"),
-                    "boundary_end_state": chain[k + 1].get("state"),
+                    "boundary_start_state": start.get("state"),
+                    "boundary_end_state": end.get("state"),
                     "verify_cmd": f"python simple/ovl.py verify --data PREP --run RUN --segment {k}{verify_flags}",
                 }
             )
 
-    status = "excluded" if is_excluded else ("trained" if segments else "unreached")
+    return segments
+
+
+def build_membership_proof(doc, chain, data_bound, data_hash, verify_flags=""):
+    target_start = _require_int_field(doc, "target_start")
+    target_count = _require_int_field(doc, "targets")
+    if target_start < 0:
+        raise ValueError(
+            f"document 'target_start' must be non-negative, got {target_start}"
+        )
+    if target_count < 0:
+        raise ValueError(f"document 'targets' must be non-negative, got {target_count}")
+    target_end = target_start + target_count
+
+    # documents.jsonl identity format: [source_sha256, page_id, revision_id]
+    ident = doc.get("identity", [])
+    source_sha256 = str(ident[0]) if len(ident) > 0 else None
+    page_id = str(ident[1]) if len(ident) > 1 else None
+    revision_id = str(ident[2]) if len(ident) > 2 else None
+
+    exclusion = _exclusion_proof(chain, target_start, target_end)
+    segments = [] if exclusion else _overlapping_segments(chain, target_start, target_end, verify_flags)
+    status = "excluded" if exclusion else ("trained" if segments else "unreached")
 
     proof = {
         "article": {
@@ -241,12 +231,12 @@ def build_membership_proof(doc, chain, data_bound, data_hash, verify_flags=""):
             "bound_to_chain": data_bound,
             "stream_genesis_hash": data_hash,
         },
-        "segments": [] if is_excluded else [s["segment"] for s in segments],
-        "segment_details": [] if is_excluded else segments,
+        "segments": [s["segment"] for s in segments],
+        "segment_details": segments,
     }
 
-    if is_excluded:
-        proof["exclusion_proof"] = exclusion_detail
+    if exclusion:
+        proof["exclusion_proof"] = exclusion
 
     return proof
 
@@ -313,9 +303,7 @@ def main():
         proof["anchor"] = {
             "path": anchor["anchor"],
             "chain_entries": len(chain),
-            "chain_head_sha256": hashlib.sha256(
-                json.dumps(chain[-1], sort_keys=True).encode()
-            ).hexdigest(),
+            "chain_head_sha256": entry_hash(chain[-1]),
             "timestamps": anchor["timestamps"],
         }
 
