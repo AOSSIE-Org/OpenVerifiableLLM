@@ -157,23 +157,29 @@ def _read_tokenizer_json(path, vocab_size, *, tokenizer_sha256=None):
 
 
 def _validate_gguf_metadata(reader, cfg):
+    # Decoding loses integer signedness and float width. Check the GGUF type too.
+    vt = gguf.GGUFValueType
     expected = {
-        "general.architecture": "gpt2",
-        "general.file_type": int(gguf.LlamaFileType.ALL_F32),
-        "gpt2.block_count": cfg["num_layers"],
-        "gpt2.context_length": cfg["max_seq_len"],
-        "gpt2.embedding_length": cfg["embed_dim"],
-        "gpt2.feed_forward_length": 4 * cfg["embed_dim"],
-        "gpt2.attention.head_count": cfg["num_heads"],
-        "gpt2.attention.layer_norm_epsilon": float(np.float32(1e-5)),
-        "tokenizer.ggml.model": "gpt2",
-        "tokenizer.ggml.pre": "gpt-2",
-        "tokenizer.ggml.padding_token_id": 0,
-        "tokenizer.ggml.bos_token_id": 1,
-        "tokenizer.ggml.eos_token_id": 2,
+        "general.architecture": (vt.STRING, "gpt2"),
+        "general.file_type": (vt.UINT32, int(gguf.LlamaFileType.ALL_F32)),
+        "gpt2.block_count": (vt.UINT32, cfg["num_layers"]),
+        "gpt2.context_length": (vt.UINT32, cfg["max_seq_len"]),
+        "gpt2.embedding_length": (vt.UINT32, cfg["embed_dim"]),
+        "gpt2.feed_forward_length": (vt.UINT32, 4 * cfg["embed_dim"]),
+        "gpt2.attention.head_count": (vt.UINT32, cfg["num_heads"]),
+        "gpt2.attention.layer_norm_epsilon": (vt.FLOAT32, float(np.float32(1e-5))),
+        "tokenizer.ggml.model": (vt.STRING, "gpt2"),
+        "tokenizer.ggml.pre": (vt.STRING, "gpt-2"),
+        "tokenizer.ggml.padding_token_id": (vt.UINT32, 0),
+        "tokenizer.ggml.bos_token_id": (vt.UINT32, 1),
+        "tokenizer.ggml.eos_token_id": (vt.UINT32, 2),
     }
-    for key, want in expected.items():
+    for key, (want_type, want) in expected.items():
         got = _read_field(reader, key)
+        types = reader.fields[key].types
+        if types != [want_type]:
+            actual = "/".join(t.name for t in types)
+            raise ValueError(f"GGUF metadata {key} has type {actual}, expected {want_type.name}")
         if type(got) is not type(want) or got != want:
             raise ValueError(f"GGUF metadata {key} is {got!r}, expected {want!r}")
     add_bos = _read_field(reader, "tokenizer.ggml.add_bos_token")
@@ -184,7 +190,7 @@ def _validate_gguf_metadata(reader, cfg):
         raise ValueError("GGUF metadata tokenizer.ggml.tokens does not match model vocabulary size and control tokens")
     token_types = _read_field(reader, "tokenizer.ggml.token_type")
     # FLOAT32 values like 3.0 compare equal to integers but are invalid for llama.cpp.
-    if reader.fields["tokenizer.ggml.token_type"].types != [gguf.GGUFValueType.ARRAY, gguf.GGUFValueType.INT32]:
+    if reader.fields["tokenizer.ggml.token_type"].types != [vt.ARRAY, vt.INT32]:
         raise ValueError("GGUF metadata tokenizer.ggml.token_type must be an INT32 array")
     want_types = [int(gguf.TokenType.CONTROL)] * len(CONTROLS) + [int(gguf.TokenType.NORMAL)] * (cfg["vocab_size"] - len(CONTROLS))
     if token_types != want_types:

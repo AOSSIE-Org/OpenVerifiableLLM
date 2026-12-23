@@ -274,6 +274,37 @@ def test_modified_weight_fails(tmp_path):
     assert rec["checks"][0]["metadata_verified"] is False
 
 
+@pytest.mark.parametrize("method,key", [
+    ("add_file_type", "general.file_type"),
+    ("add_block_count", "gpt2.block_count"),
+    ("add_context_length", "gpt2.context_length"),
+    ("add_embedding_length", "gpt2.embedding_length"),
+    ("add_feed_forward_length", "gpt2.feed_forward_length"),
+    ("add_head_count", "gpt2.attention.head_count"),
+    ("add_pad_token_id", "tokenizer.ggml.padding_token_id"),
+    ("add_bos_token_id", "tokenizer.ggml.bos_token_id"),
+    ("add_eos_token_id", "tokenizer.ggml.eos_token_id"),
+])
+def test_signed_metadata_rejected_even_when_values_match(tmp_path, monkeypatch, method, key):
+    _, conv_sd, _ = make_run(tmp_path)
+    monkeypatch.setattr(gguf.GGUFWriter, method, lambda writer, value: writer.add_int32(key, value))
+    path = write_custom_gguf(tmp_path / "signed.gguf", conv_sd)
+    with pytest.raises(SystemExit, match="UINT32") as exc:
+        run_verify(tmp_path, path, tokenizer=tmp_path / "tokenizer.json")
+    assert key in str(exc.value)
+
+
+def test_float64_epsilon_rejected_even_when_value_matches(tmp_path, monkeypatch):
+    _, conv_sd, _ = make_run(tmp_path)
+    key = "gpt2.attention.layer_norm_epsilon"
+    # Round first so only the storage type differs from the exported FLOAT32.
+    monkeypatch.setattr(gguf.GGUFWriter, "add_layer_norm_eps",
+                        lambda writer, value: writer.add_float64(key, float(np.float32(value))))
+    path = write_custom_gguf(tmp_path / "float64.gguf", conv_sd)
+    with pytest.raises(SystemExit, match="layer_norm_epsilon.*FLOAT32"):
+        run_verify(tmp_path, path, tokenizer=tmp_path / "tokenizer.json")
+
+
 def test_float_token_types_rejected_even_when_values_match(tmp_path, monkeypatch):
     _, conv_sd, _ = make_run(tmp_path)
     monkeypatch.setattr(gguf.GGUFWriter, "add_token_types",
