@@ -1,4 +1,4 @@
-"""Unit and CPU batch-reconstruction interoperability tests for simple/slice_prep.py."""
+"""Unit and #375 interoperability tests for simple/slice_prep.py."""
 
 import hashlib
 import json
@@ -18,12 +18,27 @@ os.environ.setdefault("OVL_TIMESTAMP", "0")
 os.environ.setdefault("OVL_THREADS", "1")
 
 ROOT = Path(__file__).resolve().parents[2]
+SEGMENT_SLICE = ROOT / "simple" / "segment_slice.py"
 sys.path.insert(0, str(ROOT / "simple"))
 import ovl  # noqa: E402
 import slice_prep as sp  # noqa: E402
 
 DOCUMENT_COUNT = 33
 DOC_TOKENS = 512
+CONTEXT, BATCH_SIZE = 512, 32
+
+
+def _make_batch_inputs(windows, tok, mask):
+    cols = np.arange(CONTEXT, dtype=np.int64)
+    a, n, base, prev = (np.array(c, dtype=np.int64) for c in zip(*windows, strict=True))
+    inside = cols < n[:, None]
+    idx = np.where(inside, a[:, None] + cols, a[:, None])
+    y = np.where(inside, tok[idx].astype(np.int64), ovl.PAD)
+    x = np.empty_like(y)
+    x[:, 0] = prev
+    x[:, 1:] = y[:, :-1]
+    x = np.where(inside, x, ovl.PAD)
+    return np.ascontiguousarray(x)
 
 
 class TestSlicePrep(unittest.TestCase):
@@ -38,7 +53,7 @@ class TestSlicePrep(unittest.TestCase):
         self.run_dir.mkdir(parents=True)
         self.out_dir.mkdir(parents=True)
 
-        docs_rows = []
+        self.docs_rows = []
         offset = 0
         for i in range(DOCUMENT_COUNT):
             line = json.dumps(
@@ -51,22 +66,21 @@ class TestSlicePrep(unittest.TestCase):
                 },
                 separators=(",", ":"),
             ) + "\n"
-            docs_rows.append(line)
+            self.docs_rows.append(line)
             offset += DOC_TOKENS
 
         self.docs_file = self.wiki_dir / "documents.jsonl"
-        self.docs_text = "".join(docs_rows)
-        self.docs_file.write_text(self.docs_text, encoding="utf-8", newline="\n")
+        self.docs_file.write_text("".join(self.docs_rows), encoding="utf-8", newline="\n")
         self.doc_byte_offsets = []
         pos = 0
-        for row in docs_rows:
+        for row in self.docs_rows:
             self.doc_byte_offsets.append(pos)
             pos += len(row.encode("utf-8"))
         self.total_doc_bytes = pos
 
         total_tokens = DOCUMENT_COUNT * DOC_TOKENS
         tokens_arr = np.tile(
-            np.append(np.full(DOC_TOKENS - 1, 11, dtype="<u2"), np.array([sp.EOS], dtype="<u2")),
+            np.append(np.full(DOC_TOKENS - 1, 11, dtype="<u2"), np.array([ovl.EOS], dtype="<u2")),
             DOCUMENT_COUNT,
         )
         self.tokens_file = self.wiki_dir / "tokens.u16"
@@ -88,10 +102,8 @@ class TestSlicePrep(unittest.TestCase):
         self.stream_hash = hashlib.sha256(self.stream_bytes).hexdigest()
 
         init_batches = ovl.initial_control()["batches"]
-        b0 = self._compute_batch_hash(init_batches, tokens_arr, mask_arr, 0, 32 * DOC_TOKENS, DOC_TOKENS)
-        b1 = self._compute_batch_hash(b0, tokens_arr, mask_arr, 32 * DOC_TOKENS, total_tokens, DOC_TOKENS)
-        self.segment0_end_batches = b0
-        self.segment1_end_batches = b1
+        b0 = self._compute_batch_hash(init_batches, tokens_arr, mask_arr, 0, 32 * DOC_TOKENS)
+        b1 = self._compute_batch_hash(b0, tokens_arr, mask_arr, 32 * DOC_TOKENS, total_tokens)
 
         self.chain = [
             {
@@ -159,15 +171,14 @@ class TestSlicePrep(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     @staticmethod
-    def _compute_batch_hash(start_hash, tokens_arr, mask_arr, start_idx, end_idx, doc_len):
+    def _compute_batch_hash(start_hash, tokens_arr, mask_arr, start_idx, end_idx):
         windows = [
-            (pos, doc_len, pos, sp.BOS)
-            for pos in range(start_idx, end_idx, doc_len)
+            (pos, DOC_TOKENS, pos, ovl.BOS)
+            for pos in range(start_idx, end_idx, DOC_TOKENS)
         ]
         running = start_hash
-        for i in range(0, len(windows), sp.BATCH_SIZE):
-            chunk = windows[i:i + sp.BATCH_SIZE]
-            inputs, _ = sp._make_batch_inputs(chunk, tokens_arr, mask_arr, sp.CONTEXT)
+        for i in range(0, len(windows), BATCH_SIZE):
+            inputs = _make_batch_inputs(windows[i:i + BATCH_SIZE], tokens_arr, mask_arr)
             bh = hashlib.sha256(inputs.tobytes(order="C")).digest()
             running = hashlib.sha256(bytes.fromhex(running) + bh).hexdigest()
         return running
@@ -205,10 +216,6 @@ class TestSlicePrep(unittest.TestCase):
         self.assertFalse((self.out_dir / "segment-0-1-manifest.json").exists())
         self.assertEqual(info["token_count"], DOCUMENT_COUNT * DOC_TOKENS)
 
-        ok, msg = sp.verify_segment_slice(self.out_dir, 0, no_timestamps=True)
-        self.assertTrue(ok, msg)
-        self.assertIn("2 batches", msg)
-
         ovl_prep = self.root / "ovl_from_slice"
         ovl_wiki = ovl_prep / "wikipedia"
         ovl_wiki.mkdir(parents=True)
@@ -217,12 +224,12 @@ class TestSlicePrep(unittest.TestCase):
         shutil.copy2(self.out_dir / "segment-0-1-mask.u8", ovl_wiki / "mask.u8")
         shutil.copy2(self.out_dir / "source" / "wikipedia-stream.json", ovl_wiki / "stream.json")
 
-        recipe = {**ovl.RECIPE, "context": sp.CONTEXT, "batch_size": sp.BATCH_SIZE}
+        recipe = {**ovl.RECIPE, "context": CONTEXT, "batch_size": BATCH_SIZE}
         with mock.patch.object(ovl, "RECIPE", recipe), mock.patch.object(ovl, "DEV", "cpu"):
             batches = list(ovl.fast_batches(ovl_wiki, [0, 0]))
         self.assertEqual(len(batches), 2)
-        self.assertEqual(batches[0][0]["inputs"].shape, (32, sp.CONTEXT))
-        self.assertEqual(batches[1][0]["inputs"].shape, (1, sp.CONTEXT))
+        self.assertEqual(batches[0][0]["inputs"].shape, (32, CONTEXT))
+        self.assertEqual(batches[1][0]["inputs"].shape, (1, CONTEXT))
 
         running = merged_chain[0]["control"]["batches"]
         for batch, _ in batches:
@@ -237,7 +244,7 @@ class TestSlicePrep(unittest.TestCase):
         doc_line = json.dumps({"identity": ["h", "1"], "tokens": 1024, "offset": 0, "target_start": 0, "targets": 1024}) + "\n"
         (split_wiki / "documents.jsonl").write_text(doc_line, encoding="utf-8", newline="\n")
         tok_arr = np.tile(np.array([11], dtype="<u2"), 1024)
-        tok_arr[-1] = sp.EOS
+        tok_arr[-1] = ovl.EOS
         tok_arr.tofile(split_wiki / "tokens.u16")
         np.ones(1024, dtype=np.uint8).tofile(split_wiki / "mask.u8")
         doc_sha = hashlib.sha256((split_wiki / "documents.jsonl").read_bytes()).hexdigest()
@@ -283,39 +290,21 @@ class TestSlicePrep(unittest.TestCase):
             sp.extract_segment_slice(sp.resolve_data_paths(self.data_dir), conv_chain, 0, bad_out)
         self.assertFalse(bad_out.exists())
 
-    def test_verify_detects_token_mask_stream_chain_and_anchor_tampering(self):
+    def test_rejects_non_object_document_row_of_same_byte_length(self):
+        row0 = self.docs_rows[0]
+        row0_len = len(row0.encode("utf-8"))
+        pad = row0_len - len('[""]\n')
+        array_row = '["' + ("x" * pad) + '"]\n'
+        self.assertEqual(len(array_row.encode("utf-8")), row0_len)
+
+        self.docs_file.write_text(array_row + "".join(self.docs_rows[1:]), encoding="utf-8", newline="\n")
         paths = sp.resolve_data_paths(self.data_dir)
-        sp.extract_segment_slice(paths, self.chain, 0, self.out_dir)
-        sp.stage_shared_files(paths, self.run_dir, self.out_dir)
+        bad_out = self.root / "array_row_out"
+        with self.assertRaisesRegex(SystemExit, "Document row 1 is not a JSON object"):
+            sp.extract_segment_slice(paths, self.chain, 0, bad_out)
+        self.assertFalse(bad_out.exists())
 
-        ok, msg = sp.verify_segment_slice(self.out_dir, 0, no_timestamps=True)
-        self.assertTrue(ok, msg)
-
-        tok_slice = self.out_dir / "segment-0-1-tokens.u16"
-        orig_tok = tok_slice.read_bytes()
-        tampered = bytearray(orig_tok)
-        tampered[0] ^= 0xFF
-        tok_slice.write_bytes(tampered)
-        ok_t, msg_t = sp.verify_segment_slice(self.out_dir, 0, no_timestamps=True)
-        self.assertFalse(ok_t)
-        self.assertIn("Rolling batch hash", msg_t)
-        tok_slice.write_bytes(orig_tok)
-
-        stream_copy = self.out_dir / "source" / "wikipedia-stream.json"
-        orig_stream = stream_copy.read_bytes()
-        stream_copy.write_bytes(b'{"files": [{"bytes": 1}]}')
-        ok_s, msg_s = sp.verify_segment_slice(self.out_dir, 0, no_timestamps=True)
-        self.assertFalse(ok_s)
-        self.assertIn("chain[0].data.wikipedia", msg_s)
-        stream_copy.write_bytes(orig_stream)
-
-        anchor_copy = self.out_dir / "release" / "simple-run" / "anchor.json"
-        anchor_copy.write_text(json.dumps({"chain_entries": 99, "chain_head_sha256": "0" * 64}), encoding="utf-8")
-        ok_a, msg_a = sp.verify_segment_slice(self.out_dir, 0, no_timestamps=True)
-        self.assertFalse(ok_a)
-        self.assertIn("chain head differs", msg_a)
-
-    def test_cli_extract_and_verify(self):
+    def test_cli_extract_shared_375_layout(self):
         cmd_extract = [
             sys.executable,
             str(ROOT / "simple" / "slice_prep.py"),
@@ -328,7 +317,8 @@ class TestSlicePrep(unittest.TestCase):
             "--out",
             str(self.out_dir),
         ]
-        subprocess.run(cmd_extract, capture_output=True, text=True, check=True)
+        res = subprocess.run(cmd_extract, capture_output=True, text=True, check=True)
+        self.assertIn("Extracted segment 1->2", res.stdout)
         self.assertFalse((self.out_dir / "segment-1-2-manifest.json").exists())
         self.assertTrue((self.out_dir / "segment-1-2-documents.jsonl").is_file())
         self.assertTrue((self.out_dir / "segment-1-2-tokens.u16").is_file())
@@ -341,17 +331,38 @@ class TestSlicePrep(unittest.TestCase):
         self.assertTrue((self.out_dir / "release" / "simple-run" / "anchor.digicert.tsr").is_file())
         self.assertTrue((self.out_dir / "release" / "simple-run" / "anchor.freetsa.tsr").is_file())
 
-        cmd_verify = [
-            sys.executable,
-            str(ROOT / "simple" / "slice_prep.py"),
-            "--verify",
-            str(self.out_dir),
-            "--segment",
-            "1",
-            "--no-timestamps",
-        ]
-        res = subprocess.run(cmd_verify, capture_output=True, text=True, check=True)
-        self.assertIn("slice PASS: segment 1->2 verified (1 batches)", res.stdout)
+    @unittest.skipUnless(SEGMENT_SLICE.is_file(), "requires simple/segment_slice.py (#375)")
+    def test_extracted_slice_verifies_directly_with_segment_slice_validator(self):
+        subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "simple" / "slice_prep.py"),
+                "--data", str(self.data_dir),
+                "--run", str(self.run_dir),
+                "--segment", "0",
+                "--out", str(self.out_dir),
+            ],
+            capture_output=True, text=True, check=True,
+        )
+        anchor_bytes = (self.out_dir / "release" / "simple-run" / "anchor.json").read_bytes()
+        evidence_path = self.root / "evidence.json"
+        evidence_path.write_text(
+            json.dumps({"sourceHashes": {"release/simple-run/anchor.json": hashlib.sha256(anchor_bytes).hexdigest()}}),
+            encoding="utf-8",
+        )
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(SEGMENT_SLICE),
+                "--start", "0",
+                "--end", "1",
+                "--data", str(self.out_dir),
+                "--evidence", str(evidence_path),
+                "--no-timestamps",
+            ],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertIn("REAL SEGMENT CPU REPLAY: PASS", res.stdout)
 
 
 if __name__ == "__main__":
