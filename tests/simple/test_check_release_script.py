@@ -13,13 +13,14 @@ BASH = "/bin/bash" if os.path.exists("/bin/bash") else shutil.which("bash")
 
 # Logs its arguments. `-m venv DIR` puts a copy in DIR; installing torch fails while $FAKE_FAIL is
 # set; the download step (`python - ...`) exits 7, which ends the script right after the install.
-# The CA check (`python -c "import ssl..."`) exits $FAKE_HAS_CA: 0 when Python finds no certificates.
+# The CA check (`python -c "import ssl..."`) runs in the real Python, with $FAKE_CAFILE and $FAKE_CAPATH
+# as its default certificate file and directory.
 FAKE_PYTHON = """#!/bin/sh
 echo "$*" >> "$FAKE_LOG"
 case "$*" in
   "-m venv "*) mkdir -p "$3/bin"; cp "$0" "$3/bin/python" ;;
   *" torch") [ -z "$FAKE_FAIL" ] || exit 9 ;;
-  "-c import ssl"*) exit "${FAKE_HAS_CA:-1}" ;;
+  "-c import ssl"*) SSL_CERT_FILE=$FAKE_CAFILE SSL_CERT_DIR=$FAKE_CAPATH exec "$REAL_PYTHON" "$@" ;;
   "- "*) echo "SSL_CERT_FILE=$SSL_CERT_FILE" >> "$FAKE_LOG"; exit 7 ;;
 esac
 """
@@ -45,7 +46,8 @@ class CheckReleaseInstall(unittest.TestCase):
         self.fake("uname", f"#!/bin/sh\necho {system}\n")
         log = self.dir / "log"
         log.write_text("")
-        env = {**os.environ, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "FAKE_LOG": str(log), "FAKE_FAIL": fail}
+        env = {**os.environ, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "FAKE_LOG": str(log), "FAKE_FAIL": fail,
+               "REAL_PYTHON": sys.executable, "FAKE_CAFILE": "/nonexistent", "FAKE_CAPATH": "/nonexistent"}
         for name in ("OVL_PYTHON", "SSL_CERT_FILE", "SSL_CERT_DIR"):
             env.pop(name, None)
         env.update(extra)
@@ -88,7 +90,25 @@ class CheckReleaseInstall(unittest.TestCase):
 
     @unittest.skipUnless(os.path.isfile("/etc/ssl/cert.pem"), "needs /etc/ssl/cert.pem")
     def test_system_certificates_are_used_only_when_python_has_none(self):
-        self.assertEqual(self.cert_file(FAKE_HAS_CA="0"), "/etc/ssl/cert.pem")
-        self.assertEqual(self.cert_file(FAKE_HAS_CA="1"), "")
-        self.assertEqual(self.cert_file(FAKE_HAS_CA="0", SSL_CERT_FILE="/mine.pem"), "/mine.pem")
-        self.assertEqual(self.cert_file(FAKE_HAS_CA="0", SSL_CERT_DIR="/mine"), "")
+        system = "/etc/ssl/cert.pem"
+        bundle = Path(system).read_text()
+        end = "-----END CERTIFICATE-----"
+        ca = bundle[bundle.index("-----BEGIN CERTIFICATE-----"):bundle.index(end) + len(end)] + "\n"
+        good, bad, certs = self.dir / "good.pem", self.dir / "bad.pem", self.dir / "certs"
+        good.write_text(ca)
+        bad.write_text("not a certificate\n")
+        certs.mkdir()
+
+        self.assertEqual(self.cert_file(), system)
+        self.assertEqual(self.cert_file(FAKE_CAFILE=str(good)), "")
+        self.assertEqual(self.cert_file(FAKE_CAFILE=str(bad)), system)
+        # A directory counts only if it holds a certificate under the hash name OpenSSL looks up.
+        self.assertEqual(self.cert_file(FAKE_CAPATH=str(certs)), system)
+        (certs / "README").write_text(ca)
+        (certs / "01234567.0").write_text("not a certificate\n")
+        self.assertEqual(self.cert_file(FAKE_CAPATH=str(certs)), system)
+        (certs / "89abcdef.0").write_text(ca)
+        self.assertEqual(self.cert_file(FAKE_CAPATH=str(certs)), "")
+        # The user's own setting always wins.
+        self.assertEqual(self.cert_file(SSL_CERT_FILE="/mine.pem"), "/mine.pem")
+        self.assertEqual(self.cert_file(SSL_CERT_DIR="/mine"), "")
