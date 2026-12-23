@@ -7,16 +7,25 @@ release/simple-run/chain.jsonl and published prepared Wikipedia streams.
 
 import hashlib
 import json
+import os
+import shlex
 import shutil
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 # Add repo root to path
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / "simple"))
 import proof as mp  # noqa: E402
+
+
+def link(entry):
+    return hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
 
 
 class TestMembershipProof(unittest.TestCase):
@@ -325,6 +334,270 @@ class TestMembershipProof(unittest.TestCase):
         proof = mp.build_membership_proof(doc, self.chain, True, self.stream_hash)
         self.assertEqual(proof["membership_status"], "unreached")
         self.assertEqual(proof["segments"], [])
+
+    def test_build_membership_proof_missing_target_fields(self):
+        base_doc = {
+            "identity": [
+                "859cf6cc1d13007d165025247cacaf463ff8a4ad700b19e476f7626e24169116",
+                "12",
+                "1372193622",
+            ],
+            "target_start": 0,
+            "targets": 100,
+        }
+        for missing_key in ("target_start", "targets"):
+            bad_doc = dict(base_doc)
+            del bad_doc[missing_key]
+            with self.assertRaises(ValueError):
+                mp.build_membership_proof(bad_doc, self.chain, True, self.stream_hash)
+
+    def test_build_membership_proof_invalid_target_field_types_and_negative(self):
+        invalid_cases = [
+            {"target_start": True, "targets": 100},
+            {"target_start": False, "targets": 100},
+            {"target_start": 0, "targets": True},
+            {"target_start": 0, "targets": False},
+            {"target_start": "0", "targets": 100},
+            {"target_start": 0, "targets": "100"},
+            {"target_start": None, "targets": 100},
+            {"target_start": 0, "targets": None},
+            {"target_start": 1.5, "targets": 100},
+            {"target_start": 0, "targets": 1.5},
+            {"target_start": -1, "targets": 100},
+            {"target_start": 0, "targets": -1},
+        ]
+        for overrides in invalid_cases:
+            bad_doc = {
+                "identity": [
+                    "859cf6cc1d13007d165025247cacaf463ff8a4ad700b19e476f7626e24169116",
+                    "12",
+                    "1372193622",
+                ],
+                **overrides,
+            }
+            with self.assertRaises(ValueError):
+                mp.build_membership_proof(bad_doc, self.chain, True, self.stream_hash)
+        
+    def test_build_membership_proof_zero_targets_allowed(self):
+        doc = {
+            "identity": [
+                "859cf6cc1d13007d165025247cacaf463ff8a4ad700b19e476f7626e24169116",
+                "12",
+                "1372193622",
+            ],
+            "target_start": 0,
+            "targets": 0,
+        }
+        proof_obj = mp.build_membership_proof(doc, self.chain, True, self.stream_hash)
+        self.assertEqual(proof_obj["article"]["targets"]["start"], 0)
+        self.assertEqual(proof_obj["article"]["targets"]["count"], 0)
+        self.assertEqual(proof_obj["article"]["targets"]["end"], 0)
+
+    def test_main_malformed_row_exits_nonzero(self):
+        bad_doc = {
+            "identity": [
+                "859cf6cc1d13007d165025247cacaf463ff8a4ad700b19e476f7626e24169116",
+                "12",
+                "1372193622",
+            ],
+            "target_start": -1,
+            "targets": 100,
+        }
+        bad_docs = self.wiki_dir / "documents.jsonl"
+        bad_content = json.dumps(bad_doc) + "\n"
+        bad_docs.write_text(bad_content, encoding="utf-8")
+        bad_bytes = bad_docs.read_bytes()
+
+        stream_path = self.wiki_dir / "stream.json"
+        stream_data = json.loads(stream_path.read_text(encoding="utf-8"))
+        stream_data["documents"] = 1
+        stream_data["files"][0]["bytes"] = len(bad_bytes)
+        stream_data["files"][0]["sha256"] = hashlib.sha256(bad_bytes).hexdigest()
+        stream_bytes = json.dumps(stream_data).encode("utf-8")
+        stream_path.write_bytes(stream_bytes)
+
+        chain_entry_0 = dict(self.chain[0])
+        chain_entry_0["data"] = {
+            **chain_entry_0["data"],
+            "wikipedia": hashlib.sha256(stream_bytes).hexdigest(),
+        }
+        chain_lines = [json.dumps(chain_entry_0, sort_keys=True)]
+        prev_entry = chain_entry_0
+        for i in range(1, len(self.chain)):
+            entry = dict(self.chain[i])
+            entry["previous"] = hashlib.sha256(
+                json.dumps(prev_entry, sort_keys=True).encode()
+            ).hexdigest()
+            chain_lines.append(json.dumps(entry, sort_keys=True))
+            prev_entry = entry
+        (self.run_dir / "chain.jsonl").write_text(
+            "\n".join(chain_lines) + "\n", encoding="utf-8"
+        )
+
+        argv = [
+            "proof.py",
+            "--run",
+            str(self.run_dir),
+            "--data",
+            str(self.data_dir),
+            "--article",
+            "12",
+            "--no-anchor",  # this run has no anchor.json; the row check is what's tested
+        ]
+        with mock.patch("sys.argv", argv), redirect_stderr(StringIO()):
+            with self.assertRaises(SystemExit) as ctx:
+                mp.main()
+
+        self.assertNotEqual(ctx.exception.code, 0)
+        self.assertIn("invalid proof input", str(ctx.exception.code))
+        self.assertIn("target_start", str(ctx.exception.code))
+
+    # main() must tie the chain to its anchor, as `ovl.py verify` does (#397).
+
+    def write_anchor(self, chain):
+        (self.run_dir / "anchor.json").write_text(
+            json.dumps({"chain_entries": len(chain), "chain_head_sha256": link(chain[-1])}),
+            encoding="utf-8",
+        )
+
+    def run_main(self, *extra):
+        argv = ["proof.py", "--data", str(self.data_dir), "--run", str(self.run_dir),
+                "--article", "12", *extra]
+        out, err = StringIO(), StringIO()
+        with mock.patch.object(sys, "argv", argv), redirect_stdout(out), redirect_stderr(err):
+            mp.main()
+        return json.loads(out.getvalue()), err.getvalue()
+
+    def test_main_anchored_chain_passes(self):
+        self.write_anchor(self.chain)
+        proof, err = self.run_main("--no-timestamps")
+        self.assertEqual(proof["membership_status"], "trained")
+        self.assertEqual(proof["anchor"]["chain_entries"], 3)
+        self.assertEqual(proof["anchor"]["chain_head_sha256"], link(self.chain[-1]))
+        self.assertIsNone(proof["anchor"]["timestamps"])
+        self.assertIn("chain head MATCH (3 entries)", err)
+
+    def test_main_rewritten_chain_fails(self):
+        # Anchor the honest chain, then rewrite entry 0 to exclude page 12 and recompute every link.
+        # read_chain() and the data commitment both still pass; only the anchor can catch this.
+        self.write_anchor(self.chain)
+        forged = json.loads(json.dumps(self.chain))
+        forged[0]["control"]["exclude"] = {"wikipedia": [[0, 9037]]}
+        for i in range(1, len(forged)):
+            forged[i]["previous"] = link(forged[i - 1])
+        (self.run_dir / "chain.jsonl").write_text(
+            "\n".join(json.dumps(e, sort_keys=True) for e in forged) + "\n", encoding="utf-8"
+        )
+        mp.read_chain(self.run_dir)  # the links alone don't show the rewrite
+        with self.assertRaisesRegex(SystemExit, "chain head differs"):
+            self.run_main("--no-timestamps")
+
+    def test_main_missing_anchor_fails_closed(self):
+        with self.assertRaisesRegex(SystemExit, "not found.*--no-anchor"):
+            self.run_main("--no-timestamps")
+
+    def test_main_no_anchor_opt_out_warns(self):
+        proof, err = self.run_main("--no-anchor")
+        self.assertEqual(proof["membership_status"], "trained")
+        self.assertIsNone(proof["anchor"])
+        self.assertIn("WARNING: --no-anchor", err)
+
+    def test_main_no_anchor_still_checks_existing_anchor(self):
+        # --no-anchor only allows a run without anchor.json; it must not skip a mismatching one.
+        self.write_anchor(self.chain[:2])
+        with self.assertRaisesRegex(SystemExit, "chain head differs"):
+            self.run_main("--no-anchor", "--no-timestamps")
+        self.write_anchor(self.chain)
+        proof, err = self.run_main("--no-anchor", "--no-timestamps")
+        self.assertEqual(proof["anchor"]["chain_entries"], 3)
+        self.assertNotIn("WARNING: --no-anchor", err)
+
+    def test_main_verify_cmd_uses_the_same_anchor(self):
+        self.write_anchor(self.chain)
+        with mock.patch("ovl.check_anchor_timestamps", return_value={"freetsa": "t"}):
+            proof, _ = self.run_main()
+        self.assertTrue(proof["segment_details"][0]["verify_cmd"].endswith(f"--segment {proof['segments'][0]}"))
+        proof, _ = self.run_main("--no-timestamps")
+        self.assertTrue(proof["segment_details"][0]["verify_cmd"].endswith(
+            f"--segment {proof['segments'][0]} --no-timestamps"))
+        os.rename(self.run_dir / "anchor.json", self.root / "other anchor.json")
+        proof, _ = self.run_main("--anchor", str(self.root / "other anchor.json"), "--no-timestamps")
+        self.assertTrue(proof["segment_details"][0]["verify_cmd"].endswith(
+            f"--anchor='{self.root / 'other anchor.json'}' --no-timestamps"))
+        proof, _ = self.run_main("--no-anchor")
+        self.assertTrue(proof["segment_details"][0]["verify_cmd"].endswith("--no-anchor"))
+
+    def test_main_verify_cmd_missing_anchor_has_no_timestamp_flag(self):
+        # No anchor.json: the proof and its verify commands carry --no-anchor alone, as there is
+        # nothing to timestamp, and the proof records "anchor": null.
+        proof, _ = self.run_main("--no-anchor", "--no-timestamps")
+        self.assertIsNone(proof["anchor"])
+        self.assertTrue(proof["segment_details"][0]["verify_cmd"].endswith(
+            f"--segment {proof['segments'][0]} --no-anchor"))
+
+    def test_main_verify_cmd_parses_as_the_same_verify_options(self):
+        # Each generated command must be accepted by `ovl.py verify` with the proof's own choices.
+        import ovl
+        anchor_path = self.root / "other anchor.json"
+        cases = [((), True, None, False, False),
+                 (("--no-timestamps",), True, None, False, True),
+                 (("--anchor", str(anchor_path)), "move", str(anchor_path), False, False),
+                 (("--anchor", str(anchor_path), "--no-timestamps"), "move", str(anchor_path), False, True),
+                 (("--no-anchor",), False, None, True, False),
+                 (("--no-anchor", "--no-timestamps"), False, None, True, False)]
+        for flags, anchored, want_anchor, want_no_anchor, want_no_ts in cases:
+            with self.subTest(flags=flags):
+                for f in (self.run_dir / "anchor.json", anchor_path):
+                    f.unlink(missing_ok=True)
+                if anchored:
+                    self.write_anchor(self.chain)
+                if anchored == "move":
+                    os.rename(self.run_dir / "anchor.json", anchor_path)
+                with mock.patch("ovl.check_anchor_timestamps", return_value={"freetsa": "t"}):
+                    proof, _ = self.run_main(*flags)
+                argv = shlex.split(proof["segment_details"][0]["verify_cmd"])[2:]  # drop "python ovl.py"
+                with mock.patch.object(sys, "argv", ["ovl.py", *argv]), \
+                        mock.patch.object(ovl, "cmd_verify") as verify:
+                    ovl.main()
+                seen = vars(verify.call_args.args[0])
+                self.assertEqual((seen["anchor"], seen["no_anchor"], seen["no_timestamps"]),
+                                 (want_anchor, want_no_anchor, want_no_ts))
+
+    def test_main_verify_cmd_keeps_dash_prefixed_anchor(self):
+        # "--anchor -custom.json" would be rejected by verify's parser; "--anchor=-custom.json" is not.
+        self.write_anchor(self.chain)
+        os.rename(self.run_dir / "anchor.json", self.root / "-custom.json")
+        cwd = os.getcwd()
+        os.chdir(self.root)
+        try:
+            proof, _ = self.run_main("--anchor=-custom.json", "--no-timestamps")
+        finally:
+            os.chdir(cwd)
+        self.assertIn(" --anchor=-custom.json ", proof["segment_details"][0]["verify_cmd"])
+
+    def test_main_explicit_anchor_path(self):
+        self.write_anchor(self.chain[:2])  # anchor of an older head: must not match
+        os.rename(self.run_dir / "anchor.json", self.root / "other-anchor.json")
+        with self.assertRaisesRegex(SystemExit, "chain head differs"):
+            self.run_main("--anchor", str(self.root / "other-anchor.json"), "--no-timestamps")
+
+    def test_main_anchor_and_no_anchor_are_exclusive(self):
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as e:
+            self.run_main("--anchor", "a.json", "--no-anchor")
+        self.assertEqual(e.exception.code, 2)
+
+    def test_main_checks_timestamps_by_default(self):
+        self.write_anchor(self.chain)
+        with mock.patch("ovl.check_anchor_timestamps", return_value={"freetsa": "t"}) as ts:
+            proof, _ = self.run_main()
+        ts.assert_called_once()
+        self.assertEqual(proof["anchor"]["timestamps"], {"freetsa": "t"})
+
+    def test_main_failed_timestamps_fail(self):
+        self.write_anchor(self.chain)
+        with mock.patch("ovl.check_anchor_timestamps", side_effect=SystemExit("timestamp does not verify")):
+            with self.assertRaisesRegex(SystemExit, "does not verify"):
+                self.run_main()
 
 
 if __name__ == "__main__":
