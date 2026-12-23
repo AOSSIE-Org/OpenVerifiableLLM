@@ -7,7 +7,7 @@
 // every hash, the anchor included, would pass. Only the timestamp signatures can catch
 // that, and `ovl.py verify` checks those, not this file.
 import { type EvidenceData, KNOWN_CHECKER_MAP, type RawVerificationCheck } from './contracts';
-import { deriveCoverage } from './facts';
+import { deriveCoverage } from './coverage.mjs';
 import { sha256Hex } from './sha256';
 
 export class SnapshotError extends Error {

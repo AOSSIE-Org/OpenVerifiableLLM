@@ -1,34 +1,13 @@
 // Everything the page says about the evidence is worked out here, from the records.
 import {
-  type CanonicalCheckerCategory,
   type CheckOutcome,
   type EvidenceData,
   KNOWN_CHECKER_MAP,
   type RawVerificationCheck,
   type SegmentCoverage,
 } from './contracts';
-
-// A group passes only if every check in it matched. No checks means no result.
-export function verdict(checks: readonly Pick<RawVerificationCheck, 'result'>[]): CheckOutcome {
-  if (checks.length === 0) return null;
-  return checks.every(c => c.result === 'MATCH') ? 'MATCH' : 'MISMATCH';
-}
-
-export function deriveCoverage(
-  rawChecks: readonly RawVerificationCheck[],
-  segmentCount: number,
-  categories: Readonly<Record<string, CanonicalCheckerCategory>> = KNOWN_CHECKER_MAP,
-): SegmentCoverage[] {
-  return Array.from({ length: segmentCount }, (_, segment) => {
-    const checks = rawChecks.filter(c => c.segment === segment);
-    return {
-      segment,
-      projectResult: verdict(checks.filter(c => categories[c.checker] === 'project')),
-      independentResult: verdict(checks.filter(c => categories[c.checker] === 'independent')),
-      checks,
-    };
-  });
-}
+import { verdict } from './coverage.mjs';
+export { deriveCoverage, verdict } from './coverage.mjs';
 
 // A set of segments passes only if each one passed. An unchecked segment means no result.
 export function combine(outcomes: readonly CheckOutcome[]): CheckOutcome {
