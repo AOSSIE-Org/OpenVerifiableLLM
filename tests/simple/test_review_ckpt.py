@@ -209,6 +209,49 @@ class CheckpointReviewTests(unittest.TestCase):
             self.assertEqual(by_file[name]["result"], "FAIL")
             self.assertIn("file not covered by any chain entry", by_file[name]["problems"])
 
+    def test_leftover_model_tmp_files_fail(self):
+        for kind, model_name, tmp_name in (
+            ("base", "base-model.pt", "base-model.pt.tmp"),
+            ("final", "conversation-model.pt", "conversation-model.pt.tmp"),
+        ):
+            with self.subTest(tmp_name=tmp_name):
+                run = self.run / kind
+                run.mkdir()
+                entry = {**self.entry, "kind": kind}
+                torch.save(self.ck["model"], run / model_name)
+                tmp_bytes = b"interrupted model write"
+                (run / tmp_name).write_bytes(tmp_bytes)
+                write_chain(run, [entry])
+                code, out = run_main(run)
+                by_file = {r["file"]: r for r in (json.loads(line) for line in out.splitlines())}
+                self.assertEqual(code, 1)
+                self.assertEqual(set(by_file), {model_name, tmp_name})
+                self.assertEqual((by_file[model_name]["result"], by_file[model_name]["problems"]), ("PASS", []))
+                self.assertEqual(by_file[tmp_name]["result"], "FAIL")
+                self.assertEqual(by_file[tmp_name]["problems"], ["file not covered by any chain entry"])
+                self.assertEqual(by_file[tmp_name]["bytes"], len(tmp_bytes))
+                self.assertEqual(by_file[tmp_name]["sha256"], hashlib.sha256(tmp_bytes).hexdigest())
+
+    def test_recipe_json_passes_and_leftover_recipe_json_tmp_fails(self):
+        torch.save(self.ck, self.run / "ckpt-00000.pt")
+        (self.run / "recipe.json").write_text("{}", encoding="utf-8")
+        write_chain(self.run, [self.entry])
+        code, out = run_main(self.run)
+        self.assertEqual(code, 0)
+        self.assertEqual([json.loads(line)["file"] for line in out.splitlines()], ["ckpt-00000.pt"])
+
+        tmp_bytes = b'{"partial": true'
+        (self.run / "recipe.json.tmp").write_bytes(tmp_bytes)
+        code, out = run_main(self.run)
+        by_file = {r["file"]: r for r in (json.loads(line) for line in out.splitlines())}
+        self.assertEqual(code, 1)
+        self.assertEqual(set(by_file), {"ckpt-00000.pt", "recipe.json.tmp"})
+        self.assertEqual((by_file["ckpt-00000.pt"]["result"], by_file["ckpt-00000.pt"]["problems"]), ("PASS", []))
+        self.assertEqual(by_file["recipe.json.tmp"]["result"], "FAIL")
+        self.assertEqual(by_file["recipe.json.tmp"]["problems"], ["leftover temporary file"])
+        self.assertEqual(by_file["recipe.json.tmp"]["bytes"], len(tmp_bytes))
+        self.assertEqual(by_file["recipe.json.tmp"]["sha256"], hashlib.sha256(tmp_bytes).hexdigest())
+
 
 if __name__ == "__main__":
     unittest.main()
