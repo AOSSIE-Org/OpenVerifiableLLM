@@ -116,6 +116,20 @@ def _require_int_field(doc, field):
     return val
 
 
+def _exclusion_cursor(control, index):
+    """Require a valid target position before accepting an exclusion."""
+    label = f"chain entry {index}"
+    cursor = control.get("cursor")
+    if cursor is None:
+        sys.exit(f"{label} has no cursor, so the chain cannot establish when training reached the range")
+    # JSON booleans are not target positions, even though bool subclasses int.
+    if type(cursor) is not int:
+        sys.exit(f"{label}: cursor {cursor!r} is not an integer")
+    if cursor < 0:
+        sys.exit(f"{label}: cursor {cursor} is negative")
+    return cursor
+
+
 def _exclusion_proof(chain, target_start, target_end):
     """Check the first covering exclusion, before later entries carry it forward."""
     for k, entry in enumerate(chain):
@@ -124,15 +138,7 @@ def _exclusion_proof(chain, target_start, target_end):
             if ex_start > target_start or ex_start + ex_len < target_end:
                 continue
             label = f"chain entry {k} excludes targets [{ex_start}, {ex_start + ex_len})"
-            cursor = control.get("cursor")
-            if cursor is None:
-                sys.exit(
-                    f"{label} but has no cursor, so the chain does not show the exclusion came "
-                    "before the run reached that range"
-                )
-            # Not isinstance: bool is a subclass of int.
-            if type(cursor) is not int:
-                sys.exit(f"{label} but its cursor {cursor!r} is not an integer")
+            cursor = _exclusion_cursor(control, k)
             if ex_start < cursor:
                 sys.exit(
                     f"{label} but its cursor {cursor} is already past the start of that range, "
@@ -142,12 +148,10 @@ def _exclusion_proof(chain, target_start, target_end):
             # trained past ex_start. Conversation cursors restart at 0, so skip them.
             for j, prior in enumerate(chain[:k]):
                 prior_control = prior.get("control", {})
-                reached = prior_control.get("cursor")
-                if (
-                    prior_control.get("phase") == "wikipedia"
-                    and type(reached) is int
-                    and reached > ex_start
-                ):
+                if prior_control.get("phase") != "wikipedia":
+                    continue
+                reached = _exclusion_cursor(prior_control, j)
+                if reached > ex_start:
                     sys.exit(
                         f"{label} but chain entry {j} had "
                         f"already reached cursor {reached}, so the run had trained on "
