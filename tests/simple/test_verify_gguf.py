@@ -272,6 +272,9 @@ def test_changed_stream_manifest_fails(tmp_path, phase):
     manifest.write_bytes(manifest.read_bytes() + b" ")
     with pytest.raises(SystemExit, match="prepared data differs"):
         run_verify(tmp_path, path, tokenizer_data=data)
+    report = json.loads((tmp_path / "local-verifications.jsonl").read_text())
+    assert report["result"] == "FAIL"
+    assert "prepared data differs" in report["checks"][-1]["error"]
 
 
 def test_rebuilt_gguf_with_different_description_and_name_still_passes(tmp_path):
@@ -335,6 +338,51 @@ def test_float_token_types_rejected_even_when_values_match(tmp_path, monkeypatch
     path = write_custom_gguf(tmp_path / "float-types.gguf", conv_sd)
     with pytest.raises(SystemExit, match=r"token_type must be an INT32 array"):
         run_verify(tmp_path, path, tokenizer=tmp_path / "tokenizer.json")
+
+
+@pytest.mark.parametrize("method,field", [("add_token_list", "tokens"), ("add_token_merges", "merges")])
+def test_nested_string_arrays_rejected_even_when_values_match(tmp_path, monkeypatch, method, field):
+    _, conv_sd, _ = make_run(tmp_path)
+    key = f"tokenizer.ggml.{field}"
+    monkeypatch.setattr(gguf.GGUFWriter, method, lambda writer, values: writer.add_array(key, [values]))
+    path = write_custom_gguf(tmp_path / "nested.gguf", conv_sd)
+    with pytest.raises(SystemExit, match=f"{field} must be a STRING array"):
+        run_verify(tmp_path, path, tokenizer=tmp_path / "tokenizer.json")
+
+
+@pytest.mark.parametrize("failure,pattern", [
+    ("load", "cannot read GGUF file"),
+    ("release", "add_bos_token=False"),
+    ("recipe", "differs from the recipe"),
+    ("tokenizer", "tokenizer .* not found"),
+])
+def test_gguf_rejection_appends_one_failure_after_pass(tmp_path, failure, pattern):
+    _, conv_sd, chain = make_run(tmp_path)
+    anchor = {"chain_entries": len(chain), "chain_head_sha256": link(chain[-1])}
+    (tmp_path / "anchor.json").write_text(json.dumps(anchor))
+    path = write_custom_gguf(tmp_path / "model.gguf", conv_sd)
+    tokenizer = tmp_path / "tokenizer.json"
+    _, passed = run_verify(tmp_path, path, tokenizer=tokenizer)
+    if failure == "load":
+        path.write_bytes(b"invalid")
+    elif failure == "release":
+        write_custom_gguf(path, conv_sd, add_bos=True)
+    elif failure == "recipe":
+        (tmp_path / "recipe.json").write_text(json.dumps({"model": {**CFG, "num_layers": 3}}))
+    else:
+        tokenizer.unlink()
+    with pytest.raises(SystemExit, match=pattern) as exc:
+        run_verify(tmp_path, path, tokenizer=tokenizer)
+    first, last = map(json.loads, (tmp_path / "local-verifications.jsonl").read_text().splitlines())
+    assert first == passed and first["result"] == "PASS"
+    assert last["result"] == "FAIL"
+    assert last["chain_head"] == chain[-1]["state"]
+    checked_anchor, rejected = last["checks"]
+    assert checked_anchor == first["checks"][0]
+    assert rejected["weights"] == str(path)
+    assert rejected["format"] == "gguf"
+    assert rejected["match"] is False
+    assert rejected["error"] == exc.value.code
 
 
 def test_untied_output_weight_fails(tmp_path):

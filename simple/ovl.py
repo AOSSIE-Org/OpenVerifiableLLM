@@ -883,8 +883,6 @@ def cmd_verify(a):
     if (tok or tokenizer_data) and not gguf_weights:
         option = "--tokenizer-data" if tokenizer_data else "--tokenizer"
         sys.exit(f"{option} can only be used when verifying a GGUF file with --weights")
-    if tok and not Path(tok).is_file():
-        sys.exit(f"tokenizer {tok} not found")
     chain = read_chain(run)
     n = len(chain) - 1  # segment k replays entry k to entry k + 1
     if any(not 0 <= k < n for k in a.segment or []):
@@ -901,32 +899,42 @@ def cmd_verify(a):
         print(f"WARNING: environment differs from training: {env} vs {report['environment']}", flush=True)
     if a.weights:
         tokenizer_sha256 = None
-        if gguf_weights:
-            cfg = resolve_model_config(run, chain)
-            eff_tok = tok
-            if tokenizer_data:
-                stream_manifests = _committed_stream_manifests(chain, tokenizer_data)
-            if stream_manifests is not None:
-                eff_tok = tok or Path(tokenizer_data or a.data) / "tokenizer" / "tokenizer.json"
-                if not Path(eff_tok).is_file():
+        try:
+            if gguf_weights:
+                cfg = resolve_model_config(run, chain)
+                eff_tok = tok
+                if tokenizer_data:
+                    stream_manifests = _committed_stream_manifests(chain, tokenizer_data)
+                if stream_manifests is not None and not eff_tok:
+                    eff_tok = Path(tokenizer_data or a.data) / "tokenizer" / "tokenizer.json"
+                if eff_tok and not Path(eff_tok).is_file():
                     sys.exit(f"tokenizer {eff_tok} not found")
-                tokenizer_sha256 = _committed_tokenizer_hash(stream_manifests)
-            sd, gguf_meta = _load_gguf_weights(a.weights, cfg, eff_tok, tokenizer_sha256=tokenizer_sha256)
-        else:
-            sd, gguf_meta, eff_tok = load_weights(a.weights), None, None
-        digest = model_digest(sd)  # hash once, not once per chain entry
-        hit = [e["index"] for e in chain if e["model"] == digest]
-        entry_idx = released(chain, hit)
-        ok = entry_idx is not None
-        bos_source = None
-        if ok and gguf_meta is not None:
-            try:
-                bos_source = _import_export_gguf().validate_gguf_release_kind(gguf_meta, chain[entry_idx]["kind"])
-            except ValueError as exc:
-                sys.exit(f"{a.weights}: {exc}")
-            if bos_source == "none":
-                print("WARNING: the published v1.1.0 GGUF chat template omits BOS. "
-                      "Current conversation exports include it.", flush=True)
+                if stream_manifests is not None:
+                    tokenizer_sha256 = _committed_tokenizer_hash(stream_manifests)
+                sd, gguf_meta = _load_gguf_weights(a.weights, cfg, eff_tok, tokenizer_sha256=tokenizer_sha256)
+            else:
+                sd, gguf_meta, eff_tok = load_weights(a.weights), None, None
+            digest = model_digest(sd)  # hash once, not once per chain entry
+            hit = [e["index"] for e in chain if e["model"] == digest]
+            entry_idx = released(chain, hit)
+            ok = entry_idx is not None
+            bos_source = None
+            if ok and gguf_meta is not None:
+                try:
+                    bos_source = _import_export_gguf().validate_gguf_release_kind(gguf_meta, chain[entry_idx]["kind"])
+                except ValueError as exc:
+                    sys.exit(f"{a.weights}: {exc}")
+        except SystemExit as exc:
+            if not gguf_weights:
+                raise
+            report["checks"].append({"weights": str(a.weights), "format": "gguf",
+                                     "match": False, "error": str(exc.code)})
+            report["result"] = "FAIL"
+            _write_verification_report(run, chain, report)
+            raise
+        if bos_source == "none":
+            print("WARNING: the published v1.1.0 GGUF chat template omits BOS. "
+                  "Current conversation exports include it.", flush=True)
         print(f"weights {a.weights}: {weights_verdict(chain, hit, ok)}", flush=True)
         if gguf_meta is not None and eff_tok is None:
             print("WARNING: GGUF tokenizer vocabulary and merges were not verified; pass --tokenizer to check them",

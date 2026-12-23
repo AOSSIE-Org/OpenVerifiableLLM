@@ -122,11 +122,15 @@ def expected_pt_shapes(cfg):
     return shapes
 
 
-def _read_field(reader, key):
+def _read_field(reader, key, *, string_array=False):
     if key not in reader.fields:
         raise ValueError(f"missing GGUF metadata field {key}")
+    field = reader.fields[key]
+    # contents() can flatten nested arrays, so check the serialized type first.
+    if string_array and field.types != [gguf.GGUFValueType.ARRAY, gguf.GGUFValueType.STRING]:
+        raise ValueError(f"GGUF metadata {key} must be a STRING array")
     try:
-        return reader.fields[key].contents()
+        return field.contents()
     except Exception as exc:
         raise ValueError(f"invalid GGUF metadata field {key}: {exc}") from exc
 
@@ -189,7 +193,7 @@ def _validate_gguf_metadata(reader, cfg):
     add_bos = _read_field(reader, "tokenizer.ggml.add_bos_token")
     if not isinstance(add_bos, bool):
         raise ValueError(f"GGUF metadata tokenizer.ggml.add_bos_token must be bool, got {add_bos!r}")
-    tokens = _read_field(reader, "tokenizer.ggml.tokens")
+    tokens = _read_field(reader, "tokenizer.ggml.tokens", string_array=True)
     if not isinstance(tokens, list) or len(tokens) != cfg["vocab_size"] or tokens[:len(CONTROLS)] != CONTROLS:
         raise ValueError("GGUF metadata tokenizer.ggml.tokens does not match model vocabulary size and control tokens")
     token_types = _read_field(reader, "tokenizer.ggml.token_type")
@@ -202,7 +206,7 @@ def _validate_gguf_metadata(reader, cfg):
     chat_template = _read_field(reader, "tokenizer.chat_template") if "tokenizer.chat_template" in reader.fields else None
     if chat_template is not None and not isinstance(chat_template, str):
         raise ValueError("GGUF metadata tokenizer.chat_template must be a string")
-    merges = _read_field(reader, "tokenizer.ggml.merges")
+    merges = _read_field(reader, "tokenizer.ggml.merges", string_array=True)
     if not isinstance(merges, list) or not all(isinstance(m, str) for m in merges):
         raise ValueError("GGUF metadata tokenizer.ggml.merges must be a list of strings")
     allowed_keys = set(expected) | {
