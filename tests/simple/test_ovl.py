@@ -766,5 +766,80 @@ class TrainLockTests(unittest.TestCase):
             self.assertTrue((out / "recipe.json").exists())
 
 
+class AtomicSaveTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.run = Path(self.tmp.name) / "run"
+        self.run.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_atomic_torch_save_preserves_target_and_cleans_tmp_on_error(self):
+        for filename, tmp_name in (("conversation-model.pt", None), ("ckpt-00000.pt", "ckpt.tmp")):
+            with self.subTest(filename=filename, tmp_name=tmp_name):
+                target = self.run / filename
+                target.write_bytes(b"intact")
+                tmp = target.with_name(tmp_name or f"{filename}.tmp")
+
+                def partial_save(_obj, path):
+                    Path(path).write_bytes(b"partial")
+                    raise OSError("disk full")
+
+                with mock.patch.object(ovl.torch, "save", side_effect=partial_save):
+                    with self.assertRaises(OSError):
+                        ovl._atomic_torch_save({"a": 1}, target, tmp_name=tmp_name)
+                self.assertEqual(target.read_bytes(), b"intact")
+                self.assertFalse(tmp.exists())
+
+    def test_atomic_write_text_preserves_target_and_cleans_tmp_on_error(self):
+        target = self.run / "recipe.json"
+        target.write_bytes(b"intact")
+        tmp = target.with_name("recipe.json.tmp")
+        with mock.patch.object(ovl.os, "replace", side_effect=OSError("rename failed")):
+            with self.assertRaises(OSError):
+                ovl._atomic_write_text(target, '{"new": true}')
+        self.assertEqual(target.read_bytes(), b"intact")
+        self.assertFalse(tmp.exists())
+
+    def test_boundary_interrupted_model_save_preserves_target_and_chain(self):
+        tiny_recipe = {
+            **ovl.RECIPE,
+            "context": 4,
+            "batch_size": 2,
+            "model": {"attn_impl": "manual", "dropout": 0, "embed_dim": 8,
+                      "max_seq_len": 4, "num_heads": 2, "num_layers": 1, "vocab_size": 16},
+        }
+        with mock.patch.object(ovl, "RECIPE", tiny_recipe):
+            model, opt = ovl.fresh()
+        model_file = self.run / "conversation-model.pt"
+        model_file.write_bytes(b"intact")
+        model_tmp = model_file.with_name("conversation-model.pt.tmp")
+        real_save = ovl.torch.save
+
+        def fail_on_model_save(obj, path, *args, **kwargs):
+            p = Path(path)
+            if p == model_tmp:
+                p.write_bytes(b"partial")
+                raise OSError("interrupted")
+            return real_save(obj, path, *args, **kwargs)
+
+        def invoke_final_boundary(_data, _model, o, on_boundary, *_rest):
+            on_boundary("final", ovl.initial_control(), o)
+
+        args = argparse.Namespace(data=str(self.run), out=str(self.run))
+        with mock.patch.object(ovl, "RECIPE", tiny_recipe), \
+             mock.patch.object(ovl, "fresh", return_value=(model, opt)), \
+             mock.patch.object(ovl, "run_phases", side_effect=invoke_final_boundary), \
+             mock.patch.object(ovl.torch, "save", side_effect=fail_on_model_save):
+            with self.assertRaises(OSError):
+                ovl._run_train(args, self.run)
+
+        self.assertEqual(model_file.read_bytes(), b"intact")
+        self.assertFalse(model_tmp.exists())
+        self.assertFalse((self.run / "chain.jsonl").exists())
+        self.assertTrue((self.run / "ckpt-00000.pt").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()
