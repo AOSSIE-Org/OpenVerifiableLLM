@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import errno
@@ -641,6 +642,81 @@ class ForkBoundaryTests(unittest.TestCase):
         torch.save({"control": e0["control"], "model": tampered, "opt": self.opt_state}, vrun / "ckpt-00000.pt")
         with self.assertRaisesRegex(SystemExit, "checkpoint 0 weights differ"):
             ovl.verify_segment(str(self.data), str(vrun), [e0, e1], 0)
+
+    def test_valid_checkpoint_from_wrong_boundary_rejected_by_fork_and_replay(self):
+        step_model, step_opt = ovl.fresh()
+        step_opt.zero_grad()
+        x = torch.zeros((1, 4), dtype=torch.long)
+        step_model(x)[0].sum().backward()
+        step_opt.step()
+        ctl1 = {**self.chain[0]["control"], "global_step": 1, "cursor": 4}
+        e1_step = {
+            "index": 1,
+            "kind": "progress",
+            "control": ctl1,
+            "state": ovl.state_digest(step_model, step_opt),
+            "model": ovl.model_digest(step_model.state_dict()),
+            "previous": link(self.chain[0]),
+            "time": 0,
+        }
+        step_chain = [self.chain[0], e1_step]
+        write_chain(self.run, step_chain)
+        torch.save(
+            {"control": ctl1, "model": step_model.state_dict(), "opt": step_opt.state_dict()},
+            self.run / "ckpt-00001.pt",
+        )
+
+        ovl._verify_checkpoint(self.run / "ckpt-00000.pt", step_chain[0], ovl.fresh()[0], map_location="cpu")
+        ovl._verify_checkpoint(self.run / "ckpt-00001.pt", step_chain[1], ovl.fresh()[0], map_location="cpu")
+
+        ckpt0_bytes = (self.run / "ckpt-00000.pt").read_bytes()
+        shutil.copyfile(self.run / "ckpt-00001.pt", self.run / "ckpt-00000.pt")
+        a0 = self.args(0)
+        with self.assertRaisesRegex(SystemExit, "checkpoint 0 control differs from the chain"):
+            ovl.cmd_fork(a0)
+        self.assertFalse(Path(a0.out).exists())
+
+        with self.assertRaisesRegex(SystemExit, "checkpoint 0 control differs from the chain"):
+            ovl.verify_segment(str(self.data), str(self.run), step_chain, 0)
+
+        vargs = argparse.Namespace(
+            run=str(self.run), data=str(self.data), weights=None,
+            segment=[0], random=None, all=False, anchor=None, no_anchor=True, no_timestamps=False,
+        )
+        with self.assertRaisesRegex(SystemExit, "checkpoint 0 control differs from the chain"):
+            ovl.cmd_verify(vargs)
+        self.assertFalse((self.run / "local-verifications.jsonl").exists())
+
+        (self.run / "ckpt-00000.pt").write_bytes(ckpt0_bytes)
+        shutil.copyfile(self.run / "ckpt-00000.pt", self.run / "ckpt-00001.pt")
+        a1 = self.args(1)
+        with self.assertRaisesRegex(SystemExit, "checkpoint 1 control differs from the chain"):
+            ovl.cmd_fork(a1)
+        self.assertFalse(Path(a1.out).exists())
+
+        fork_ctl = {**self.chain[0]["control"], "exclude": {"wikipedia": [[10, 3]]}}
+        e0 = self.chain[0]
+        e1_fork = {
+            "index": 1, "kind": "fork", "control": fork_ctl,
+            "state": e0["state"], "model": e0["model"],
+            "previous": link(e0), "time": 0,
+        }
+        vrun = self.root / "vfork_wrong_boundary"
+        vrun.mkdir()
+        write_chain(vrun, [e0, e1_fork])
+        (vrun / "ckpt-00000.pt").write_bytes(ckpt0_bytes)
+        torch.save({"control": fork_ctl, "model": self.model_state, "opt": self.opt_state}, vrun / "ckpt-00001.pt")
+        ovl.load_checkpoint(vrun, e1_fork, ovl.fresh()[0])
+
+        shutil.copyfile(vrun / "ckpt-00001.pt", vrun / "ckpt-00000.pt")
+        with self.assertRaisesRegex(SystemExit, "checkpoint 0 control differs from the chain"):
+            ovl.verify_segment(str(self.data), str(vrun), [e0, e1_fork], 0)
+        vfork_args = argparse.Namespace(
+            run=str(vrun), data=str(self.data), weights=None,
+            segment=[0], random=None, all=False, anchor=None, no_anchor=True, no_timestamps=False,
+        )
+        with self.assertRaisesRegex(SystemExit, "checkpoint 0 control differs from the chain"):
+            ovl.cmd_verify(vfork_args)
 
 
     def test_fork_preserves_inherited_receipts_and_stamps_new_entry(self):
