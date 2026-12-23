@@ -55,6 +55,16 @@ def _record_forward(seen):
     return mock.patch.object(ovl.TinyGPT, "forward", spy)
 
 
+def _leading_bos(ids):
+    """Number of BOS tokens at the very front of ``ids``."""
+    count = 0
+    for tok in ids:
+        if tok != BOS:
+            break
+        count += 1
+    return count
+
+
 class ChatPrefixTests(unittest.TestCase):
     """ovl.cmd_chat must feed [BOS, USER, ...] for the conversation model."""
 
@@ -84,10 +94,9 @@ class ChatPrefixTests(unittest.TestCase):
     def test_conversation_prompt_starts_with_bos_then_user(self):
         self.assertEqual(self._first_input("conversation")[:2], [BOS, USER])
 
-    def test_base_prompt_starts_with_bos(self):
-        first = self._first_input("base")
-        self.assertEqual(first[0], BOS)
-        self.assertNotEqual(first[0], USER)
+    def test_base_prompt_starts_with_exactly_one_bos(self):
+        # exactly one leading BOS: catches a missing BOS and a doubled one.
+        self.assertEqual(_leading_bos(self._first_input("base")), 1)
 
 
 class LooEvalPrefixTests(unittest.TestCase):
@@ -105,10 +114,8 @@ class LooEvalPrefixTests(unittest.TestCase):
     def test_chat_completion_starts_with_bos_then_user(self):
         self.assertEqual(self._first_input(chat=True)[:2], [BOS, USER])
 
-    def test_non_chat_completion_starts_with_bos(self):
-        first = self._first_input(chat=False)
-        self.assertEqual(first[0], BOS)
-        self.assertNotEqual(first[0], USER)
+    def test_non_chat_completion_starts_with_exactly_one_bos(self):
+        self.assertEqual(_leading_bos(self._first_input(chat=False)), 1)
 
 
 class ExportBosContractTests(unittest.TestCase):
@@ -173,12 +180,22 @@ class ExportBosBehaviourTests(unittest.TestCase):
         field = reader.fields[key]
         return bool(field.parts[field.data[0]][0])
 
+    def _field_str(self, reader, key):
+        field = reader.fields[key]
+        return bytes(field.parts[field.data[-1]]).decode("utf-8")
+
     def test_conversation_has_template_bos_and_no_auto_bos(self):
         r = self._export("conversation")
         # BOS comes from the chat template, so auto-prepend must be off,
         # otherwise every turn would carry two <|bos|> tokens.
         self.assertFalse(self._field_bool(r, "tokenizer.ggml.add_bos_token"))
+        # Inspect the template the exporter actually wrote, not the source
+        # constant, and require exactly one leading BOS placeholder so a
+        # doubled template (e.g. CHAT_TEMPLATE + CHAT_TEMPLATE) is rejected.
         self.assertIn("tokenizer.chat_template", r.fields)
+        template = self._field_str(r, "tokenizer.chat_template")
+        self.assertTrue(template.startswith("{{ bos_token }}"), template[:48])
+        self.assertEqual(template.count("{{ bos_token }}"), 1)
 
     def test_base_auto_prepends_bos(self):
         r = self._export("base")
