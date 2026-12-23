@@ -88,7 +88,8 @@ class CheckReleaseInstall(unittest.TestCase):
         self.assertEqual(code, 7, err)
         return (self.dir / "log").read_text().splitlines()[-1].removeprefix("SSL_CERT_FILE=")
 
-    @unittest.skipUnless(os.path.isfile("/etc/ssl/cert.pem"), "needs /etc/ssl/cert.pem")
+    @unittest.skipUnless(os.path.isfile("/etc/ssl/cert.pem") and shutil.which("openssl"),
+                         "needs /etc/ssl/cert.pem and openssl")
     def test_system_certificates_are_used_only_when_python_has_none(self):
         system = "/etc/ssl/cert.pem"
         bundle = Path(system).read_text()
@@ -98,16 +99,22 @@ class CheckReleaseInstall(unittest.TestCase):
         good.write_text(ca)
         bad.write_text("not a certificate\n")
         certs.mkdir()
+        openssl = shutil.which("openssl")
+        self.fake("openssl", f'#!/bin/sh\nexec "{openssl}" "$@"\n')
+        name = subprocess.run([openssl, "x509", "-noout", "-hash", "-in", str(good)],
+                              capture_output=True, text=True, check=True).stdout.strip()
+        wrong = "01234567" if name != "01234567" else "89abcdef"
 
         self.assertEqual(self.cert_file(), system)
         self.assertEqual(self.cert_file(FAKE_CAFILE=str(good)), "")
         self.assertEqual(self.cert_file(FAKE_CAFILE=str(bad)), system)
-        # A directory counts only if it holds a certificate under the hash name OpenSSL looks up.
+        # A directory counts only if it holds a certificate named by its own subject hash.
         self.assertEqual(self.cert_file(FAKE_CAPATH=str(certs)), system)
         (certs / "README").write_text(ca)
-        (certs / "01234567.0").write_text("not a certificate\n")
+        (certs / f"{wrong}.0").write_text(ca)
+        (certs / f"{name}.0").write_text("not a certificate\n")
         self.assertEqual(self.cert_file(FAKE_CAPATH=str(certs)), system)
-        (certs / "89abcdef.0").write_text(ca)
+        (certs / f"{name}.0").write_text(ca)
         self.assertEqual(self.cert_file(FAKE_CAPATH=str(certs)), "")
         # The user's own setting always wins.
         self.assertEqual(self.cert_file(SSL_CERT_FILE="/mine.pem"), "/mine.pem")

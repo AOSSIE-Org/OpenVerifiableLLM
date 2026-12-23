@@ -43,9 +43,9 @@ fi
 # python.org's Python on macOS has no CA certificates until its "Install Certificates" step is run, and
 # verify downloads the FreeTSA certificates over https. Use the system's bundle when Python finds none.
 # The default file or directory may exist and hold no certificate, so try to load one. In a directory
-# OpenSSL reads only files named by hash, such as 01234567.0.
-if [ -z "${SSL_CERT_FILE:-}${SSL_CERT_DIR:-}" ] && [ -f /etc/ssl/cert.pem ] && "$PY" -c 'import ssl, sys
-from glob import escape, glob
+# OpenSSL finds a certificate only by its subject hash, in a file such as 01234567.0.
+if [ -z "${SSL_CERT_FILE:-}${SSL_CERT_DIR:-}" ] && [ -f /etc/ssl/cert.pem ] && "$PY" -c 'import ssl, subprocess, sys
+from pathlib import Path
 def usable(path):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     try:
@@ -53,11 +53,12 @@ def usable(path):
     except OSError:
         return False
     return context.cert_store_stats()["x509_ca"] > 0
+def named_by_hash(path):
+    r = subprocess.run(["openssl", "x509", "-noout", "-hash", "-in", path], capture_output=True, text=True)
+    return r.stdout.strip() == path.stem
 p = ssl.get_default_verify_paths()
-files = [p.cafile] if p.cafile else []
-if p.capath:
-    files += glob(escape(p.capath) + "/" + "[0-9a-f]" * 8 + ".[0-9]*")
-sys.exit(any(map(usable, files)))'; then
+sys.exit(bool(p.cafile and usable(p.cafile)) or
+         any(usable(f) and named_by_hash(f) for f in Path(p.capath or "/nonexistent").glob("[0-9a-f]*.0")))'; then
   export SSL_CERT_FILE=/etc/ssl/cert.pem
 fi
 
