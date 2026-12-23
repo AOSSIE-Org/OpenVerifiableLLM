@@ -385,6 +385,26 @@ class TestMembershipProof(unittest.TestCase):
         self.assertIsNone(proof["anchor"])
         self.assertIn("WARNING: --no-anchor", err)
 
+    def test_main_no_anchor_still_checks_existing_anchor(self):
+        # --no-anchor only allows a run without anchor.json; it must not skip a mismatching one.
+        self.write_anchor(self.chain[:2])
+        with self.assertRaisesRegex(SystemExit, "chain head differs"):
+            self.run_main("--no-anchor", "--no-timestamps")
+        self.write_anchor(self.chain)
+        proof, err = self.run_main("--no-anchor", "--no-timestamps")
+        self.assertEqual(proof["anchor"]["chain_entries"], 3)
+        self.assertNotIn("WARNING: --no-anchor", err)
+
+    def test_main_verify_cmd_uses_the_same_anchor(self):
+        self.write_anchor(self.chain)
+        proof, _ = self.run_main("--no-timestamps")
+        self.assertTrue(proof["segment_details"][0]["verify_cmd"].endswith(f"--segment {proof['segments'][0]}"))
+        os.rename(self.run_dir / "anchor.json", self.root / "other anchor.json")
+        proof, _ = self.run_main("--anchor", str(self.root / "other anchor.json"), "--no-timestamps")
+        self.assertIn(f"--anchor '{self.root / 'other anchor.json'}'", proof["segment_details"][0]["verify_cmd"])
+        proof, _ = self.run_main("--no-anchor")
+        self.assertTrue(proof["segment_details"][0]["verify_cmd"].endswith("--no-anchor"))
+
     def test_main_explicit_anchor_path(self):
         self.write_anchor(self.chain[:2])  # anchor of an older head: must not match
         os.rename(self.run_dir / "anchor.json", self.root / "other-anchor.json")

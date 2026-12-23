@@ -107,6 +107,47 @@ The script downloads the prepared data (hash-checked), the record and only the c
 needs. It prints `segment k->k+1: MATCH` or `MISMATCH` for each segment, and appends the local
 result to `local-verifications.jsonl` (the published `verifications.jsonl` stays untouched).
 
+## Prove which segment trained on an article
+
+`proof.py` shows which segment trained on a Wikipedia article, or that an exclusion fork never saw
+it. It needs the prepared data and the record, but no GPU:
+
+```bash
+python simple/proof.py --data PREP --run RUN --article 12 > proof-12.json
+# anchor RUN/anchor.json: chain head MATCH (38 entries)
+# anchor timestamp freetsa: OK (Oct 20 14:38:43 2026 GMT)
+# anchor timestamp digicert: OK (Oct 20 14:38:43 2026 GMT)
+```
+
+Before it proves anything, it checks the chain against `RUN/anchor.json` (or `--anchor FILE`) and
+the anchor's timestamps, the same check `verify` runs. A rewritten chain fails here, even when its
+links have been recomputed. The progress lines go to stderr and the proof to stdout:
+
+```json
+{
+  "article": {"page_id": "12", "revision_id": "1372193622", "source_sha256": "859cf6cc…",
+              "targets": {"start": 0, "end": 9037, "count": 9037}, "tokens": 9037},
+  "membership_status": "trained",
+  "data_provenance": {"bound_to_chain": true, "stream_genesis_hash": "77911f50…"},
+  "segments": [0],
+  "segment_details": [{"segment": 0, "boundary_start": 0, "boundary_end": 1,
+                       "cursor_interval": [0, 274561003], "article_overlap_targets": [0, 9037],
+                       "boundary_start_state": "64041a47…", "boundary_end_state": "ef509032…",
+                       "verify_cmd": "python simple/ovl.py verify --data PREP --run RUN --segment 0"}],
+  "anchor": {"path": "RUN/anchor.json", "chain_entries": 38, "chain_head_sha256": "26191cd9…",
+             "timestamps": {"freetsa": "Oct 20 14:38:43 2026 GMT", "digicert": "Oct 20 14:38:43 2026 GMT"}}
+}
+```
+
+`membership_status` is `trained`, `excluded` (an exclusion fork skipped the article, and the proof
+then has an `exclusion_proof`) or `unreached`. `anchor` names the chain head that the proof is tied
+to. Run each `verify_cmd` to recompute that segment.
+
+`--no-anchor` is only for a run that has no `anchor.json` yet. The proof then has `"anchor": null`
+and a warning is printed. If `RUN/anchor.json` exists, it is still checked, so `--no-anchor` can't
+skip an anchor that doesn't match. `--no-timestamps` skips only the timestamp check (`"timestamps":
+null`).
+
 ## Check the timestamps by hand
 
 `verify` already does this. To do it yourself with `openssl`:
