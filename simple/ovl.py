@@ -345,14 +345,23 @@ def next_target(cursor, ranges):
 def step(model, opt, b, ctl):
     ids = b["target_ids"][b["mask"]]
     ranges = excluded(ctl)
-    expected, cursor = [], ctl["cursor"]
-    for _ in range(ids.numel()):  # the exact id sequence: consecutive, skipping each excluded range
-        cursor = next_target(cursor, ranges)
-        expected.append(cursor)
-        cursor += 1
-    if ids.numel() == 0 or ids.tolist() != expected:
+    n = ids.numel()
+    if n == 0:
         raise SystemExit(f"coverage error at cursor {ctl['cursor']}")  # gap, repeat or reorder
-    last = expected[-1]
+    if not ranges:
+        expected = torch.arange(ctl["cursor"], ctl["cursor"] + n, dtype=ids.dtype, device=ids.device)
+        if not torch.equal(ids, expected):
+            raise SystemExit(f"coverage error at cursor {ctl['cursor']}")  # gap, repeat or reorder
+        last = ctl["cursor"] + n - 1
+    else:
+        expected, cursor = [], ctl["cursor"]
+        for _ in range(n):  # the exact id sequence: consecutive, skipping each excluded range
+            cursor = next_target(cursor, ranges)
+            expected.append(cursor)
+            cursor += 1
+        if ids.tolist() != expected:
+            raise SystemExit(f"coverage error at cursor {ctl['cursor']}")  # gap, repeat or reorder
+        last = expected[-1]
     for g in opt.param_groups:
         g["lr"] = learning_rate(ctl)
     x, y, m = (b[k].to(DEV, non_blocking=True) for k in ("inputs", "targets", "mask"))
@@ -442,6 +451,24 @@ def read_chain(run):
     return chain
 
 
+def _atomic_replace(path, write_fn, tmp_name=None):
+    tmp = path.with_name(tmp_name or f"{path.name}.tmp")
+    try:
+        write_fn(tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _atomic_write_text(path, text):
+    _atomic_replace(path, lambda tmp: tmp.write_text(text, encoding="utf-8"))
+
+
+def _atomic_torch_save(obj, path, tmp_name=None):
+    _atomic_replace(path, lambda tmp: torch.save(obj, tmp), tmp_name=tmp_name)
+
+
 def check_recipe_and_data(chain, data):
     """Stop unless this ovl.py's RECIPE and the prepared data are the ones entry 0 recorded."""
     recipe = hashlib.sha256(json.dumps(RECIPE, sort_keys=True).encode()).hexdigest()
@@ -509,7 +536,7 @@ def _run_train(a, out):
         start = chain[-1]["control"]
         print(f"resuming at {start['phase']} epoch {start['epoch']} step {start['phase_step']}", flush=True)
     else:
-        (out / "recipe.json").write_text(json.dumps(RECIPE, sort_keys=True, indent=1), encoding="utf-8")
+        _atomic_write_text(out / "recipe.json", json.dumps(RECIPE, sort_keys=True, indent=1))
     stamping = []
 
     def boundary(kind, ctl, o):
@@ -524,11 +551,13 @@ def _run_train(a, out):
                              for p in ("wikipedia", "conversation")}
         # Every boundary checkpoint is kept: each one is the start of a verifiable segment.
         # Checkpoint first, then the chain entry, so a crash between them is harmless.
-        tmp = out / "ckpt.tmp"
-        torch.save({"control": ctl, "model": model.state_dict(), "opt": o.state_dict()}, tmp)
-        os.replace(tmp, out / f"ckpt-{entry['index']:05d}.pt")
+        _atomic_torch_save(
+            {"control": ctl, "model": model.state_dict(), "opt": o.state_dict()},
+            out / f"ckpt-{entry['index']:05d}.pt",
+            tmp_name="ckpt.tmp",
+        )
         if kind in ("base", "final"):
-            torch.save(model.state_dict(), out / f"{'base' if kind == 'base' else 'conversation'}-model.pt")
+            _atomic_torch_save(model.state_dict(), out / f"{'base' if kind == 'base' else 'conversation'}-model.pt")
         chain.append(entry)
         with (out / "chain.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(entry, sort_keys=True) + "\n")
