@@ -8,7 +8,9 @@ finding, or when there was nothing to review.
     OVL_DEVICE=cpu python simple/review_ckpt.py RUN
 """
 import hashlib
+import io
 import json
+import math
 import pickletools
 import re
 import sys
@@ -42,95 +44,347 @@ def strings(obj, out):
             strings(v, out)
     return out
 
+def inspect_zip(data):
+    """Validate ZIP structure from the exact checkpoint byte snapshot."""
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        names = z.namelist()
+
+        if len(names) != len(set(names)):
+            raise ValueError("Duplicate ZIP member names")
+
+        prefixes = {n.split("/", 1)[0] for n in names}
+        if len(prefixes) != 1:
+            raise ValueError("ZIP must contain exactly one prefix")
+
+        bad_members = [n for n in names if not MEMBER.fullmatch(n)]
+        if bad_members:
+            raise ValueError(f"Unexpected ZIP members: {bad_members[:5]}")
+
+        pkl_names = [n for n in names if n.endswith("/data.pkl")]
+        if len(pkl_names) != 1:
+            raise ValueError("ZIP must contain exactly one data.pkl")
+
+        pkl = z.read(pkl_names[0])
+
+    return names, prefixes, pkl
+def inspect_pickle(pkl, raw_ok, allowed):
+    """Reject unsupported globals and raw byte payloads."""
+    byte_opcodes = {
+        "BINBYTES",
+        "SHORT_BINBYTES",
+        "BINBYTES8",
+        "BYTEARRAY8",
+    }
+
+    for op, arg, _ in pickletools.genops(pkl):
+
+        if op.name in byte_opcodes:
+            raise ValueError(
+                f"Raw bytes/bytearray opcode: {op.name}"
+            )
+
+        if op.name == "STACK_GLOBAL":
+            raise ValueError("Unsupported STACK_GLOBAL opcode")
+
+        if op.name == "GLOBAL" and arg not in GLOBALS:
+            raise ValueError(f"Unauthorized pickle global: {arg}")
+
+        if isinstance(arg, (str, bytes, bytearray)):
+            if isinstance(arg, (bytes, bytearray)):
+                raise ValueError("Raw bytes/bytearray pickle argument")
+
+            if op.name != "GLOBAL" and arg not in raw_ok \
+                    and arg not in allowed \
+                    and not HEX64.fullmatch(arg) \
+                    and not arg.isdigit():
+                raise ValueError(
+                    f"Unexpected raw pickle string: {arg[:40]!r}"
+                )
 
 def review(path, entry, model_keys):
     problems = []
     data = path.read_bytes()
     sha = hashlib.sha256(data).hexdigest()
-    with zipfile.ZipFile(path) as z:
-        names = z.namelist()
-    bad_members = [n for n in names if not MEMBER.match(n)]
-    if bad_members:
-        problems.append(f"unexpected zip members {bad_members[:5]}")
-    prefixes = {n.split("/", 1)[0] for n in names}
-    ck = torch.load(path, map_location="cpu", weights_only=True)
+    names, prefixes, pkl = inspect_zip(data)
+    ck = torch.load(
+        io.BytesIO(data),
+        map_location="cpu",
+        weights_only=True,
+   )
+
+    if not isinstance(ck, dict):
+        problems.append("checkpoint must be a dictionary")
+        return {
+            "file": path.name,
+            "sha256": sha,
+            "bytes": len(data),
+            "result": "FAIL",
+            "problems": problems,
+        }
+
     if set(ck) != {"control", "model", "opt"}:
-        problems.append(f"top-level keys {sorted(ck)}")
-    ctl = ck.get("control", {})
-    excl = ctl.get("exclude")  # recorded by a fork: {phase: [[target_start, count], ...]}
-    if excl is not None and not (isinstance(excl, dict) and set(excl) <= {"wikipedia", "conversation"} and all(
-            isinstance(r, list) and len(r) == 2 and all(isinstance(v, int) for v in r) for rs in excl.values() for r in rs)):
-        problems.append("exclude field")
-    if set(ctl) - {"exclude"} != set(CONTROL) or any(not isinstance(ctl[k], t) for k, t in CONTROL.items()):
+        problems.append(f"top-level keys {sorted(map(repr, ck))}")
+
+    # Validate control before accessing its fields.
+    ctl = ck.get("control")
+    control_ok = isinstance(ctl, dict)
+
+    if not control_ok:
+        problems.append("control must be a dictionary")
+        ctl = {}
+
+    excl = ctl.get("exclude")
+    if excl is not None:
+        excl_ok = (
+            isinstance(excl, dict)
+            and set(excl) <= {"wikipedia", "conversation"}
+            and all(
+                isinstance(rs, list)
+                and all(
+                    isinstance(r, list)
+                    and len(r) == 2
+                    and all(type(v) is int for v in r)
+                    for r in rs
+                )
+                for rs in excl.values()
+            )
+        )
+        if not excl_ok:
+            problems.append("exclude field")
+            control_ok = False
+
+    control_fields_ok = (
+        set(ctl) - {"exclude"} == set(CONTROL)
+        and all(is_valid_type(ctl[k], t) for k, t in CONTROL.items())
+    )
+
+    if not control_fields_ok:
         problems.append("control fields")
-    elif ctl["phase"] not in ("wikipedia", "conversation") or not HEX64.match(ctl["batches"]) \
-            or len(ctl["pos"]) != 2 or not all(isinstance(v, int) for v in ctl["pos"]):
+        control_ok = False
+    elif (
+        ctl["phase"] not in ("wikipedia", "conversation")
+        or not HEX64.fullmatch(ctl["batches"])
+        or len(ctl["pos"]) != 2
+        or not all(type(v) is int for v in ctl["pos"])
+    ):
         problems.append("control values")
-    model = ck.get("model", {})
-    if sorted(model) != sorted(model_keys) or not all(torch.is_tensor(v) for v in model.values()):
+        control_ok = False
+
+    # Validate model state without assuming it is a dictionary.
+    model = ck.get("model")
+    model_ok = (
+        isinstance(model, dict)
+        and set(model) == set(model_keys)
+        and all(torch.is_tensor(v) for v in model.values())
+    )
+
+    if not model_ok:
         problems.append("model state names/types")
-    opt = ck.get("opt", {})
-    if set(opt) != {"state", "param_groups"}:
+        model = {}
+
+    opt = ck.get("opt")
+    opt_ok = isinstance(opt, dict) and set(opt) == {"state", "param_groups"}
+    optimizer_state_count = 0
+
+    if not opt_ok:
         problems.append("optimizer keys")
+        opt = {}
     else:
-        for s in opt["state"].values():
-            if set(s) != ADAM_STATE or not all(torch.is_tensor(v) for v in s.values()):
-                problems.append("optimizer state")
-                break
-        for g in opt["param_groups"]:
-            if not set(g) <= ADAM_GROUP:
-                problems.append(f"optimizer group keys {sorted(set(g) - ADAM_GROUP)}")
-    allowed = allowed_fields | set(model_keys)
-    # Raw pickle: only the three tensor-rebuild globals, and no text beyond field, parameter and
-    # module names, device labels, digits and hex digests (torch keeps module names in _metadata).
-    with zipfile.ZipFile(path) as z:
-        pkl = z.read(next(n for n in names if n.endswith("/data.pkl")))
+        state = opt["state"]
+        groups = opt["param_groups"]
+
+        if not isinstance(state, dict):
+            problems.append("optimizer state must be a dictionary")
+            opt_ok = False
+
+        if not isinstance(groups, list) or len(groups) != 1:
+            problems.append("optimizer must contain exactly one parameter group")
+            opt_ok = False
+
+        if opt_ok:
+            try:
+                validation_model, expected_optimizer = ovl.fresh()
+                parameters = list(validation_model.parameters())
+                expected_group = expected_optimizer.state_dict()["param_groups"][0]
+                group = groups[0]
+
+                expected_ids = list(range(len(parameters)))
+
+                if (
+                    not isinstance(group, dict)
+                    or set(group) != ADAM_GROUP
+                ):
+                    problems.append("optimizer group keys")
+                    opt_ok = False
+
+                else:
+                    if (
+                        not isinstance(group["params"], list)
+                        or any(type(pid) is not int for pid in group["params"])
+                        or group["params"] != expected_ids
+                    ):
+                        problems.append("optimizer parameter IDs")
+                        opt_ok = False
+
+                    lr = group["lr"]
+                    if (
+                        isinstance(lr, bool)
+                        or not isinstance(lr, (int, float))
+                        or not math.isfinite(lr)
+                        or lr <= 0
+                    ):
+                        problems.append("optimizer learning rate")
+                        opt_ok = False
+
+                    for key, expected in expected_group.items():
+                        if key in ("lr", "params"):
+                            continue
+
+                        actual = group[key]
+                        if type(actual) is not type(expected) or actual != expected:
+                            problems.append(f"optimizer configuration: {key}")
+                            opt_ok = False
+
+                if opt_ok:
+                    valid_ids = set(expected_ids)
+
+                    for pid, entry_state in state.items():
+                        if type(pid) is not int or pid not in valid_ids:
+                            problems.append("unknown optimizer parameter ID")
+                            opt_ok = False
+                            break
+
+                        if (
+                            not isinstance(entry_state, dict)
+                            or set(entry_state) != ADAM_STATE
+                        ):
+                            problems.append("optimizer state fields")
+                            opt_ok = False
+                            break
+
+                        parameter = parameters[pid]
+                        step = entry_state["step"]
+                        exp_avg = entry_state["exp_avg"]
+                        exp_avg_sq = entry_state["exp_avg_sq"]
+
+                        if (
+                            not torch.is_tensor(step)
+                            or step.ndim != 0
+                            or step.dtype != torch.float32
+                            or not torch.isfinite(step).all().item()
+                            or step.item() < 0
+                        ):
+                            problems.append("optimizer step tensor")
+                            opt_ok = False
+                            break
+
+                        for name, tensor in (
+                            ("exp_avg", exp_avg),
+                            ("exp_avg_sq", exp_avg_sq),
+                        ):
+                            if (
+                                not torch.is_tensor(tensor)
+                                or tensor.shape != parameter.shape
+                                or tensor.dtype != parameter.dtype
+                                or not torch.isfinite(tensor).all().item()
+                            ):
+                                problems.append(f"optimizer {name} tensor")
+                                opt_ok = False
+                                break
+
+                        if not opt_ok:
+                            break
+
+                        if torch.any(exp_avg_sq < 0).item():
+                            problems.append("negative optimizer variance")
+                            opt_ok = False
+                            break
+
+                        optimizer_state_count += len(entry_state)
+
+            except (KeyError, TypeError, ValueError, RuntimeError) as exc:
+                problems.append(
+                    f"optimizer validation failed: {type(exc).__name__}: {exc}"
+                )
+                opt_ok = False
+
     raw_ok = set(model_keys) | MODULES | {"_metadata", "version", "storage", "cpu", "cuda:0"}
-    for op, arg, _ in pickletools.genops(pkl):
-        if op.name == "GLOBAL" and arg not in GLOBALS:
-            problems.append(f"pickle global {arg}")
-        elif isinstance(arg, str) and op.name != "GLOBAL" and arg not in raw_ok and arg not in allowed_fields \
-                and not HEX64.match(arg) and not arg.isdigit():
-            problems.append(f"raw pickle string {arg[:40]!r}")
-            break
+    try:
+        inspect_pickle(pkl, raw_ok, allowed_fields)
+    except ValueError as exc:
+        problems.append(str(exc))
+    allowed = allowed_fields | set(model_keys)
     found = strings(ck, set())
     extra = sorted(s for s in found if s not in allowed and not HEX64.match(s))
     if extra:
         problems.append(f"unexpected strings {extra[:5]}")
-    # Binding to the committed chain entry (same checks the verifier makes).
+    # Bind the already-loaded checkpoint to the committed chain entry.
     if ctl != entry["control"]:
         problems.append("control differs from chain")
-    else:
-        m, _ = ovl.fresh()
-        opt_obj = ovl.load_checkpoint(path.parent, entry, m)  # exits on a state-digest mismatch
-        del opt_obj
-    return {"file": path.name, "sha256": sha, "bytes": len(data), "zip_prefixes": sorted(prefixes),
-            "zip_members": len(names), "tensors": len(model) + sum(len(s) for s in opt.get("state", {}).values()),
-            "strings_outside_allowlist": extra, "chain_entry": entry["index"], "chain_kind": entry["kind"],
-            "global_step": ctl.get("global_step"), "result": "PASS" if not problems else "FAIL", "problems": problems}
+    elif control_ok and model_ok and opt_ok:
+        try:
+            m, _ = ovl.fresh()
 
+            if ovl.model_digest(model) != entry["model"]:
+                problems.append("model differs from chain")
+            else:
+                m.load_state_dict(model)
+                m.lm_head.weight = m.transformer["wte"].weight
+
+                if ovl.model_digest(m.state_dict()) != entry["model"]:
+                    problems.append("loaded model differs from chain")
+                else:
+                    opt_obj = ovl.optimizer(m)
+                    opt_obj.load_state_dict(opt)
+
+                    if ovl.state_digest(m, opt_obj) != entry["state"]:
+                        problems.append("optimizer/model state differs from chain")
+
+        except (KeyError, TypeError, ValueError, RuntimeError) as exc:
+            problems.append(f"chain binding failed: {type(exc).__name__}: {exc}")
+    return {"file": path.name, "sha256": sha, "bytes": len(data), "zip_prefixes": sorted(prefixes),
+            "zip_members": len(names), "tensors": len(model) + optimizer_state_count,
+            "strings_outside_allowlist": extra, "chain_entry": entry["index"], "chain_kind": entry["kind"],
+           "global_step": (
+               ctl.get("global_step")
+               if type(ctl.get("global_step")) is int
+               else None
+            ),
+            "result": "PASS" if not problems else "FAIL",
+            "problems": problems,
+           }
 
 def review_model(path, entry, model_keys):
     """base-model.pt / conversation-model.pt: a bare state_dict equal to the committed model."""
     problems = []
     data = path.read_bytes()
-    with zipfile.ZipFile(path) as z:
-        names = z.namelist()
-        bad = [n for n in names if not MEMBER.match(n)]
-        pkl = z.read(next(n for n in names if n.endswith("/data.pkl")))
-    if bad:
-        problems.append(f"unexpected zip members {bad[:5]}")
-    sd = torch.load(path, map_location="cpu", weights_only=True)
-    if sorted(sd) != sorted(model_keys) or not all(torch.is_tensor(v) for v in sd.values()):
+    names, prefixes, pkl = inspect_zip(data)
+    sd = torch.load(
+        io.BytesIO(data),
+        map_location="cpu",
+        weights_only=True,
+    )
+    if not isinstance(sd, dict):
+        return {
+            "file": path.name,
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "bytes": len(data),
+            "result": "FAIL",
+            "problems": ["model checkpoint must be a dictionary"],
+        }
+    state_ok = (
+        all(isinstance(k, str) for k in sd)
+        and sorted(sd) == sorted(model_keys)
+        and all(torch.is_tensor(v) for v in sd.values())
+    )
+    if not state_ok:
         problems.append("state names/types")
     raw_ok = set(model_keys) | MODULES | {"_metadata", "version", "storage", "cpu", "cuda:0"}
-    for op, arg, _ in pickletools.genops(pkl):
-        if op.name == "GLOBAL" and arg not in GLOBALS:
-            problems.append(f"pickle global {arg}")
-        elif isinstance(arg, str) and op.name != "GLOBAL" and arg not in raw_ok and not arg.isdigit():
-            problems.append(f"raw pickle string {arg[:40]!r}")
-            break
-    if ovl.model_digest(sd) != entry["model"]:
+    try:
+        inspect_pickle(pkl, raw_ok, set())
+    except ValueError as exc:
+        problems.append(str(exc))
+    if state_ok and ovl.model_digest(sd) != entry["model"]:
         problems.append("weights differ from the committed chain entry")
     return {"file": path.name, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data),
             "zip_prefixes": sorted({n.split("/", 1)[0] for n in names}), "zip_members": len(names),
@@ -138,6 +392,11 @@ def review_model(path, entry, model_keys):
             "global_step": entry["control"]["global_step"], "strings_outside_allowlist": [],
             "result": "PASS" if not problems else "FAIL", "problems": problems}
 
+def is_valid_type(value, expected_type):
+    if expected_type is int:
+        return type(value) is int
+
+    return isinstance(value, expected_type)
 
 def main():
     run = Path(sys.argv[1])
@@ -153,14 +412,28 @@ def main():
         path = run / f"ckpt-{entry['index']:05d}.pt"
         if not path.exists():
             continue
-        r = review(path, entry, model_keys)
+        try:
+            r = review(path, entry, model_keys)
+        except Exception as exc:
+            r = {
+                "file": path.name,
+                "result": "FAIL",
+                "problems": [f"review error: {type(exc).__name__}: {exc}"],
+            }
         reviewed += 1
         failed |= r["result"] != "PASS"
         print(json.dumps(r, sort_keys=True), flush=True)
     for name, kind in (("base-model.pt", "base"), ("conversation-model.pt", "final")):
         entry = next((e for e in chain if e["kind"] == kind), None)
         if entry and (run / name).exists():
-            r = review_model(run / name, entry, model_keys)
+            try:
+                r = review_model(run / name, entry, model_keys)
+            except Exception as exc:
+                r = {
+                    "file": name,
+                    "result": "FAIL",
+                    "problems": [f"review error: {type(exc).__name__}: {exc}"],
+                }
             reviewed += 1
             failed |= r["result"] != "PASS"
             print(json.dumps(r, sort_keys=True), flush=True)
