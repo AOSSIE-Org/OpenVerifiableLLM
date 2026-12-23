@@ -190,7 +190,7 @@ def write(a, cfg, sd, vocab, merges, weights, path):
         w.add_pad_token_id(0)
         w.add_bos_token_id(1)
         w.add_eos_token_id(2)
-        w.add_add_bos_token(True)
+        w.add_add_bos_token(a.model == "base")
         if a.model == "conversation":
             w.add_chat_template(CHAT_TEMPLATE)
 
