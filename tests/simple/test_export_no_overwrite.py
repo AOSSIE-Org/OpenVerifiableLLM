@@ -57,9 +57,7 @@ def no_hard_links(*args):
     raise OSError("hard links are not supported")
 
 
-@pytest.mark.parametrize("link", [os.link, no_hard_links], ids=["hardlink", "copy"])
-def test_publish(tmp_path, monkeypatch, link):
-    monkeypatch.setattr(export_common.os, "link", link)
+def test_publish(tmp_path):
     tmp, out = tmp_path / "tmp", tmp_path / "out"
     tmp.write_bytes(b"export")
     export_common.publish(tmp, out)
@@ -68,3 +66,24 @@ def test_publish(tmp_path, monkeypatch, link):
     with pytest.raises(FileExistsError):
         export_common.publish(tmp, out)
     assert out.read_bytes() == b"export"
+
+
+def test_publish_without_hard_links_creates_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(export_common.os, "link", no_hard_links)
+    tmp, out = tmp_path / "tmp", tmp_path / "out"
+    tmp.write_bytes(b"export")
+    with pytest.raises(OSError, match="hard links"):
+        export_common.publish(tmp, out)
+    assert not os.path.lexists(out)
+
+
+def test_publish_succeeds_when_the_temporary_file_stays(tmp_path, monkeypatch, capsys):
+    def cannot_unlink(self, missing_ok=False):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(Path, "unlink", cannot_unlink)
+    tmp, out = tmp_path / "tmp", tmp_path / "out"
+    tmp.write_bytes(b"export")
+    export_common.publish(tmp, out)
+    assert out.read_bytes() == b"export"
+    assert "could not remove temporary file" in capsys.readouterr().err

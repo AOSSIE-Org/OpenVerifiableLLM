@@ -122,7 +122,7 @@ ollama create openverifiablellm -f Modelfile
 ollama run openverifiablellm "Tell me about the Moon."
 ```
 
-Both export scripts write a new file only: if `--out` already exists, they stop and leave it unchanged.
+Both export scripts write a new file only: if `--out` already exists, they stop and leave it unchanged. They also need the destination file system to support hard links.
 
 `--model base` exports the Wikipedia-only model instead; it continues text and doesn't chat. The
 GGUF's description records the SHA-256 of the `.pt` file it came from.

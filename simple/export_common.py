@@ -1,6 +1,6 @@
 """Shared by export_gguf.py and export_safetensors.py: an export never replaces an existing file."""
 import os
-import shutil
+import sys
 
 
 def temp_path(out):
@@ -14,21 +14,24 @@ def refuse_existing(parser, out):
         parser.error(f"--out {out} already exists; choose a new file name")
 
 
+def discard(tmp):
+    """Remove a temporary file if it can be; failing to must not change how the export ended."""
+    try:
+        tmp.unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"warning: could not remove temporary file {tmp}: {exc}", file=sys.stderr)
+
+
 def publish(tmp, out):
     """Give the finished file `tmp` the name `out`; raise FileExistsError if `out` is taken by now.
 
-    A hard link does this in one step. Where the file system has no hard links, `out` is created
-    exclusively and the bytes are copied into it.
+    A hard link does this in one step, so `out` is never seen half-written. Where the file system
+    has no hard links the export fails and `out` is not created.
     """
     try:
         os.link(tmp, out)
     except FileExistsError:
         raise
-    except OSError:
-        with open(tmp, "rb") as src, open(out, "xb") as dst:
-            try:
-                shutil.copyfileobj(src, dst)
-            except BaseException:
-                os.unlink(out)  # this call created it, so no earlier file is lost
-                raise
-    os.unlink(tmp)
+    except OSError as exc:
+        raise OSError(f"the file system of {out} needs to support hard links: {exc}") from exc
+    discard(tmp)

@@ -21,7 +21,7 @@ from safetensors.torch import load_file, save_file
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ovl  # noqa: E402
-from export_common import publish, refuse_existing, temp_path  # noqa: E402
+from export_common import discard, publish, refuse_existing, temp_path  # noqa: E402
 
 
 def main():
@@ -56,7 +56,7 @@ def main():
     except (OSError, SafetensorError) as exc:
         sys.exit(f"could not write {a.out}: {exc}")
     finally:
-        tmp.unlink(missing_ok=True)
+        discard(tmp)
     print(f"{a.out}: model digest {digest}")
 
 

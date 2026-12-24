@@ -24,7 +24,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from export_common import publish, refuse_existing, temp_path  # noqa: E402
+from export_common import discard, publish, refuse_existing, temp_path  # noqa: E402
 
 CONTROLS = ["<|pad|>", "<|bos|>", "<|eos|>", "<|user|>", "<|assistant|>"]  # ids 0-4, see data.py
 # Single and multi-turn chat in the training format: <|user|> text <|eos|> <|assistant|> text <|eos|> ...
@@ -167,7 +167,7 @@ def main():
             raise ValueError(f"wrote {written} tensors, expected {expected}")
         publish(tmp, out)
     except Exception as exc:
-        tmp.unlink(missing_ok=True)
+        discard(tmp)
         sys.exit(f"could not write {out}: {exc}")
     print(f"wrote {out}")
 
