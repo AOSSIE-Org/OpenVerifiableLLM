@@ -926,6 +926,10 @@ def cmd_chat(a):
     model.lm_head.weight = model.transformer["wte"].weight
     model.eval()
     ids = [i + OFFSET for i in tok.encode(a.prompt, add_special_tokens=False).ids]
+    vocab_size = model.transformer["wte"].num_embeddings
+    for token in ids:
+        if not 0 <= token < vocab_size:
+            sys.exit(f"tokenizer {tok_path}: input model token ID {token} is outside embedding vocabulary of size {vocab_size}")
     ids = ([BOS,USER] + ids + [EOS, ASSISTANT]) if a.model == "conversation" else ([BOS] + ids)
     g = torch.Generator(device=DEV).manual_seed(a.seed)
     out = []
@@ -938,6 +942,8 @@ def cmd_chat(a):
             nxt = int(torch.multinomial(torch.softmax(logits / a.temperature, -1), 1, generator=g))
         if nxt == EOS:
             break
+        if nxt >= OFFSET and tok.id_to_token(nxt - OFFSET) is None:
+            sys.exit(f"generated model token ID {nxt} has no corresponding tokenizer ID {nxt - OFFSET} in {tok_path}")
         ids.append(nxt)
         out.append(nxt)
     print(tok.decode([i - OFFSET for i in out if i >= OFFSET]))
