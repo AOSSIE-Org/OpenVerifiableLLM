@@ -341,6 +341,33 @@ def test_cli_campaign(tmp_path):
     assert json.loads((tmp_path / name.removeprefix("checkers/")).read_text()) == json.loads(text)
 
 
+def test_cli_ledger_when_registrations_exceed_the_segments(tmp_path, monkeypatch, capsys):
+    # 40 people register one check each in a campaign on 37 segments, so positions 37..39 start the order again.
+    _, commit = git_repo(tmp_path / "repo")
+    merges = {commit(campaign_file()): (1, MERGED - 5000)}
+    keys = [Ed25519PrivateKey.generate() for _ in range(40)]
+    for i, key in enumerate(keys):
+        merges[commit(reg_file(key))] = (i + 2, MERGED - 1000 + i)  # merged in this order, before the close
+    monkeypatch.setattr(checkers, "github_merge", lambda sha, repo: merges[sha])
+    (tmp_path / "rounds.json").write_text(json.dumps(ROUNDS))
+    (tmp_path / "receipts").mkdir()
+    for i, key in enumerate(keys):
+        name, data = signed(key, tmp_path, position=i)
+        (tmp_path / "receipts" / f"{name}.json").write_bytes(data)
+    capsys.readouterr()
+    assert checkers.main(["ledger", "--anchor", str(ANCHOR), "--rounds", str(tmp_path / "rounds.json"),
+                          "--receipts", str(tmp_path / "receipts"), "--repo", str(tmp_path / "repo"),
+                          "--now", str(MERGED + DAY), "--independent", *map(fp_of, keys)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    drew = {c["position"]: c["segments"] for k in out["keys"] for c in k["checks"]}
+    assert (out["campaign"]["positions"], out["campaign"]["distinct_segments"], sorted(drew)) == (40, 37, list(range(40)))
+    assert len({s for p in range(37) for s in drew[p]}) == 37
+    assert [drew[p] for p in (37, 38, 39)] == [drew[p] for p in (0, 1, 2)]
+    assert {c["status"] for k in out["keys"] for c in k["checks"]} == {"MATCH"}
+    assert (out["bound"]["campaign_match_positions"], out["bound"]["campaign_segments_covered"]) == (40, 37)
+    assert (out["verdict"], out["bound"]["max_forged_segments"], out["rejected"]) == ("CLEAN", 0, [])
+
+
 def test_cli_plan(capsys):
     assert checkers.main(["plan", "--segments", "37", "--forged", "1"]) == 0
     out = json.loads(capsys.readouterr().out)

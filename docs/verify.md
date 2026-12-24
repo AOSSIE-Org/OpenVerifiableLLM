@@ -230,3 +230,16 @@ A campaign has one position per segment, 37 here. Positions after that start the
 those checks repeat segments that earlier ones drew. The ledger reports the positions a campaign assigned
 (`positions`) and the distinct segments they cover (`distinct_segments`) separately, and the bound counts
 only the distinct segments that MATCH checks covered (`campaign_segments_covered`).
+
+For example, with 40 registrations of one check each, 3 more than there are segments, and a MATCH
+receipt for every check, `ledger` prints this (other fields left out):
+
+```text
+"verdict": "CLEAN",
+"campaign": {"round": 33803213, "positions": 40, "distinct_segments": 37},
+"bound": {"independent_match_checks": 40, "campaign_match_positions": 40, "campaign_segments_covered": 37, "max_forged_segments": 0}
+```
+
+Positions 37, 38 and 39 drew segments 25, 12 and 8, the same as positions 0, 1 and 2, so the 40 checks
+cover 37 segments. `test_cli_ledger_when_registrations_exceed_the_segments` in
+`tests/simple/test_checkers.py` runs this case.
