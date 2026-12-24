@@ -151,6 +151,21 @@ def test_cli_keygen_derive_sign_verify(tmp_path, capsys):
     assert receipt.main(["verify", str(failed), "--anchor", str(ANCHOR), "--rounds", str(rounds)]) == 0
     got = json.loads(capsys.readouterr().out)
     assert (got["verdict"], [r["outcome"] for r in got["results"]]) == ("VALID", ["MISMATCH"])
+    # The four rows of the table in simple/README.md: only a round in the rounds file gives VALID.
+    missing, other = tmp_path / "missing.json", tmp_path / "other.json"
+    missing.write_text(json.dumps({str(ROUND + 1): SIG}))
+    other.write_text(json.dumps({str(ROUND): "11" * 48}))
+    allow = ["--allow-unverified-beacon"]
+    for extra, code, says in ((["--rounds", str(rounds), *allow], 0, "VALID"),
+                              ([], 1, "is not in the rounds file"),
+                              (["--rounds", str(missing)], 1, "is not in the rounds file"),
+                              (allow, 0, "WELL_FORMED"),
+                              (["--rounds", str(missing), *allow], 0, "WELL_FORMED"),
+                              (["--rounds", str(other)], 1, "differs from the rounds file"),
+                              (["--rounds", str(other), *allow], 1, "differs from the rounds file")):
+        assert receipt.main(["verify", str(out), "--anchor", str(ANCHOR), *extra]) == code
+        got = capsys.readouterr()
+        assert json.loads(got.out)["verdict"] == says if code == 0 else says in got.err
     for name in ("checker.key", "checker.key.pub"):  # keygen never overwrites a key, even if its other half is gone
         assert receipt.main(["keygen", "--out", str(tmp_path / "checker.key")]) == 1
         (tmp_path / name).rename(tmp_path / f"{name}.moved")

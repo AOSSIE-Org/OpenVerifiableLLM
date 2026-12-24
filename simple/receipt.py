@@ -16,6 +16,8 @@ shows both, and how to get ROUNDS.json from drand rather than from the receipt.
 Limits of this first version:
 - VALID means the round's signature equals the one in ROUNDS.json ({"round": "signature hex"}).
   verify does not check that file against drand.
+- WELL_FORMED, only with --allow-unverified-beacon, means ROUNDS.json doesn't have the round, so nothing
+  confirms the signature in the receipt. It exits with 0 like VALID; count only VALID as a check.
 - The checker chooses the round and the key. Until checks are registered before the round exists,
   a checker could try rounds or keys until one draws the segment they want.
 """
