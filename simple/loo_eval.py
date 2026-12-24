@@ -264,14 +264,9 @@ def main():
     hi = min(original_base["control"]["cursor"], fork_base["control"]["cursor"])  # controls trained by both
     tok, mask = stream_arrays(Path(a.data) / "wikipedia")
     gone, pool = [], []
-    ranges = entry["control"]["exclude"]["wikipedia"]
-    skip, whole = ovl.merged(ranges), {tuple(r) for r in ranges}
     with (Path(a.data) / "wikipedia" / "documents.jsonl").open("rb") as f:
         for line in f:
             d = json.loads(line)
-            if ovl.overlaps(skip, d["target_start"], d["targets"]) and (d["target_start"], d["targets"]) not in whole:
-                p.error(f"--fork {a.fork}: a removed range does not match document {d['identity']} exactly; "
-                        "loo_eval.py compares whole removed documents only")
             if d["target_start"] in removed:
                 # cmd_fork records each removed document as [target_start, targets], and the replay skips that range
                 if removed[d["target_start"]] != d["targets"]:

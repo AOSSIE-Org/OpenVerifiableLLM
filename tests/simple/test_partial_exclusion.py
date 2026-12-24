@@ -1,10 +1,8 @@
 """Forks that remove windows inside a document: the loaders, `fork --exclude-ranges`, and a tiny
 model trained through such a fork on CPU and then verified."""
 import argparse
-import contextlib
 import hashlib
 import importlib.util
-import io
 import json
 import os
 from pathlib import Path
@@ -214,9 +212,34 @@ class PartialExclusionTests(unittest.TestCase):
         self.assertEqual(entry["control"]["exclude"], {"wikipedia": spec["ranges"]})
         self.assertEqual(entry["fork"]["ranges_file_sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
 
+    def test_the_base_follows_the_last_kept_window_when_the_excluded_one_ends_wikipedia(self):
+        chain = self.train(self.root / "run")
+        d, step, seen = row(self.prep, 107), ovl.step, []  # the last document: 13 targets, windows of 4, 4, 4, 1
+
+        def record(model, opt, b, ctl):
+            seen.append((ctl["phase"], ctl["global_step"], ctl["cursor"]))
+            return step(model, opt, b, ctl)
+        fork, _ = self.fork(1, [[d["target_start"] + 12, 1]])
+        with mock.patch.object(ovl, "step", record):
+            got = self.train(fork)
+        bases = [e for e in got if e["kind"] == "base"]
+        updates = sum(phase == "wikipedia" for phase, _, _ in seen)
+        self.assertEqual(len(bases), 1)
+        self.assertEqual(bases[0]["control"]["cursor"], d["target_start"] + 12)
+        self.assertEqual(bases[0]["control"]["global_step"], chain[1]["control"]["global_step"] + updates)
+        # The first conversation update starts from the base: the next global step, at cursor 0.
+        self.assertEqual(next(s for s in seen if s[0] == "conversation"), ("conversation", bases[0]["control"]["global_step"], 0))
+        for j in range(1, len(got) - 1):
+            self.assertTrue(ovl.verify_segment(str(self.prep), fork, got, j))
+
     def test_loo_eval_refuses_ranges_that_are_not_whole_documents(self):
-        # loo_eval.py scores whole removed documents. Without this check a range inside one matched no
-        # document, and a range over two put the second in the control pool; neither was an error.
+        # loo_eval.py scores whole removed documents, and since #416 it refuses any other range. A range
+        # inside one document would otherwise match no document, and a range over two would put the
+        # second in the control pool.
+        stream = self.prep / "wikipedia" / "stream.json"  # loo_eval.py hashes these files against stream.json
+        files = [{"path": n, "sha256": hashlib.sha256((self.prep / "wikipedia" / n).read_bytes()).hexdigest()}
+                 for n in ("documents.jsonl", "tokens.u16", "mask.u8")]
+        stream.write_text(json.dumps({**json.loads(stream.read_text()), "files": files}))
         self.train(self.root / "run")
         (self.prep / "tokenizer").mkdir()
         Tokenizer(WordLevel({"[UNK]": 0}, unk_token="[UNK]")).save(str(self.prep / "tokenizer" / "tokenizer.json"))
@@ -224,19 +247,20 @@ class PartialExclusionTests(unittest.TestCase):
         loo = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(loo)
         a, b = row(self.prep, 105), row(self.prep, 106)
-        for name, ranges in (("cut", [[a["target_start"] + 4, 4]]),
-                             ("span", [[a["target_start"], a["targets"] + b["targets"]]])):
+        cut, span = a["target_start"] + 4, a["targets"] + b["targets"]
+        for name, ranges, error in (
+                ("cut", [[cut, 4]], f"excludes a range at {cut}, but no document in wikipedia/documents.jsonl starts there"),
+                ("span", [[a["target_start"], span]],
+                 rf"excludes \[{a['target_start']}, {span}\], but the document at {a['target_start']} has {a['targets']} targets")):
             with self.subTest(name):
                 fork, _ = self.fork(1, ranges, name=name)
                 self.train(fork)
                 argv = ["loo_eval.py", "--data", str(self.prep), "--original", str(self.root / "run"),
                         "--fork", str(fork)]
-                err = io.StringIO()
                 # The runs were trained with this test's RECIPE.
                 with (mock.patch.object(sys, "argv", argv), mock.patch.object(loo.ovl, "RECIPE", RECIPE),
-                      contextlib.redirect_stderr(err), self.assertRaises(SystemExit)):
+                      self.assertRaisesRegex(SystemExit, f"^fork run: fork entry 2 {error}$")):
                     loo.main()
-                self.assertIn("compares whole removed documents only", err.getvalue())
 
 
 if __name__ == "__main__":
