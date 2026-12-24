@@ -119,16 +119,12 @@ class LooEvalPrefixTests(unittest.TestCase):
 
 
 class ExportBosContractTests(unittest.TestCase):
-    """The GGUF chat template and the Ollama Modelfile must emit one BOS."""
+    """The Ollama Modelfile must emit exactly one BOS.
 
-    def test_gguf_chat_template_emits_bos_token(self):
-        # Read the source so this guard never depends on the gguf package
-        # (export_gguf imports gguf at module load).
-        source = (ROOT / "simple" / "export_gguf.py").read_text(encoding="utf-8")
-        assign = next(l for l in source.splitlines()
-                      if l.strip().startswith("CHAT_TEMPLATE"))
-        self.assertIn('("{{ bos_token }}', assign)
-        self.assertEqual(source.count("{{ bos_token }}"), 1)
+    The GGUF chat template is checked on the exported artifact in
+    ``ExportBosBehaviourTests`` rather than by reading the exporter source,
+    which would couple the test to how ``CHAT_TEMPLATE`` is spelled.
+    """
 
     def test_modelfile_template_starts_with_bos(self):
         text = (ROOT / "simple" / "Modelfile").read_text(encoding="utf-8")
