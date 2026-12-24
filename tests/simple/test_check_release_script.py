@@ -11,14 +11,22 @@ SCRIPT = Path(__file__).resolve().parents[2] / "simple" / "check_release.sh"
 # On macOS /bin/bash is always 3.2, even when a newer bash comes first on PATH.
 BASH = "/bin/bash" if os.path.exists("/bin/bash") else shutil.which("bash")
 
-# Logs its arguments. `-m venv DIR` puts a copy in DIR; installing torch fails while $FAKE_FAIL is
+# Logs its arguments. `-m venv DIR` puts a copy in DIR (using bin/python by default or
+# Scripts/python.exe when FAKE_VENV_LAYOUT=windows); installing torch fails while $FAKE_FAIL is
 # set; the download step (`python - ...`) exits 7, which ends the script right after the install.
 # The CA check (`python -c "import ssl..."`) runs in the real Python, with $FAKE_CAFILE and $FAKE_CAPATH
 # as its default certificate file and directory.
 FAKE_PYTHON = """#!/bin/sh
+echo "CALL:$0" >> "$FAKE_LOG"
 echo "$*" >> "$FAKE_LOG"
 case "$*" in
-  "-m venv "*) mkdir -p "$3/bin"; cp "$0" "$3/bin/python" ;;
+  "-m venv "*)
+    if [ "${FAKE_VENV_LAYOUT:-unix}" = "windows" ]; then
+      mkdir -p "$3/Scripts"; cp "$0" "$3/Scripts/python.exe"
+    else
+      mkdir -p "$3/bin"; cp "$0" "$3/bin/python"
+    fi
+    ;;
   *" torch") [ -z "$FAKE_FAIL" ] || exit 9 ;;
   "-c import ssl"*) SSL_CERT_FILE=$FAKE_CAFILE SSL_CERT_DIR=$FAKE_CAPATH exec "$REAL_PYTHON" "$@" ;;
   "- "*) echo "SSL_CERT_FILE=$SSL_CERT_FILE" >> "$FAKE_LOG"; exit 7 ;;
@@ -54,6 +62,9 @@ class CheckReleaseInstall(unittest.TestCase):
         r = subprocess.run([BASH, str(SCRIPT), str(self.dir / "work")], env=env, capture_output=True, text=True)
         return r.returncode, r.stderr, [x for x in log.read_text().splitlines() if x.startswith("-m pip install")]
 
+    def logged_calls(self):
+        return [x.removeprefix("CALL:") for x in (self.dir / "log").read_text().splitlines() if x.startswith("CALL:")]
+
     def test_macos_installs_torch_without_an_index(self):
         # Fails on macOS's bash 3.2 if the empty TORCH_INDEX is expanded unguarded.
         code, err, pip = self.run_script("Darwin")
@@ -83,33 +94,40 @@ class CheckReleaseInstall(unittest.TestCase):
         self.assertIn("-m pip install -q numpy huggingface_hub", pip)
 
     def test_windows_venv_reuse_and_interrupted_retry(self):
-        venv_scripts = self.dir / "work" / "venv" / "Scripts"
-        venv_scripts.mkdir(parents=True)
-        win_python = venv_scripts / "python.exe"
-        win_python.write_text(FAKE_PYTHON)
-        win_python.chmod(0o755)
+        win_python = self.dir / "work" / "venv" / "Scripts" / "python.exe"
+        unix_python = self.dir / "work" / "venv" / "bin" / "python"
+        marker = self.dir / "work" / "venv" / ".ovl-installed"
 
-        # Interrupted install (Scripts/python.exe exists, no .ovl-installed): retries and fails.
-        code, err, pip = self.run_script("MINGW64_NT-10.0-26100", fail="1")
+        # Fresh creation with interrupted install (no .ovl-installed written).
+        code, err, pip = self.run_script("MINGW64_NT-10.0-26100", fail="1", FAKE_VENV_LAYOUT="windows")
         self.assertEqual(code, 9, err)
-        self.assertFalse((self.dir / "work" / "venv" / ".ovl-installed").exists())
+        self.assertFalse(unix_python.exists())
+        self.assertTrue(win_python.is_file())
+        self.assertFalse(marker.exists())
+        self.assertIn(str(win_python), self.logged_calls())
 
-        # Retry succeeds and writes the completion marker.
-        code, err, pip = self.run_script("MINGW64_NT-10.0-26100")
+        # Retry succeeds using Scripts/python.exe and writes the completion marker.
+        code, err, pip = self.run_script("MINGW64_NT-10.0-26100", FAKE_VENV_LAYOUT="windows")
         self.assertEqual(code, 7, err)
+        self.assertFalse(unix_python.exists())
         self.assertIn("-m pip install -q numpy huggingface_hub", pip)
-        self.assertTrue((self.dir / "work" / "venv" / ".ovl-installed").is_file())
+        self.assertTrue(marker.is_file())
+        self.assertIn(str(win_python), self.logged_calls())
 
-        # Second invocation with completed install reuses the venv without reinstalling.
-        code, err, pip = self.run_script("MINGW64_NT-10.0-26100")
+        # Second invocation with completed install reuses Scripts/python.exe without reinstalling.
+        code, err, pip = self.run_script("MINGW64_NT-10.0-26100", FAKE_VENV_LAYOUT="windows")
         self.assertEqual(code, 7, err)
+        self.assertFalse(unix_python.exists())
         self.assertEqual(pip, [])
+        self.assertIn(str(win_python), self.logged_calls())
 
         # Removing .ovl-installed (even with Scripts/python.exe intact) forces a retry.
-        (self.dir / "work" / "venv" / ".ovl-installed").unlink()
-        code, err, pip = self.run_script("MINGW64_NT-10.0-26100")
+        marker.unlink()
+        code, err, pip = self.run_script("MINGW64_NT-10.0-26100", FAKE_VENV_LAYOUT="windows")
         self.assertEqual(code, 7, err)
+        self.assertFalse(unix_python.exists())
         self.assertIn("-m pip install -q torch", pip)
+        self.assertIn(str(win_python), self.logged_calls())
 
     def cert_file(self, **extra):
         """The SSL_CERT_FILE that the download step and everything after it gets."""
