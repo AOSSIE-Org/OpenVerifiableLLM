@@ -5,8 +5,9 @@ import { resolve } from 'node:path';
 import { claimsFor, timelineClaims } from '../src/content/claims';
 import type { RawVerificationCheck } from '../src/data/contracts';
 import { sha256Hex } from '../src/data/sha256';
+import { validateEvidence } from '../src/data/validate';
 import { checksForOdds, combine, datasetUrl, deriveCoverage, detectionOdds, summarize, verdict } from '../src/data/facts';
-import { loadEvidence, withMismatch, withoutChecks } from './evidence-cases';
+import { loadEvidence, withMismatch, withoutChecks, withMixedMatchingHardware, withTrainingPodOnly } from './evidence-cases';
 
 const check = (segment: number, checker: string, result: RawVerificationCheck['result']): RawVerificationCheck => ({
   segment,
@@ -116,6 +117,11 @@ describe('summary of the real snapshot', () => {
     expect(facts.evidenceUrl).toMatch(/\/tree\/96dc282a$/);
   });
 
+  it('describes the published GPU as hardware observed in matching project checks', () => {
+    const claims = claimsFor(summarize(validateEvidence(loadEvidence())));
+    expect(claims.results.subtitle).toBe('Recomputed bit for bit by the project; 0 independent checks so far. Matching project checks used RTX 5090.');
+  });
+
   it('pins the download command to the same revision', () => {
     const command = claimsFor(facts).ladder.map(s => s.command ?? '').join('\n');
     expect(command).toContain(`--revision ${facts.revisionFull}`);
@@ -197,7 +203,7 @@ describe('facts that come from the snapshot', () => {
     evidence.verifications.rawChecks.forEach(c => { c.gpu = 'NVIDIA GeForce RTX 4090'; });
     const claims = claimsFor(summarize(evidence));
     expect(claims.lead).toContain('116 million parameters');
-    expect(claims.results.subtitle).toContain('second RTX 4090');
+    expect(claims.results.subtitle).toContain('Matching project checks used RTX 4090.');
     expect(claims.ladder[2].meta).toContain('RTX 4090');
   });
 
@@ -212,6 +218,68 @@ describe('facts that come from the snapshot', () => {
 });
 
 describe('claims never go beyond the data', () => {
+  it('separates aggregate coverage from hardware matching disjoint segments', () => {
+    const evidence = validateEvidence(withMixedMatchingHardware());
+    const facts = summarize(evidence);
+    const claims = claimsFor(facts);
+
+    expect(facts).toMatchObject({ checkGpu: 'RTX 5090 / RTX 4090', projectMatched: 37, projectMismatched: 0, projectUnchecked: 0, projectChecks: 46, independentChecks: 0 });
+    for (const c of evidence.verifications.rawChecks) {
+      expect(c.result).toBe('MATCH');
+      expect(c.gpu).toBe(c.segment < 20 ? 'NVIDIA GeForce RTX 5090' : 'NVIDIA GeForce RTX 4090');
+    }
+    expect(claims.results.subtitle).toBe('Recomputed bit for bit by the project; 0 independent checks so far. Matching project checks used RTX 5090 / RTX 4090.');
+    expect(claims.how[4].text).toBe('Rerun a segment and compare the bytes. Matching project checks used RTX 5090 / RTX 4090.');
+    expect(claims.ladder[2].meta).toBe('About US$1–1.50 · Matching project checks used RTX 5090 / RTX 4090');
+    expect(claims.faq[3].a).toContain('does not establish a match for every segment on each GPU type');
+    expect(JSON.stringify(claims)).not.toContain('on a second');
+  });
+
+  it('includes training-pod-only matches without asserting a second device', () => {
+    const evidence = validateEvidence(withTrainingPodOnly());
+    const facts = summarize(evidence);
+    const claims = claimsFor(facts);
+
+    expect(evidence.verifications.rawChecks.every(c => c.checker === 'project training pod' && c.result === 'MATCH')).toBe(true);
+    expect(facts).toMatchObject({ checkGpu: 'RTX 5090', projectMatched: 8, projectUnchecked: 29, projectChecks: 8, independentChecks: 0 });
+    expect(claims.results.subtitle).toBe('8 of 37 segments recomputed bit for bit by the project; 0 independent checks so far. Matching project checks used RTX 5090.');
+    expect(JSON.stringify(claims)).not.toMatch(/second (device|pod|RTX)/i);
+  });
+
+  it('does not recommend hardware whose only project check mismatched', () => {
+    const evidence = withMismatch(5);
+    evidence.verifications.rawChecks.find(c => c.segment === 5)!.gpu = 'CPU';
+    evidence.verifications.coverage = deriveCoverage(evidence.verifications.rawChecks, evidence.verifications.uniqueSegments);
+    const facts = summarize(validateEvidence(evidence));
+    const claims = claimsFor(facts);
+
+    expect(facts.checkGpu).toBe('RTX 5090');
+    expect(claims.results.subtitle).not.toContain('CPU');
+    expect(claims.how[4].text).not.toContain('CPU');
+    expect(claims.faq[3].a).not.toContain('CPU');
+    expect(claims.ladder[2].meta).not.toContain('CPU');
+    expect(facts.projectMismatched).toBe(1);
+    expect(facts.projectChecksMismatched).toBe(1);
+    expect(facts.totalChecks).toBe(46);
+    expect(evidence.verifications.rawChecks.find(c => c.segment === 5)?.result).toBe('MISMATCH');
+  });
+
+  it('makes no matching-hardware claim when every project check mismatched', () => {
+    const evidence = loadEvidence();
+    evidence.verifications.rawChecks.forEach(c => { c.result = 'MISMATCH'; });
+    evidence.verifications.coverage = deriveCoverage(evidence.verifications.rawChecks, evidence.verifications.uniqueSegments);
+    const facts = summarize(validateEvidence(evidence));
+    const claims = claimsFor(facts);
+
+    expect(facts.checkGpu).toBe('');
+    expect(claims.results.subtitle).not.toContain('RTX 5090');
+    expect(claims.results.subtitle).toContain('No project check has identified matching hardware yet.');
+    expect(claims.how[4].text).not.toContain('RTX 5090');
+    expect(claims.faq[3].a).not.toContain('the bits match');
+    expect(claims.faq[3].a).toContain('No project check');
+    expect(claims.ladder[2].meta).not.toContain('RTX 5090');
+  });
+
   it('drops the all-matched claims when a segment mismatches', () => {
     const facts = summarize(withMismatch(5));
     expect(facts).toMatchObject({ projectMatched: 36, projectMismatched: 1, projectUnchecked: 0 });
