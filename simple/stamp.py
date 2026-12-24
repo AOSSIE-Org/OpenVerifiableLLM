@@ -135,7 +135,8 @@ def main():
     if not chain:
         sys.exit(f"{chain_file} has no chain entries")
     for i, e in enumerate(chain):  # same links ovl.py verify checks; a stamp proves nothing for a broken chain
-        if e["index"] != i or e["previous"] != (entry_hash(chain[i - 1]) if i else None):
+        # type() because True == 1 and False == 0 in Python: comparing values alone accepts them as an index.
+        if type(e["index"]) is not int or e["index"] != i or e["previous"] != (entry_hash(chain[i - 1]) if i else None):
             sys.exit(f"{chain_file}: chain link broken at entry {i}")
     if a.check:
         sys.exit(0 if check(a.run, chain) else 1)

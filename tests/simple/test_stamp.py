@@ -1,13 +1,17 @@
 """Unit tests for simple/stamp.py."""
+import contextlib
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 PYTHON = sys.executable
+sys.path.insert(0, str(ROOT / "simple"))
+import stamp  # noqa: E402
 
 
 class StampMainTests(unittest.TestCase):
@@ -65,6 +69,24 @@ class StampMainTests(unittest.TestCase):
             code, out, err = self._run_stamp(["--check"])
             self.assertNotEqual(code, 0)
             self.assertIn(f"line {len(entries)} is not a chain entry", err)
+
+    def test_an_index_that_is_not_an_integer_stops_before_any_timestamp_request(self):
+        for first, second, broken in ((0, 1, None), (False, 1, 0), (0, True, 1), (0, 1.0, 1), (0, "1", 1)):
+            e0 = {"index": first, "kind": "initial", "previous": None}
+            chain = [e0, {"index": second, "kind": "progress", "previous": stamp.entry_hash(e0)}]
+            (self.run / "chain.jsonl").write_text("".join(json.dumps(e) + "\n" for e in chain))
+            for args in ([], ["--check"]):
+                with (self.subTest(index=(first, second), args=args), mock.patch("time.sleep"), mock.patch("builtins.print"),
+                      mock.patch("urllib.request.urlopen", side_effect=OSError("no network in tests")) as ask,
+                      mock.patch.object(sys, "argv", ["stamp.py", str(self.run), *args])):
+                    if broken is None:  # a sound chain does ask, so the check below would notice a request
+                        with contextlib.suppress(OSError):
+                            stamp.main()
+                        ask.assert_called()
+                        continue
+                    with self.assertRaisesRegex(SystemExit, f"chain link broken at entry {broken}$"):
+                        stamp.main()
+                    ask.assert_not_called()
 
 
 if __name__ == "__main__":
