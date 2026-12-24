@@ -685,15 +685,20 @@ def weights_verdict(chain, hit, ok):
     return "NOT in the chain"
 
 
+def require_state_dict(sd, path):
+    """A released model is a non-empty dict of tensors. load_weights and export_safetensors both refuse
+    anything else, so a file that is not a model never becomes one (nor gets the digest of nothing)."""
+    if not isinstance(sd, dict) or not sd or not all(torch.is_tensor(v) for v in sd.values()):
+        sys.exit(f"{path} is not a model state dict")
+    return sd
+
+
 def load_weights(path):
     """A released model as a state dict, from a .pt file or a .safetensors file (see export_safetensors.py)."""
     if str(path).endswith(".safetensors"):
         from safetensors.torch import load_file
         return load_file(path)
-    sd = torch.load(path, map_location="cpu", weights_only=True)
-    if not isinstance(sd, dict) or not sd or not all(torch.is_tensor(v) for v in sd.values()):
-        sys.exit(f"{path} is not a model state dict")
-    return sd
+    return require_state_dict(torch.load(path, map_location="cpu", weights_only=True), path)
 
 
 def released(chain, hit):
