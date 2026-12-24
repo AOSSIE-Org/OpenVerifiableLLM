@@ -29,3 +29,17 @@ export function withoutChecks(segment: number, evidence = loadEvidence()): Evide
   evidence.verifications.rawChecks = evidence.verifications.rawChecks.filter(c => c.segment !== segment);
   return resummarize(evidence);
 }
+
+// The devices match disjoint segments: neither covers the whole run on its own.
+export function withMixedMatchingHardware(evidence = loadEvidence()): EvidenceData {
+  evidence.verifications.rawChecks.forEach(c => {
+    c.gpu = c.segment < 20 ? 'NVIDIA GeForce RTX 5090' : 'NVIDIA GeForce RTX 4090';
+  });
+  return resummarize(evidence);
+}
+
+// Retain only the published training-pod checks, without inventing a second device.
+export function withTrainingPodOnly(evidence = loadEvidence()): EvidenceData {
+  evidence.verifications.rawChecks = evidence.verifications.rawChecks.filter(c => c.checker === 'project training pod');
+  return resummarize(evidence);
+}
