@@ -345,6 +345,17 @@ describe('Evidence Validator', () => {
       rejects(e => { delete e.releaseHashes['ckpt-00012.pt']; }, /lists 37 checkpoints for 38 boundaries/);
     });
 
+    it('fails if the right number of checkpoints does not cover every boundary', () => {
+      // The first boundary, one in the middle and the last
+      for (const i of [0, 12, 37]) {
+        const name = `ckpt-${String(i).padStart(5, '0')}.pt`;
+        rejects(e => {
+          e.releaseHashes['ckpt-00099.pt'] = e.releaseHashes[name];
+          delete e.releaseHashes[name];
+        }, new RegExp(`no checkpoint for boundary ${i}:`));
+      }
+    });
+
     it('fails if a file the page offers has no hash', () => {
       rejects(e => { delete e.releaseHashes['ovl-23m-chat.gguf']; }, /no hash for ovl-23m-chat\.gguf/);
     });
