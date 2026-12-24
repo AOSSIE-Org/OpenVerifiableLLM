@@ -218,6 +218,15 @@ def test_a_round_missing_from_the_rounds_file_is_listed(tmp_path, key):
     out = checkers.ledger(ANCHOR, [reg(key)], [signed(key, tmp_path)], {}, MERGED, {fp_of(key)})
     assert (out["rounds_needed"], out["verdict"], out["keys"][0]["checks"][0]["segments"]) == ([ROUND], "INCOMPLETE", None)
     assert "not in the rounds file" in out["rejected"][0]["reason"]
+    # The registration keeps its entry, receipt or not: PENDING, then MISSING after 14 days. The ledger's
+    # --allow-unverified-beacon (require_bls=False) is about BLS: a receipt without its round still doesn't
+    # count, as receipt.py's WELL_FORMED doesn't.
+    for receipts in ([], [signed(key, tmp_path)]):
+        for now, status in ((MERGED, "PENDING"), (MERGED + 14 * DAY, "MISSING")):
+            for require_bls in (True, False):
+                out = checkers.ledger(ANCHOR, [reg(key)], receipts, {}, now, {fp_of(key)}, require_bls=require_bls)
+                assert [(k["key_fp"], [c["status"] for c in k["checks"]]) for k in out["keys"]] == [(fp_of(key), [status])]
+                assert (out["rounds_needed"], out["verdict"], len(out["rejected"])) == ([ROUND], "INCOMPLETE", len(receipts))
     other = reg(Ed25519PrivateKey.generate(), merged_at=MERGED + 3)  # nobody counts on this key, but its round is missing
     out = checkers.ledger(ANCHOR, [reg(key), other], [signed(key, tmp_path)], {str(ROUND): SIG}, MERGED, {fp_of(key)})
     assert (out["rounds_needed"], out["verdict"]) == ([ROUND + 1], "INCOMPLETE")
