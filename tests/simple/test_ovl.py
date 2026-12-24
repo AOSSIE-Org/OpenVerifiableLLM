@@ -974,13 +974,15 @@ class OptimizerStateReleaseTests(unittest.TestCase):
                 base_dir = self.root / f"base_{stop_index}"
                 new_dir = self.root / f"new_{stop_index}"
                 with mock.patch.object(
-                    ovl, "run_phases", lambda d, m, o, cb, start=None, i=stop_index: run_until(d, m, o, cb, i, False)
+                    ovl, "run_phases", lambda d, m, o, cb, start=None, start_kind=None, *, i=stop_index: run_until(d, m, o, cb, i, False)
                 ):
                     ovl.cmd_train(argparse.Namespace(data=str(self.data), out=str(base_dir)))
                 with mock.patch.object(
-                    ovl, "run_phases", lambda d, m, o, cb, start=None, i=stop_index: run_until(d, m, o, cb, i, True)
+                    ovl, "run_phases", lambda d, m, o, cb, start=None, start_kind=None, *, i=stop_index: run_until(d, m, o, cb, i, True)
                 ):
                     ovl.cmd_train(argparse.Namespace(data=str(self.data), out=str(new_dir)))
+                self.assertEqual(len(ovl.read_chain(base_dir)), stop_index + 1)
+                self.assertEqual(len(ovl.read_chain(new_dir)), stop_index + 1)
                 self._assert_snapshots_equal(
                     self._checkpoint_snapshot(base_dir),
                     self._checkpoint_snapshot(new_dir),
@@ -1002,15 +1004,16 @@ class OptimizerStateReleaseTests(unittest.TestCase):
                 resumed = self.root / f"resumed_{stop_kind}"
                 real_run = ovl.run_phases
 
-                def stop_once(data, model, opt, on_boundary, start=None, target=stop_kind, orig=real_run):
+                def stop_once(data, model, opt, on_boundary, start=None, start_kind=None, *, target=stop_kind, orig=real_run):
                     def wrapped(kind, ctl, o):
                         on_boundary(kind, ctl, o)
                         return ovl.STOP if kind == target else None
 
-                    return orig(data, model, opt, wrapped, start)
+                    return orig(data, model, opt, wrapped, start, start_kind)
 
                 with mock.patch.object(ovl, "run_phases", stop_once):
                     ovl.cmd_train(argparse.Namespace(data=str(self.data), out=str(resumed)))
+                self.assertEqual(ovl.read_chain(resumed)[-1]["kind"], stop_kind)
                 ovl.cmd_train(argparse.Namespace(data=str(self.data), out=str(resumed)))
 
                 resumed_chain = [(e["kind"], e["control"], e["state"], e["model"]) for e in ovl.read_chain(resumed)]
