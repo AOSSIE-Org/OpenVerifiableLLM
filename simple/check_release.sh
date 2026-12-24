@@ -19,26 +19,36 @@ CODE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 mkdir -p "$WORK"; WORK=$(cd "$WORK" && pwd)
 fail() { echo "OVL release check FAIL: $*" >&2; exit 1; }
 
+venv_python() {
+  if [ -x "$1/bin/python" ]; then
+    printf '%s\n' "$1/bin/python"
+  elif [ -x "$1/Scripts/python.exe" ]; then
+    printf '%s\n' "$1/Scripts/python.exe"
+  fi
+}
+
 command -v openssl >/dev/null || fail "openssl not found; it checks the record's timestamps"
 if [ -n "${OVL_PYTHON:-}" ]; then
   PY=$OVL_PYTHON
 else
   BASE=$(command -v python3 || command -v python) || fail "Python 3.12 or newer not found"
   "$BASE" -c 'import sys; sys.exit(sys.version_info < (3, 12))' || fail "needs Python 3.12 or newer, found $("$BASE" -V)"
+  PY=$(venv_python "$WORK/venv")
   # The marker is written last, so an install that stopped halfway is redone, not skipped.
-  if [ ! -f "$WORK/venv/.ovl-installed" ] || [ ! -x "$WORK/venv/bin/python" ]; then
+  if [ -z "$PY" ] || [ ! -f "$WORK/venv/.ovl-installed" ]; then
     echo "== Python environment in $WORK/venv"
     rm -f "$WORK/venv/.ovl-installed"
     "$BASE" -m venv "$WORK/venv"
-    "$WORK/venv/bin/python" -m pip install -q --upgrade pip
+    PY=$(venv_python "$WORK/venv")
+    [ -n "$PY" ] || fail "venv created in $WORK/venv, but no Python interpreter was found"
+    "$PY" -m pip install -q --upgrade pip
     # On Linux the default PyTorch download includes CUDA (several GB); this check needs only the CPU.
     [ "$(uname -s)" = Linux ] && TORCH_INDEX=(--index-url https://download.pytorch.org/whl/cpu) || TORCH_INDEX=()
     # macOS has bash 3.2, where "${TORCH_INDEX[@]}" alone is an unbound variable when the array is empty.
-    "$WORK/venv/bin/python" -m pip install -q ${TORCH_INDEX[@]+"${TORCH_INDEX[@]}"} torch
-    "$WORK/venv/bin/python" -m pip install -q numpy huggingface_hub
+    "$PY" -m pip install -q ${TORCH_INDEX[@]+"${TORCH_INDEX[@]}"} torch
+    "$PY" -m pip install -q numpy huggingface_hub
     touch "$WORK/venv/.ovl-installed"
   fi
-  PY=$WORK/venv/bin/python
 fi
 # python.org's Python on macOS has no CA certificates until its "Install Certificates" step is run, and
 # verify downloads the FreeTSA certificates over https. Use the system's bundle when Python finds none.
