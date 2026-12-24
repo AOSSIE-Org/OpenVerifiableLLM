@@ -136,11 +136,12 @@ def test_export_reports_unwritable_destination(tmp_path):
     assert not out.exists()
 
 
-@pytest.mark.parametrize("saved", [{"state_dict": {"w": torch.zeros(2)}}, {}],
-                         ids=["nested-dict", "empty-dict"])
+@pytest.mark.parametrize("saved", [{"state_dict": {"w": torch.zeros(2)}}, {}, {1: torch.zeros(2)}],
+                         ids=["nested-dict", "empty-dict", "non-string-key"])
 def test_export_refuses_a_source_checkpoint_that_is_not_a_state_dict(tmp_path, saved):
     """A file that is not a state dict must not become a released model. An empty dict used to export
-    successfully, with the digest of nothing, and a nested dict crashed with an AttributeError."""
+    successfully, with the digest of nothing, a nested dict crashed with an AttributeError, and an
+    integer key reached safetensors and raised a TypeError."""
     torch.save(saved, tmp_path / "conversation-model.pt")
     out = tmp_path / "out.safetensors"
     r = subprocess.run([sys.executable, str(ROOT / "simple" / "export_safetensors.py"), "--run", str(tmp_path),

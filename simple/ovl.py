@@ -686,9 +686,11 @@ def weights_verdict(chain, hit, ok):
 
 
 def require_state_dict(sd, path):
-    """A released model is a non-empty dict of tensors. load_weights and export_safetensors both refuse
-    anything else, so a file that is not a model never becomes one (nor gets the digest of nothing)."""
-    if not isinstance(sd, dict) or not sd or not all(torch.is_tensor(v) for v in sd.values()):
+    """A released model is a non-empty dict of string keys to tensors. load_weights and export_safetensors
+    both refuse anything else, so a file that is not a model never becomes one (nor gets the digest of
+    nothing). safetensors needs string keys, so a non-string key is refused here rather than at save time."""
+    if (not isinstance(sd, dict) or not sd or not all(isinstance(k, str) for k in sd)
+            or not all(torch.is_tensor(v) for v in sd.values())):
         sys.exit(f"{path} is not a model state dict")
     return sd
 
