@@ -40,8 +40,10 @@ def main():
         sys.exit(f"source checkpoint {source} is invalid: {exc}")
     digest = ovl.model_digest(sd)
     tensors = {k: v.detach().clone().contiguous() for k, v in sd.items()}
+    with source.open("rb") as f:
+        source_sha256 = hashlib.file_digest(f, "sha256").hexdigest()
     metadata = {"ovl": json.dumps({"source": source.name, "model_digest": digest,
-                                  "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest()},
+                                  "source_sha256": source_sha256},
                                  sort_keys=True)}
     try:
         save_file(tensors, a.out, metadata=metadata)

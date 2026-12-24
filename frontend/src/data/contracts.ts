@@ -1,14 +1,10 @@
 // Contracts and schemas for OpenVerifiableLLM evidence data
-import checkers from './checkers.json' with { type: 'json' };
+export { KNOWN_CHECKER_MAP } from './coverage.mjs';
 
 export type CanonicalCheckerCategory = 'project' | 'independent';
 export type CheckResult = 'MATCH' | 'MISMATCH';
 // null means nobody has checked it: never a pass, never a failure.
 export type CheckOutcome = CheckResult | null;
-
-// Every checker string in the evidence must be classified before it can be shown.
-// The list is shared with scripts/fetch-evidence.mjs.
-export const KNOWN_CHECKER_MAP = Object.freeze(checkers) as Readonly<Record<string, CanonicalCheckerCategory>>;
 
 export interface ChainControl {
   batches?: string;

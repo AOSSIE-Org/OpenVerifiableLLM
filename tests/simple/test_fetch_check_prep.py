@@ -1,16 +1,14 @@
 """CPU-only checks of check_prep in simple/fetch.sh on a tiny fake prepared folder (no download)."""
 import hashlib
 import json
-import os
-import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from shell_helpers import bash, stub_env, write_stub
+
 FETCH = Path(__file__).resolve().parents[2] / "simple" / "fetch.sh"
-BASH = shutil.which("bash")
 
 
 def make_prep(root):
@@ -28,16 +26,13 @@ def run_check_prep(prep, tmp, **env):
     """Source fetch.sh and run check_prep PREP. Stubs on PATH stand in for aria2c and python3."""
     bin_dir = Path(tmp) / "bin"
     bin_dir.mkdir(exist_ok=True)
-    stubs = {"aria2c": "exit 0", "python3": f'exec "{Path(sys.executable).as_posix()}" "$@"'}
-    for name, body in stubs.items():
-        (bin_dir / name).write_text(f"#!/usr/bin/env bash\n{body}\n", encoding="utf-8")
-        (bin_dir / name).chmod(0o755)
-    env = {**os.environ, **env, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    write_stub(bin_dir, "aria2c", "exit 0\n")
+    write_stub(bin_dir, "python3", 'exec "$REAL_PYTHON" "$@"\n')
+    env = stub_env(bin_dir, **env)
     script = f'source "{FETCH.as_posix()}"; check_prep "{prep.as_posix()}"'
-    return subprocess.run([BASH, "-c", script], env=env, capture_output=True, text=True)
+    return subprocess.run([bash(), "-c", script], env=env, capture_output=True, text=True)
 
 
-@unittest.skipUnless(BASH, "needs bash")
 class CheckPrepTests(unittest.TestCase):
     def test_honest_prep_passes_and_is_marked_verified(self):
         with tempfile.TemporaryDirectory() as tmp:

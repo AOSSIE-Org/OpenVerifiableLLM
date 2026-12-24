@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import checkers from '../src/data/checkers.json' with { type: 'json' };
+import { deriveCoverage, KNOWN_CHECKER_MAP as checkers } from '../src/data/coverage.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -69,6 +69,16 @@ async function fetchJson(url) {
 const textLines = text => text.trim().split('\n');
 const jsonLines = text => textLines(text).map(line => JSON.parse(line));
 
+// Both runs use the original segment numbers. The end index is exclusive.
+export function readChecks(text, first, end) {
+  const rows = jsonLines(text);
+  for (const { checker, segment } of rows) {
+    must(Number.isInteger(segment) && segment >= first && segment < end, `Invalid verification segment: ${segment}`);
+    must(Object.hasOwn(checkers, checker), `Unclassified checker: "${checker}". Add it to src/data/checkers.json.`);
+  }
+  return rows;
+}
+
 // The file's own digest, worked out from its bytes, must equal the digest GitHub publishes.
 async function checkAssetDigest(asset) {
   const res = await fetch(asset.browser_download_url);
@@ -101,12 +111,6 @@ function readFork(runLines, forkLines) {
     state: entry.state,
     excluded: entry.control.exclude,
   };
-}
-
-// A segment passes only if every check on it matched. No checks means no result.
-function verdict(checks) {
-  if (checks.length === 0) return null;
-  return checks.every(c => c.result === 'MATCH') ? 'MATCH' : 'MISMATCH';
 }
 
 // The first GeneralizedTime in an RFC 3161 reply is the stamp's genTime. This reads
@@ -169,20 +173,8 @@ export async function buildEvidenceData() {
   const segmentCount = chain.length - 1;
 
   // Project and independent results stay apart. A checker nobody has classified stops the script.
-  const rawChecks = jsonLines(fetched[`${RUN}/verifications.jsonl`].text);
-  const category = check => {
-    must(Object.hasOwn(checkers, check.checker), `Unclassified checker: "${check.checker}". Add it to src/data/checkers.json.`);
-    return checkers[check.checker];
-  };
-  const coverage = Array.from({ length: segmentCount }, (_, segment) => {
-    const checks = rawChecks.filter(c => c.segment === segment);
-    return {
-      segment,
-      projectResult: verdict(checks.filter(c => category(c) === 'project')),
-      independentResult: verdict(checks.filter(c => category(c) === 'independent')),
-      checks,
-    };
-  });
+  const rawChecks = readChecks(fetched[`${RUN}/verifications.jsonl`].text, 0, segmentCount);
+  const coverage = deriveCoverage(rawChecks, segmentCount);
 
   const hardwareMap = jsonLines(fetched[`${RUN}/hardware-map.jsonl`].text);
 
@@ -228,8 +220,8 @@ export async function buildEvidenceData() {
   const loo = JSON.parse(fetched[`${FORK}/loo-results.json`].text);
   const removedArticle = /without the "([^"]+)" article/.exec(fetched[`${FORK}/README.md`].text)?.[1];
   must(removedArticle, `Could not read the removed article from ${FORK}/README.md`);
-  const forkChecks = jsonLines(fetched[`${FORK}/verifications.jsonl`].text);
-  forkChecks.forEach(category);
+  const fork = readFork(runChainLines, textLines(fetched[`${FORK}/chain.jsonl`].text));
+  const forkChecks = readChecks(fetched[`${FORK}/verifications.jsonl`].text, fork.fromEntry, fork.entries - 1);
   const exclusion = {
     removedArticle,
     originalRemovedLoss: Number(loo.original_base.removed_loss[0].toFixed(4)),
@@ -240,7 +232,7 @@ export async function buildEvidenceData() {
     controlLossDelta: Number((loo.fork_base.control_loss_mean - loo.original_base.control_loss_mean).toFixed(4)),
     controlArticlesCount: loo.control_documents,
     evidencePath: `${FORK}/`,
-    fork: { ...readFork(runChainLines, textLines(fetched[`${FORK}/chain.jsonl`].text)), anchored: forkAnchor.ok },
+    fork: { ...fork, anchored: forkAnchor.ok },
     forkChecks,
   };
 
@@ -260,8 +252,8 @@ export async function buildEvidenceData() {
     verifications: {
       totalChecks: rawChecks.length,
       uniqueSegments: segmentCount,
-      projectChecksCount: rawChecks.filter(c => category(c) === 'project').length,
-      independentChecksCount: rawChecks.filter(c => category(c) === 'independent').length,
+      projectChecksCount: rawChecks.filter(c => checkers[c.checker] === 'project').length,
+      independentChecksCount: rawChecks.filter(c => checkers[c.checker] === 'independent').length,
       coverage,
       rawChecks,
     },

@@ -173,7 +173,9 @@ def write(a, cfg, sd, vocab, merges, weights, path):
     # Closed even when writing fails, so the file is released and can be removed.
     try:
         w.add_name(f"OpenVerifiableLLM 23M {a.model}")
-        w.add_description(f"Exported from {weights.name} (sha256 {hashlib.sha256(weights.read_bytes()).hexdigest()})")
+        with weights.open("rb") as f:
+            source_sha256 = hashlib.file_digest(f, "sha256").hexdigest()
+        w.add_description(f"Exported from {weights.name} (sha256 {source_sha256})")
         w.add_context_length(cfg["max_seq_len"])
         w.add_embedding_length(cfg["embed_dim"])
         w.add_feed_forward_length(4 * cfg["embed_dim"])

@@ -3,9 +3,7 @@
 import contextlib
 import io
 import json
-import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,22 +11,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from shell_helpers import bash, stub_env, write_stub
+
 ROOT = Path(__file__).resolve().parents[2]
 VERIFY_SH = ROOT / "simple" / "verify_segment.sh"
-
-
-def _find_posix_bash():
-    if os.name != "nt":
-        return shutil.which("bash"), None
-    git_usr_bin = Path(r"C:\Program Files\Git\usr\bin")
-    bash = git_usr_bin / "bash.exe"
-    return (str(bash), str(git_usr_bin)) if bash.is_file() else (None, None)
-
-
-def _write_stub(bin_dir, name, body):
-    path = bin_dir / name
-    path.write_text("#!/bin/sh\n" + body.lstrip("\n"), encoding="utf-8", newline="\n")
-    path.chmod(0o755)
 
 
 def _extract_python_blocks():
@@ -83,9 +69,6 @@ class VerifySegmentScriptTests(unittest.TestCase):
             self.assertEqual(rc, 0)
 
     def _run_verify_sh(self, chain_text, **extra_env):
-        bash, extra_bin = _find_posix_bash()
-        if not bash:
-            self.skipTest("POSIX bash required")
         work = Path(self.tmp.name) / "work"
         work.mkdir(exist_ok=True)
         test_chain = work / "remote-chain.jsonl"
@@ -95,8 +78,8 @@ class VerifySegmentScriptTests(unittest.TestCase):
 
         stub_bin = work / "bin"
         stub_bin.mkdir(exist_ok=True)
-        _write_stub(stub_bin, "pip", "exit 0\n")
-        _write_stub(
+        write_stub(stub_bin, "pip", "exit 0\n")
+        write_stub(
             stub_bin,
             "aria2c",
             """
@@ -116,7 +99,7 @@ if [ "$out" = "chain.jsonl" ]; then
 fi
 """,
         )
-        _write_stub(
+        write_stub(
             stub_bin,
             "python",
             """
@@ -128,21 +111,13 @@ exit 0
 """,
         )
 
-        env = os.environ.copy()
-        path_parts = [str(stub_bin)]
-        if extra_bin:
-            path_parts.append(extra_bin)
-        path_parts.append(env.get("PATH", ""))
-        env["PATH"] = os.pathsep.join(path_parts)
-        env["WORK"] = work.as_posix()
-        env["FETCH_LOG"] = fetch_log.as_posix()
-        env["TEST_CHAIN"] = test_chain.as_posix()
-        env["REAL_PYTHON"] = sys.executable
+        env = stub_env(stub_bin, WORK=work.as_posix(), FETCH_LOG=fetch_log.as_posix(),
+                       TEST_CHAIN=test_chain.as_posix())
         env.pop("SEGMENTS", None)
         env.pop("K", None)
         env.update(extra_env)
 
-        res = subprocess.run([bash, str(VERIFY_SH)], env=env, capture_output=True, text=True, timeout=30)
+        res = subprocess.run([bash(), str(VERIFY_SH)], env=env, capture_output=True, text=True, timeout=30)
         fetched = fetch_log.read_text(encoding="utf-8").splitlines() if fetch_log.exists() else []
         return res, fetched
 
@@ -216,10 +191,7 @@ exit 0
         self.assertLess(text.index('fetch "$RUN_PATH/chain.jsonl"'), text.index("$PREP_FILES"))
 
     def test_shell_syntax_on_posix(self):
-        bash, _ = _find_posix_bash()
-        if not bash:
-            self.skipTest("POSIX bash required")
-        res = subprocess.run([bash, "-n", str(VERIFY_SH)], capture_output=True, text=True)
+        res = subprocess.run([bash(), "-n", str(VERIFY_SH)], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
 
 
