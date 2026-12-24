@@ -21,19 +21,22 @@ from safetensors.torch import load_file, save_file
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ovl  # noqa: E402
+from export_common import discard, publish, refuse_existing, temp_path  # noqa: E402
 
 
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--run", required=True)
     p.add_argument("--model", default="conversation", choices=["base", "conversation"])
-    p.add_argument("--out", required=True, help="destination file (its parent directory must exist)")
+    p.add_argument("--out", required=True, help="new destination file (its parent directory must exist)")
     a = p.parse_args()
     source = Path(a.run) / f"{a.model}-model.pt"
     if not source.is_file():
         sys.exit(f"source checkpoint {source} not found")
     if source.resolve() == Path(a.out).resolve():
         p.error("--out must not overwrite the source checkpoint")
+    out = Path(a.out)
+    refuse_existing(p, out)
     try:
         sd = torch.load(source, map_location="cpu", weights_only=True)
     except Exception as exc:
@@ -43,12 +46,17 @@ def main():
     metadata = {"ovl": json.dumps({"source": source.name, "model_digest": digest,
                                   "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest()},
                                  sort_keys=True)}
+    # Published only after it has been read back, so a bad export never appears under the requested name.
+    tmp = temp_path(out)
     try:
-        save_file(tensors, a.out, metadata=metadata)
+        save_file(tensors, tmp, metadata=metadata)
+        if ovl.model_digest(load_file(tmp)) != digest:
+            sys.exit(f"{a.out}: the weights differ from {source}")
+        publish(tmp, out)
     except (OSError, SafetensorError) as exc:
         sys.exit(f"could not write {a.out}: {exc}")
-    if ovl.model_digest(load_file(a.out)) != digest:
-        sys.exit(f"{a.out}: the weights differ from {source}")
+    finally:
+        discard(tmp)
     print(f"{a.out}: model digest {digest}")
 
 
