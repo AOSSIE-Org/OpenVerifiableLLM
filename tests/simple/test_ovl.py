@@ -63,6 +63,18 @@ class ChainLinkTests(unittest.TestCase):
         write_chain(self.run, self.chain)
         self.assertEqual(ovl.read_chain(self.run), self.chain)
 
+    def test_non_integer_indexes_are_reported_with_their_line_number(self):
+        for bad in (0.0, False, True, "0"):
+            with self.subTest(index=bad):
+                chain = fake_chain([("initial", tiny_state(0)), ("progress", tiny_state(1))])
+                chain[0]["index"] = bad
+                write_chain(self.run, chain)
+                with self.assertRaisesRegex(
+                    SystemExit,
+                    r"chain\.jsonl: line 1 index must be an integer",
+                ):
+                    ovl.read_chain(self.run)
+
     def test_tampered_entry_breaks_the_next_link(self):
         self.chain[1]["state"] = "f" * 64
         write_chain(self.run, self.chain)

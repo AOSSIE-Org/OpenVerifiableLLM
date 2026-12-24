@@ -441,6 +441,8 @@ def read_chain(run):
             sys.exit(f"{path}: line {n} is not valid JSON ({err.msg}); the file is cut off or damaged")
         if not isinstance(entry, dict) or not {"index", "previous"} <= entry.keys():
             sys.exit(f"{path}: line {n} is not a chain entry: it must be a JSON object with index and previous")
+        if type(entry["index"]) is not int:
+            sys.exit(f"{path}: line {n} index must be an integer")
         chain.append(entry)
     if not chain:
         sys.exit(f"{path} has no chain entries")
