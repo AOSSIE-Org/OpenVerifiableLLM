@@ -206,10 +206,15 @@ To read the ledger, put the receipts in a folder and name the keys you count as 
 python simple/checkers.py ledger --anchor anchor.json --rounds rounds.json --receipts DIR --independent KEY_FP
 ```
 
-It lists every registered check with its status. The verdict is CLEAN only if every check of those
+It lists every registered check with its status, whatever arrives: PENDING until a receipt that
+`receipt.py verify` finds VALID, then MATCH or MISMATCH, or MISSING after 14 days. If your rounds file
+doesn't have a round, its checks are listed without segments, the round is listed under
+`rounds_needed`, and a receipt for it goes under `rejected`: the ledger never counts a receipt that
+`receipt.py` would only call WELL_FORMED. The verdict is CLEAN only if every check of those
 keys matched and every round's BLS signature was checked. Without `py_ecc` the ledger stops;
 `--allow-unverified-beacon` lists the checks anyway, with the verdict UNVERIFIED_BEACON instead of
-CLEAN. `max_forged_segments` means: if more segments than that were forged, those people's checks
+CLEAN. Here the option is about the BLS check: unlike `receipt.py`'s, it doesn't accept a round
+missing from the rounds file. `max_forged_segments` means: if more segments than that were forged, those people's checks
 would have caught one with at least 95% probability. The ledger relies on GitHub for the merge time,
 and on you for who is independent.
 

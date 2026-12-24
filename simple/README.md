@@ -141,9 +141,21 @@ $ python simple/receipt.py verify receipt-mismatch.json --anchor RUN/anchor.json
 }
 ```
 
-Both exit with status 0. With another signature for round 33803213 in the rounds file, `verify` prints
-`FAIL: the signature for round 33803213 differs from the rounds file` and exits with 1; without a
-rounds file, `FAIL: round 33803213 is not in the rounds file (pass --rounds, or --allow-unverified-beacon)`.
+Both exit with status 0. The verdict depends on what your rounds file says about the receipt's round:
+
+| Round 33803213 in your rounds file | `--allow-unverified-beacon` | `verify` prints | Exit |
+|---|---|---|---|
+| Same signature as the receipt | with or without | `"verdict": "VALID"` | 0 |
+| Another signature | with or without | `FAIL: the signature for round 33803213 differs from the rounds file` | 1 |
+| Missing, or no rounds file | without | `FAIL: round 33803213 is not in the rounds file (pass --rounds, or --allow-unverified-beacon)` | 1 |
+| Missing, or no rounds file | with | `"verdict": "WELL_FORMED"` | 0 |
+
+`WELL_FORMED` means the key signed the receipt and the segments follow from the round signature written
+in it, but nothing outside the receipt confirms that signature: the checker could have made it up to
+draw the segment they wanted. The option is for reading a receipt before you have its round. `VALID` and
+`WELL_FORMED` both exit with 0 and differ only in `verdict`, so a tool that counts checks must read
+`verdict` and take only `VALID`.
+
 ## drand rounds
 
 A check is assigned from a [drand](https://drand.love) quicknet round: its randomness is the SHA-256
