@@ -82,6 +82,35 @@ class CheckReleaseInstall(unittest.TestCase):
         self.assertEqual(code, 7, err)
         self.assertIn("-m pip install -q numpy huggingface_hub", pip)
 
+    def test_windows_venv_reuse_and_interrupted_retry(self):
+        venv_scripts = self.dir / "work" / "venv" / "Scripts"
+        venv_scripts.mkdir(parents=True)
+        win_python = venv_scripts / "python.exe"
+        win_python.write_text(FAKE_PYTHON)
+        win_python.chmod(0o755)
+
+        # Interrupted install (Scripts/python.exe exists, no .ovl-installed): retries and fails.
+        code, err, pip = self.run_script("MINGW64_NT-10.0-26100", fail="1")
+        self.assertEqual(code, 9, err)
+        self.assertFalse((self.dir / "work" / "venv" / ".ovl-installed").exists())
+
+        # Retry succeeds and writes the completion marker.
+        code, err, pip = self.run_script("MINGW64_NT-10.0-26100")
+        self.assertEqual(code, 7, err)
+        self.assertIn("-m pip install -q numpy huggingface_hub", pip)
+        self.assertTrue((self.dir / "work" / "venv" / ".ovl-installed").is_file())
+
+        # Second invocation with completed install reuses the venv without reinstalling.
+        code, err, pip = self.run_script("MINGW64_NT-10.0-26100")
+        self.assertEqual(code, 7, err)
+        self.assertEqual(pip, [])
+
+        # Removing .ovl-installed (even with Scripts/python.exe intact) forces a retry.
+        (self.dir / "work" / "venv" / ".ovl-installed").unlink()
+        code, err, pip = self.run_script("MINGW64_NT-10.0-26100")
+        self.assertEqual(code, 7, err)
+        self.assertIn("-m pip install -q torch", pip)
+
     def cert_file(self, **extra):
         """The SSL_CERT_FILE that the download step and everything after it gets."""
         code, err, _ = self.run_script("Darwin", **extra)
