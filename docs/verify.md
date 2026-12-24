@@ -24,6 +24,8 @@ For a manual check, download `release/simple-run/` without the `ckpt-*.pt` files
 
 On macOS, install `sha256sum` with `brew install coreutils`; the command is named `gsha256sum`. If neither `sha256sum` nor `gsha256sum` is available, stop and install the required utility before continuing.
 
+**Important:** These manual checksum commands use `--ignore-missing` and do not compare `release-hashes.txt` with `anchor.json`. They verify only the files that are present. A successful check of a subset does not confirm that all four required release files are present.
+
 From the downloaded `release/simple-run/` folder:
 
 ```bash
@@ -69,6 +71,8 @@ OVL_DEVICE=cpu python simple/ovl.py verify --run release/simple-run --weights re
 
 Run the command from the repository root. Do not use `--no-timestamps`: the current checkout supports the `certifi` fallback when no system CA bundle is available.
 
+**Platform-specific CA handling:** The Windows `certifi` fallback in `simple/stamp.py` provides a CA bundle for OpenSSL timestamp verification. Separately, `simple/check_release.sh` configures Python HTTPS certificate handling on macOS, using `/etc/ssl/cert.pem` when Python cannot find a usable CA bundle while downloading FreeTSA certificates. This macOS handling was introduced in PR #473 and is independent of the Windows timestamp-verification change in PR #291.
+
 `verify` checks four things:
 
 1. Every chain entry links to the hash of the previous one.
@@ -76,7 +80,7 @@ Run the command from the repository root. Do not use `--no-timestamps`: the curr
 3. Both timestamps on `anchor.json` verify for the exact bytes of `anchor.json`. DigiCert is checked against the system CA bundle where available, or the `certifi` CA bundle when no system bundle is available. FreeTSA's certificates are downloaded from freetsa.org.
 4. The weights file is exactly the state at a released entry. `base-model.pt` gives `MATCH chain entry 31`; `conversation-model.pt` gives `MATCH chain entry 37`. A `.safetensors` copy of either model, from [`AOSSIE/OpenVerifiableLLM-23M`](https://huggingface.co/AOSSIE/OpenVerifiableLLM-23M), gives the same result (it needs `pip install safetensors`).
 
-It fails if any of these checks fails, or if `anchor.json` or a timestamp is missing. `--no-anchor` and `--no-timestamps` skip those checks and print a warning; use them only when appropriate.
+It fails if any of these checks fail, or if `anchor.json` or a required timestamp is missing. `--no-anchor` allows verification of a run that does not yet have an `anchor.json`; it does not bypass checking an existing anchor. `--no-timestamps` skips verification of the anchor RFC 3161 timestamps, so the anchor is not authenticated by those timestamps. Both options print a warning and should not be used for complete release verification.
 
 The exclusion fork (`release/unlearning-3i-atlas/`) has its own anchor, timestamped on 2026-10-31 14:28:00 UTC. That is later than the main run's, because the fork was anchored after the release. The same verification command in that folder gives `chain head MATCH (39 entries)` and `MATCH chain entry 38`.
 
