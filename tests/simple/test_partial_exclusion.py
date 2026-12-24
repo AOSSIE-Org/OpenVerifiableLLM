@@ -214,23 +214,28 @@ class PartialExclusionTests(unittest.TestCase):
 
     def test_the_base_follows_the_last_kept_window_when_the_excluded_one_ends_wikipedia(self):
         chain = self.train(self.root / "run")
-        d, step, seen = row(self.prep, 107), ovl.step, []  # the last document: 13 targets, windows of 4, 4, 4, 1
+        d, step = row(self.prep, 107), ovl.step  # the last document: 13 targets, windows of 4, 4, 4, 1
+        # The last window only, then the last two (fork refuses a range that cuts a window).
+        for start, length in ((12, 1), (8, 5)):
+            with self.subTest(range=(start, length)):
+                seen = []
 
-        def record(model, opt, b, ctl):
-            seen.append((ctl["phase"], ctl["global_step"], ctl["cursor"]))
-            return step(model, opt, b, ctl)
-        fork, _ = self.fork(1, [[d["target_start"] + 12, 1]])
-        with mock.patch.object(ovl, "step", record):
-            got = self.train(fork)
-        bases = [e for e in got if e["kind"] == "base"]
-        updates = sum(phase == "wikipedia" for phase, _, _ in seen)
-        self.assertEqual(len(bases), 1)
-        self.assertEqual(bases[0]["control"]["cursor"], d["target_start"] + 12)
-        self.assertEqual(bases[0]["control"]["global_step"], chain[1]["control"]["global_step"] + updates)
-        # The first conversation update starts from the base: the next global step, at cursor 0.
-        self.assertEqual(next(s for s in seen if s[0] == "conversation"), ("conversation", bases[0]["control"]["global_step"], 0))
-        for j in range(1, len(got) - 1):
-            self.assertTrue(ovl.verify_segment(str(self.prep), fork, got, j))
+                def record(model, opt, b, ctl, seen=seen):
+                    seen.append((ctl["phase"], ctl["global_step"], ctl["cursor"]))
+                    return step(model, opt, b, ctl)
+                fork, _ = self.fork(1, [[d["target_start"] + start, length]], name=f"fork-{start}")
+                with mock.patch.object(ovl, "step", record):
+                    got = self.train(fork)
+                bases = [e for e in got if e["kind"] == "base"]
+                updates = sum(phase == "wikipedia" for phase, _, _ in seen)
+                self.assertEqual(len(bases), 1)
+                self.assertEqual(bases[0]["control"]["cursor"], d["target_start"] + start)
+                self.assertEqual(bases[0]["control"]["global_step"], chain[1]["control"]["global_step"] + updates)
+                # The first conversation update starts from the base: the next global step, at cursor 0.
+                first = next(s for s in seen if s[0] == "conversation")
+                self.assertEqual(first, ("conversation", bases[0]["control"]["global_step"], 0))
+                for j in range(1, len(got) - 1):
+                    self.assertTrue(ovl.verify_segment(str(self.prep), fork, got, j))
 
     def test_loo_eval_refuses_ranges_that_are_not_whole_documents(self):
         # loo_eval.py scores whole removed documents, and since #416 it refuses any other range. A range
