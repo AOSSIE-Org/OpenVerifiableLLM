@@ -18,59 +18,75 @@ folder `release/simple-run/`. The terms (segment, boundary, chain entry, anchor)
 
 ## 1. Consistency check, without a GPU
 
-Run `bash simple/check_release.sh` from a clone of this repository (about 2 minutes). It also checks
-the SHA-256 of `release-hashes.txt` against `anchor.json` and requires both model files, the chain
-and the recipe. The manual commands below skip missing files and do not authenticate the hash list.
+Run `bash simple/check_release.sh` from a clone of the current repository (about 2 minutes). It checks the SHA-256 of `release-hashes.txt` against `anchor.json` and requires both model files, the chain and the recipe.
 
-The manual check needs Python 3.12 or newer, `git`, `openssl`, `sha256sum` and network access. On
-macOS, `sha256sum` comes with `brew install coreutils` (as `gsha256sum`). Download `release/simple-run/`
-without the `ckpt-*.pt` files, then from that folder:
+For a manual check, download `release/simple-run/` without the `ckpt-*.pt` files. The commands below check the downloaded files against the hash list before verifying the release. They need Python 3.12 or newer, `git`, `openssl`, a SHA-256 checksum utility and network access.
+
+On macOS, install `sha256sum` with `brew install coreutils`; the command is named `gsha256sum`. If neither `sha256sum` nor `gsha256sum` is available, stop and install the required utility before continuing.
+
+**Important:** These manual checksum commands use `--ignore-missing` and do not compare `release-hashes.txt` with `anchor.json`. They verify only the files that are present. A successful check of a subset does not confirm that all four required release files are present.
+
+From the downloaded `release/simple-run/` folder:
 
 ```bash
-# On Linux, add --index-url https://download.pytorch.org/whl/cpu to the torch install: the default
-# download includes CUDA (several GB), and this check needs only the CPU.
+# On Linux, add --index-url https://download.pytorch.org/whl/cpu to the torch install:
+# the default download includes CUDA (several GB), and this check needs only the CPU.
 pip install torch
 pip install huggingface_hub numpy
-sha256sum -c --ignore-missing release-hashes.txt   # every downloaded file matches the hash list
+
+if command -v sha256sum >/dev/null 2>&1; then
+  sha256sum -c --ignore-missing release-hashes.txt
+elif command -v gsha256sum >/dev/null 2>&1; then
+  gsha256sum -c --ignore-missing release-hashes.txt
+else
+  echo "STOP: install sha256sum or gsha256sum before continuing."
+fi
+```
+
+Continue only if the checksum command ran and all downloaded files matched.
+
+### Legacy verification with the v1.1.0 tag
+
+The following command uses the older `v1.1.0` code. That version does not include the Windows `certifi` fallback. On Windows, skip automatic timestamp verification with `--no-timestamps`, then follow [Check the timestamps by hand](#check-the-timestamps-by-hand) below to verify both timestamp replies with OpenSSL.
+
+```bash
 git clone -q --depth 1 --branch v1.1.0 https://github.com/AOSSIE-Org/OpenVerifiableLLM ovl-code
 OVL_DEVICE=cpu python ovl-code/simple/ovl.py verify --run . --weights conversation-model.pt
-# anchor anchor.json: chain head MATCH (38 entries)
-# anchor timestamp freetsa: OK (Oct 20 14:38:43 2026 GMT)
-# anchor timestamp digicert: OK (Oct 20 14:38:43 2026 GMT)
-# weights conversation-model.pt: MATCH chain entry 37
 ```
+
+On Windows, use this command instead:
+
+```bash
+OVL_DEVICE=cpu python ovl-code/simple/ovl.py verify --run . --weights conversation-model.pt --no-timestamps
+```
+
+### Verification with the current checkout
+
+For the current repository checkout, Windows users can use automatic DigiCert timestamp verification by installing `certifi` in the same Python interpreter used to run `ovl.py`:
+
+```bash
+python -m pip install certifi
+OVL_DEVICE=cpu python simple/ovl.py verify --run release/simple-run --weights release/simple-run/conversation-model.pt
+```
+
+Run the command from the repository root. Do not use `--no-timestamps`: the current checkout supports the `certifi` fallback when no system CA bundle is available.
+
+**Platform-specific CA handling:** The Windows `certifi` fallback in `simple/stamp.py` provides a CA bundle for OpenSSL timestamp verification. Separately, `simple/check_release.sh` configures Python HTTPS certificate handling on macOS, using `/etc/ssl/cert.pem` when Python cannot find a usable CA bundle while downloading FreeTSA certificates. This macOS handling was introduced in PR #473 and is independent of the Windows timestamp-verification change in PR #291.
 
 `verify` checks four things:
 
 1. Every chain entry links to the hash of the previous one.
 2. The chain ends at the head recorded in `anchor.json`.
-3. Both timestamps on `anchor.json` verify, for the exact bytes of `anchor.json`. DigiCert is checked
-   against the system CA bundle (`/etc/ssl/certs/ca-certificates.crt` on Linux, `/etc/ssl/cert.pem`
-   on macOS). FreeTSA's certificates are downloaded from freetsa.org.
-4. The weights file is exactly the state at a released entry. `base-model.pt` gives
-   `MATCH chain entry 31`; `conversation-model.pt` gives `MATCH chain entry 37`. A `.safetensors`
-   copy of either model, from
-   [`AOSSIE/OpenVerifiableLLM-23M`](https://huggingface.co/AOSSIE/OpenVerifiableLLM-23M), gives the same
-   result (it needs `pip install safetensors`).
+3. Both timestamps on `anchor.json` verify for the exact bytes of `anchor.json`. DigiCert is checked against the system CA bundle where available, or the `certifi` CA bundle when no system bundle is available. FreeTSA's certificates are downloaded from freetsa.org.
+4. The weights file is exactly the state at a released entry. `base-model.pt` gives `MATCH chain entry 31`; `conversation-model.pt` gives `MATCH chain entry 37`. A `.safetensors` copy of either model, from [`AOSSIE/OpenVerifiableLLM-23M`](https://huggingface.co/AOSSIE/OpenVerifiableLLM-23M), gives the same result (it needs `pip install safetensors`).
 
-It fails if any of these fails, or if `anchor.json` or a timestamp is missing. `--no-anchor` and
-`--no-timestamps` skip those checks and print a warning; use them only for a run that has no anchor
-yet. Use `ovl.py` from the v1.1.0 tag: the copy in the download's `code/` folder is older and does
-not check the anchor.
+It fails if any of these checks fail, or if `anchor.json` or a required timestamp is missing. `--no-anchor` allows verification of a run that does not yet have an `anchor.json`; it does not bypass checking an existing anchor. `--no-timestamps` skips verification of the anchor RFC 3161 timestamps, so the anchor is not authenticated by those timestamps. Both options print a warning and should not be used for complete release verification.
 
-The exclusion fork (`release/unlearning-3i-atlas/`) has its own anchor, timestamped on 2026-10-31
-14:28:00 UTC. That is later than the main run's, because the fork was anchored after the release. The
-same command in that folder gives `chain head MATCH (39 entries)` and `MATCH chain entry 38`.
+The exclusion fork (`release/unlearning-3i-atlas/`) has its own anchor, timestamped on 2026-10-31 14:28:00 UTC. That is later than the main run's, because the fork was anchored after the release. The same verification command in that folder gives `chain head MATCH (39 entries)` and `MATCH chain entry 38`.
 
-`verify` appends its local result to `local-verifications.jsonl` in the run folder, so the published
-`verifications.jsonl` (one MATCH/MISMATCH line per segment) is left unchanged. With the prepared data (`--data PREP`), `verify` also checks that its own recipe is the one
-the chain was trained with, then regenerates the seeded starting weights and compares them with
-entry 0. That works on any device, including a CPU. The
-prepared-data check compares each phase's `stream.json` hash with entry 0. It does not hash the
-token files; a changed token file is caught when a segment is recomputed.
+`verify` appends its local result to `local-verifications.jsonl` in the run folder, so the published `verifications.jsonl` (one MATCH/MISMATCH line per segment) is left unchanged. With the prepared data (`--data PREP`), `verify` also checks that its own recipe is the one the chain was trained with, then regenerates the seeded starting weights and compares them with entry 0. That works on any device, including a CPU. The prepared-data check compares each phase's `stream.json` hash with entry 0. It does not hash the token files; a changed token file is caught when a segment is recomputed.
 
-This is a **consistency check**. It shows that the release matches its timestamped record. It
-recomputes no training, and the record comes from the publisher.
+This is a **consistency check**. It shows that the release matches its timestamped record. It recomputes no training, and the record comes from the publisher.
 
 ## 2. One segment, one click
 
@@ -170,15 +186,25 @@ nothing to that proof or its `verify_cmd`.
 `verify` already does this. To do it yourself with `openssl`:
 
 ```bash
-# DigiCert. On macOS, use -CAfile /etc/ssl/cert.pem
+# DigiCert on Linux
 openssl ts -verify -in anchor.digicert.tsr -data anchor.json -CAfile /etc/ssl/certs/ca-certificates.crt
+
+# DigiCert on macOS
+openssl ts -verify -in anchor.digicert.tsr -data anchor.json -CAfile /etc/ssl/cert.pem
+
+# DigiCert on Windows (Git Bash; requires certifi and cygpath)
+openssl ts -verify -in anchor.digicert.tsr -data anchor.json -CAfile "$(cygpath -m "$(python -c 'import certifi; print(certifi.where())')")"
+
 # FreeTSA
-curl -sO https://freetsa.org/files/cacert.pem; curl -sO https://freetsa.org/files/tsa.crt
+curl -sO https://freetsa.org/files/cacert.pem
+curl -sO https://freetsa.org/files/tsa.crt
 openssl ts -verify -in anchor.freetsa.tsr -data anchor.json -CAfile cacert.pem -untrusted tsa.crt
 ```
 
-Each prints `Verification: OK`. Runs trained with the current `simple/ovl.py` also stamp every chain
-entry as it is written. Check those with `python simple/stamp.py RUN --check`.
+Each verification command should print `Verification: OK` when successful. On Windows, the commands above require Git Bash, Python, the installed `certifi` package, and OpenSSL.
+
+Runs trained with the current `simple/ovl.py` also stamp every chain entry as it is written. Check those with `python simple/stamp.py RUN --check`.
+
 
 ## Check a release file's signature
 
