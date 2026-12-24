@@ -553,6 +553,10 @@ class ForkBoundaryTests(unittest.TestCase):
         self.assertEqual(self.verify_fork(segment=[1]), [1])
         with self.assertRaisesRegex(SystemExit, r"^segments 0\.\.0 are the source run's"):
             self.verify_fork(segment=[0, 1])
+        # More random segments than the fork holds: it checks all it holds, and the summary says so.
+        with mock.patch("builtins.print") as out:
+            self.assertEqual(self.verify_fork(random=5), [1])
+        self.assertIn("1 of 2 segments; 1 of 1 replayable here (1..1), 0..0 need the source run", str(out.mock_calls))
 
     def test_an_inherited_segment_stops_before_the_data_check_and_initialization(self):
         a = self.args(1)
