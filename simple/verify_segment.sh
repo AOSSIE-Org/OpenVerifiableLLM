@@ -49,17 +49,37 @@ if segs_raw != "":
             chosen.append(idx)
     print(*sorted(chosen))
 else:
-    k = min(int(k_raw), n)
-    pool = list(range(n))
+    start = max([0] + [i - 1 for i, e in enumerate(entries) if e.get("kind") == "fork"])
+    pool = list(range(start, n))
+    k = min(int(k_raw), len(pool))
     print(*sorted(pool.pop(secrets.randbelow(len(pool))) for _ in range(k)))
 PY
 )
-# Only the checkpoints at the start of the chosen segments are needed.
+read -r -a PICK_ARR <<< "$PICK"
+# Only the checkpoints at the start of the chosen segments are needed; a fork entry also loads ckpt-(k+1).
+CKPT_LIST=$(python - "$RUN/chain.jsonl" "$RUN_PATH" "${PICK_ARR[@]}" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as fh:
+    entries = [json.loads(line) for line in fh.read().splitlines()]
+run = sys.argv[2]
+need = set()
+for k in map(int, sys.argv[3:]):
+    need.add(k)
+    if k + 1 < len(entries) and entries[k + 1].get("kind") == "fork":
+        need.add(k + 1)
+for i in sorted(need):
+    print(f"{run}/ckpt-{i:05d}.pt")
+PY
+)
+CKPTS=()
+while IFS= read -r ckpt; do
+  [ -n "$ckpt" ] && CKPTS+=("$ckpt")
+done <<< "$CKPT_LIST"
 fetch $(for f in $PREP_FILES; do echo "prepared/$PREP_ID/$f"; done) "$RUN_PATH/recipe.json" "$RUN_PATH/anchor.json" \
   "$RUN_PATH/anchor.digicert.tsr" "$RUN_PATH/anchor.freetsa.tsr" \
-  $(for k in $PICK; do printf "%s/ckpt-%05d.pt " "$RUN_PATH" "$k"; done)
+  "${CKPTS[@]}"
 check_prep "$WORK/hf/prepared/$PREP_ID"
 # verify checks the anchor's two timestamps with openssl against the system CA certificates.
 command -v openssl >/dev/null && [ -f /etc/ssl/certs/ca-certificates.crt ] || { apt-get update -qq && apt-get install -y -qq openssl ca-certificates; } >/dev/null
 # --anchor makes a missing or different anchor.json fail instead of being skipped.
-python simple/ovl.py verify --data "$WORK/hf/prepared/$PREP_ID" --run "$RUN" --anchor "$RUN/anchor.json" --segment $PICK
+python simple/ovl.py verify --data "$WORK/hf/prepared/$PREP_ID" --run "$RUN" --anchor "$RUN/anchor.json" --segment "${PICK_ARR[@]}"
