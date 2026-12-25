@@ -591,15 +591,41 @@ def cmd_fork(a):
     if not (src / "recipe.json").is_file():
         sys.exit(f"recipe {src / 'recipe.json'} not found")
     check_recipe_and_data(chain, a.data)
+    wikipedia = Path(a.data) / "wikipedia"
+    try:
+        manifest = (wikipedia / "stream.json").read_bytes()
+        if hashlib.sha256(manifest).hexdigest() != chain[0]["data"]["wikipedia"]:
+            raise ValueError("manifest differs from entry 0")
+        files = json.loads(manifest)["files"]
+        if not isinstance(files, list):
+            raise ValueError("files must be an array")
+        entries = [f for f in files if isinstance(f, dict) and f.get("path") == "documents.jsonl"]
+        expected = entries[0].get("sha256") if len(entries) == 1 else None
+        if (not isinstance(expected, str) or len(expected) != 64
+                or any(c not in "0123456789abcdef" for c in expected)):
+            raise ValueError("expected one documents.jsonl entry with a lowercase SHA-256 digest")
+    except (OSError, KeyError, TypeError, ValueError) as e:
+        sys.exit(f"invalid wikipedia/stream.json for documents.jsonl: {e}")
     pages, ranges, docs = set(a.exclude_page), [], []
-    with (Path(a.data) / "wikipedia" / "documents.jsonl").open("rb") as f:
-        for line in f:
-            d = json.loads(line)
-            if str(d["identity"][1]) in pages:
-                if d["target_start"] < start["cursor"]:
-                    sys.exit(f"page {d['identity'][1]} was already trained before boundary {k}")
-                ranges.append([d["target_start"], d["targets"]])
-                docs.append(d["identity"])
+    digest = hashlib.sha256()
+    try:
+        with (wikipedia / "documents.jsonl").open("rb") as f:
+            # Hash exactly the bytes used for selection; bound each row as in preparation.
+            while line := f.readline((1 << 24) + 1):
+                if len(line) > 1 << 24:
+                    raise ValueError("document index row exceeds 16 MiB")
+                digest.update(line)
+                d = json.loads(line)
+                if str(d["identity"][1]) in pages:
+                    ranges.append([d["target_start"], d["targets"]])
+                    docs.append(d["identity"])
+    except (OSError, KeyError, IndexError, TypeError, ValueError) as e:
+        sys.exit(f"cannot read wikipedia/documents.jsonl: {e}")
+    if digest.hexdigest() != expected:
+        sys.exit("wikipedia/documents.jsonl sha256 mismatch against wikipedia/stream.json")
+    for identity, (target_start, _) in zip(docs, ranges):
+        if target_start < start["cursor"]:
+            sys.exit(f"page {identity[1]} was already trained before boundary {k}")
     if len(docs) != len(pages):
         sys.exit("not every requested page is in the Wikipedia stream")
     out.mkdir(parents=True, exist_ok=False)

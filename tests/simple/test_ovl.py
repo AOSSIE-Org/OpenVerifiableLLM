@@ -489,16 +489,21 @@ class ForkBoundaryTests(unittest.TestCase):
         self.run.mkdir()
         self.chain = fake_chain([("initial", tiny_state(0)), ("progress", tiny_state(1))])
         self.chain[0]["recipe"] = hashlib.sha256(json.dumps(ovl.RECIPE, sort_keys=True).encode()).hexdigest()
-        self.chain[0]["data"] = {p: hashlib.sha256(b"{}").hexdigest() for p in ("wikipedia", "conversation")}
-        self.chain[1]["previous"] = link(self.chain[0])
-        write_chain(self.run, self.chain)
         (self.run / "recipe.json").write_text("{}")
         self.data = self.root / "data"
         for phase in ("wikipedia", "conversation"):
             (self.data / phase).mkdir(parents=True)
             (self.data / phase / "stream.json").write_text("{}")
         doc = {"identity": ["wikipedia", "42"], "target_start": 10, "targets": 3}
-        (self.data / "wikipedia" / "documents.jsonl").write_text(json.dumps(doc) + "\n")
+        index = self.data / "wikipedia" / "documents.jsonl"
+        index.write_text(json.dumps(doc) + "\n")
+        manifest = self.data / "wikipedia" / "stream.json"
+        manifest.write_text(json.dumps({"files": [{"path": "documents.jsonl",
+            "sha256": hashlib.sha256(index.read_bytes()).hexdigest()}]}))
+        self.chain[0]["data"] = {p: hashlib.sha256((self.data / p / "stream.json").read_bytes()).hexdigest()
+                                 for p in ("wikipedia", "conversation")}
+        self.chain[1]["previous"] = link(self.chain[0])
+        write_chain(self.run, self.chain)
         for k in range(2):
             torch.save({"control": self.chain[k]["control"]}, self.run / f"ckpt-{k:05d}.pt")
 

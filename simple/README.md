@@ -31,6 +31,9 @@ On a CPU, set `OVL_DEVICE=cpu`.
 
 `fork --at K` requires an existing, nonnegative boundary index in the source chain.
 Out-of-range indices are rejected before creating the fork output directory.
+When resolving article IDs to exclusion ranges, `fork` checks `wikipedia/documents.jsonl`
+against its SHA-256 entry in the chain-committed `wikipedia/stream.json`. A missing index,
+invalid hash entry or hash mismatch is rejected before the output directory is created.
 
 If a fork excludes every remaining Wikipedia document, resuming `train` still records a
 `base` boundary and writes `base-model.pt` before conversation training. This boundary keeps
