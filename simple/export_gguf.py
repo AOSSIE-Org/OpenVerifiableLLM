@@ -165,6 +165,11 @@ def _read_tokenizer_json(path, vocab_size, *, tokenizer_sha256=None):
 
 
 def _validate_gguf_metadata(reader, cfg):
+    # We verify one complete file and never load or authenticate companion shards.
+    for key in reader.fields:
+        if key.startswith("split."):
+            raise ValueError(f"single-file GGUF verification does not support split metadata: {key}")
+
     # Decoding loses integer signedness and float width. Check the GGUF type too.
     vt = gguf.GGUFValueType
     expected = {

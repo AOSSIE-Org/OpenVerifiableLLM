@@ -112,6 +112,8 @@ on the [model repository](https://huggingface.co/AOSSIE/OpenVerifiableLLM-23M) a
 llama.cpp uses a slightly different GELU and different kernels, so its generated text can differ
 from PyTorch's. To verify the FP32 weights and runtime settings against the release chain and its
 committed recipe, install `gguf` and run from a checkout that includes GGUF support.
+The verifier accepts a single complete file. It rejects any `split.*` metadata because it
+cannot verify a model distributed across multiple files.
 
 ```bash
 OVL_DEVICE=cpu python simple/ovl.py verify --run RUN --weights ovl-23m-chat-F32.gguf --tokenizer PREP/tokenizer/tokenizer.json

@@ -123,6 +123,10 @@ def write_custom_gguf(out_path, sd, *, model_kind="conversation", cfg=CFG, tok=T
         for key, val in extra_kv:
             if isinstance(val, bool):
                 w.add_bool(key, val)
+            elif key in ("split.count", "split.no"):
+                w.add_uint16(key, val)
+            elif key == "split.tensors.count":
+                w.add_int32(key, val)
             else:
                 w.add_float32(key, val)
 
@@ -568,6 +572,40 @@ def test_unexpected_runtime_or_tokenizer_override_key_fails(tmp_path, kv):
     gguf_path = write_custom_gguf(tmp_path / "override.gguf", conv_sd, extra_kv=[kv])
     with pytest.raises(SystemExit, match="unexpected GGUF runtime/tokenizer metadata key"):
         run_verify(tmp_path, gguf_path)
+
+
+def test_split_gguf_cli_exits_nonzero_and_records_failure_after_pass(tmp_path):
+    _, conv_sd, _ = make_run(tmp_path)
+    path = write_custom_gguf(tmp_path / "model.gguf", conv_sd)
+    cmd = [sys.executable, str(ROOT / "simple" / "ovl.py"), "verify", "--run", str(tmp_path),
+           "--weights", str(path), "--tokenizer", str(tmp_path / "tokenizer.json"), "--no-anchor"]
+    subprocess.run(cmd, check=True)
+    # Keep all tensors intact. Only the metadata now claims this is part 0 of 2.
+    write_custom_gguf(path, conv_sd, extra_kv=[("split.count", 2), ("split.no", 0)])
+    rejected = subprocess.run(cmd, capture_output=True, text=True)
+    assert rejected.returncode != 0
+    assert "split metadata" in rejected.stderr
+    passed, failed = map(json.loads, (tmp_path / "local-verifications.jsonl").read_text().splitlines())
+    assert passed["result"] == "PASS"
+    assert passed["checks"][0]["metadata_verified"] is True
+    assert failed["result"] == "FAIL"
+    (check,) = failed["checks"]
+    assert check["weights"] == str(path)
+    assert check["match"] is False
+    assert not check.get("metadata_verified")
+    assert "split." in check["error"]
+    assert check["error"] in rejected.stderr
+
+
+@pytest.mark.parametrize("kv", [
+    ("split.count", 1), ("split.no", 0), ("split.tensors.count", 29), ("split.unknown", True),
+])
+def test_reject_any_split_key_on_ollama_blob(tmp_path, kv):
+    _, conv_sd, _ = make_run(tmp_path)
+    path = write_custom_gguf(tmp_path / "sha256-blob", conv_sd, extra_kv=[kv])
+    with pytest.raises(SystemExit) as exc:
+        run_verify(tmp_path, path)
+    assert kv[0] in str(exc.value)
 
 
 @pytest.mark.parametrize("manifest, error", [
