@@ -631,8 +631,8 @@ def cmd_fork(a):
     print(f"fork at boundary {k}: {len(docs)} document(s), {sum(n for _, n in ranges)} targets removed", flush=True)
 
 
-def verify_segment(data, run, chain, k):
-    """Recompute boundary k -> k+1 from checkpoint k; True if it matches bit for bit."""
+def replay_segment(data, run, chain, k):
+    """Recompute boundary k -> k+1 from checkpoint k; return (ok, actual_state, actual_model, model)."""
     want = chain[k + 1]
     if want["kind"] == "fork":  # same state; the control only adds the recorded exclusion
         model, _ = fresh()
@@ -653,25 +653,36 @@ def verify_segment(data, run, chain, k):
         ok = (want["state"] == chain[k]["state"] and want["model"] == chain[k]["model"] and
               added == chain[k]["control"] and "exclude" not in chain[k]["control"] and
               chain[k]["control"].get("phase") == "wikipedia" and ok_ranges)
-        print(f"segment {k}->{k + 1} (fork): {'MATCH' if ok else 'MISMATCH'}", flush=True)
-        return ok
+        return ok, want["state"], want["model"], model
     model, _ = fresh()
     opt = load_checkpoint(run, chain[k], model)
     seen = {}
 
     def compare(kind, ctl, o):
         want = chain[k + 1]
-        seen["ok"] = (want["kind"] == kind and want["control"] == ctl and want["state"] == state_digest(model, o)
-                      and want["model"] == model_digest(model.state_dict()))  # the weights `--weights` checks
+        seen["state"] = state_digest(model, o)
+        seen["model"] = model_digest(model.state_dict())  # the weights `--weights` checks
+        seen["ok"] = (want["kind"] == kind and want["control"] == ctl
+                      and want["state"] == seen["state"] and want["model"] == seen["model"])
         return STOP
     start_kind = chain[k]["kind"]
     if start_kind == "fork" and want["kind"] == "transition":
         # Older suffix-exclusion forks recorded the transition without an empty base.
         start_kind = None
-    t0 = time.time()
     run_phases(data, model, opt, compare, chain[k]["control"], start_kind)
-    ok = seen.get("ok", False)
-    print(f"segment {k}->{k + 1} ({chain[k + 1]['kind']}): {'MATCH' if ok else 'MISMATCH'} "
+    return seen.get("ok", False), seen.get("state"), seen.get("model"), model
+
+
+def verify_segment(data, run, chain, k):
+    """Recompute boundary k -> k+1 from checkpoint k; True if it matches bit for bit."""
+    want = chain[k + 1]
+    if want["kind"] == "fork":
+        ok, _, _, _ = replay_segment(data, run, chain, k)
+        print(f"segment {k}->{k + 1} (fork): {'MATCH' if ok else 'MISMATCH'}", flush=True)
+        return ok
+    t0 = time.time()
+    ok, _, _, _ = replay_segment(data, run, chain, k)
+    print(f"segment {k}->{k + 1} ({want['kind']}): {'MATCH' if ok else 'MISMATCH'} "
           f"in {time.time() - t0:.0f} s", flush=True)
     return ok
 

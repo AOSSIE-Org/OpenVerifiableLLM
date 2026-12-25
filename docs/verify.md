@@ -165,6 +165,22 @@ nothing to that proof or its `verify_cmd`.
 
 **Current limits:** `proof.py` does not check whether an exclusion entry appeared after training had already passed that cursor (#365), and does not replay segments, so reporting `excluded` or `trained` depends on checking the run separately with `simple/ovl.py verify`.
 
+### Hardware reproducibility probe
+
+To run a fresh-machine GPU probe from the published Hugging Face release, use `bash simple/hwmap_check.sh`
+(it downloads the conversation stream, pinned code, and checkpoint 32, then runs `ovl.py verify`).
+
+When you already have `PREP` and `RUN` locally and want structured `hardware-map.jsonl` telemetry on
+CPU, CUDA, or MPS—or want to validate an existing `hardware-map.jsonl` file offline—use `simple/hwmap.py`:
+
+```bash
+# Probe segment 32 on the active device and append to hardware-map.jsonl
+python simple/hwmap.py --data PREP --run RUN --segment 32 --out hardware-map.jsonl
+
+# Validate an existing hardware-map.jsonl file (no replay or --data/--run needed)
+python simple/hwmap.py --check hardware-map.jsonl
+```
+
 ## Check the timestamps by hand
 
 `verify` already does this. To do it yourself with `openssl`:
