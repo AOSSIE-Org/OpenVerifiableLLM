@@ -1,4 +1,5 @@
 """Check the published release's non-checkpoint files before ovl.py verifies its timestamps."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -29,7 +30,10 @@ def check_hashes(run):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run", type=Path, help="path to the released run directory")
+    args = parser.parse_args()
     try:
-        check_hashes(Path(sys.argv[1]))
+        check_hashes(args.run)
     except (OSError, ValueError) as error:
         sys.exit(str(error))
