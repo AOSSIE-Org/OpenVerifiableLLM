@@ -51,7 +51,9 @@ OVL_DEVICE=cpu python ovl-code/simple/ovl.py verify --run . --weights conversati
    `MATCH chain entry 31`; `conversation-model.pt` gives `MATCH chain entry 37`. A `.safetensors`
    copy of either model, from
    [`AOSSIE/OpenVerifiableLLM-23M`](https://huggingface.co/AOSSIE/OpenVerifiableLLM-23M), gives the same
-   result (it needs `pip install safetensors`).
+   result (it needs `pip install safetensors`). When entry 0 records this `ovl.py`'s recipe, as the
+   release does, each tensor must also have the shape that recipe builds: the digest covers a tensor's
+   bytes and element count but not its shape, so a reshaped copy fails here.
 
 It fails if any of these fails, or if `anchor.json` or a timestamp is missing. `--no-anchor` and
 `--no-timestamps` skip those checks and print a warning; use them only for a run that has no anchor
