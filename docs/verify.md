@@ -165,6 +165,17 @@ nothing to that proof or its `verify_cmd`.
 
 **Current limits:** `proof.py` does not check whether an exclusion entry appeared after training had already passed that cursor (#365), and does not replay segments, so reporting `excluded` or `trained` depends on checking the run separately with `simple/ovl.py verify`.
 
+### Extract per-segment data slices
+
+`simple/slice_prep.py` extracts standalone per-segment data slices in the shared `#375` layout without distributing or keeping the entire 22 GB prepared dataset.
+
+**Supported scope:** Wikipedia-phase segments only (`wikipedia -> wikipedia`) with document-aligned boundaries (`pos[1] == 0` at both ends). Segments in other phases (such as `conversation`) or with mid-document boundaries are rejected when targeted with `--segment` and skipped by `--all`.
+
+```bash
+# Wikipedia-only, document-aligned boundaries (pos[1] == 0) required
+python simple/slice_prep.py --data PREP --run RUN --segment 30 --out SLICES/
+```
+
 ## Check the timestamps by hand
 
 `verify` already does this. To do it yourself with `openssl`:
