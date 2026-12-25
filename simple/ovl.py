@@ -726,6 +726,8 @@ def check_anchor_timestamps(anchor, data, out=None):
                 ok, when = stamp.verify_reply(tsr, name, ["-data", str(snapshot)], certs)
             except FileNotFoundError:
                 sys.exit("openssl not found; it is needed to check the anchor's timestamps")
+            except OSError as e:
+                sys.exit(f"could not run openssl ({e}); check OVL_OPENSSL")
             if not ok:
                 # Only blame the anchor when the reply's imprint really differs from these bytes.
                 # Otherwise openssl failed for its own reason (e.g. LibreSSL cannot build the
@@ -736,7 +738,7 @@ def check_anchor_timestamps(anchor, data, out=None):
                 else:
                     detail = stamp.verify_failure_detail(tsr, name, ["-data", str(snapshot)], certs)
                     reason = f"openssl could not verify the timestamp: {detail}"
-                    if name == "digicert" and stamp.is_libressl():
+                    if imprint is not None and name == "digicert" and stamp.is_libressl():
                         reason += ("; LibreSSL cannot verify this DigiCert chain, install openssl@3 "
                                    "and set OVL_OPENSSL to its path")
                 sys.exit(f"timestamp {tsr} does not verify for {anchor}: {reason}")

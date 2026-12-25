@@ -386,6 +386,38 @@ class AnchorTimestamps(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "openssl not found"):
                 self.verify()
 
+    def test_unrunnable_openssl_fails_cleanly(self):
+        # OVL_OPENSSL pointing at a directory or a non-executable file raises PermissionError,
+        # not FileNotFoundError; that must exit cleanly too, not traceback.
+        with mock.patch.object(ovl.stamp, "verify_reply", side_effect=PermissionError(13, "Permission denied")):
+            with self.assertRaises(SystemExit) as cm:
+                self.verify()
+        message = str(cm.exception)
+        self.assertIn("could not run openssl", message)
+        self.assertIn("Permission denied", message)
+        self.assertIn("OVL_OPENSSL", message)
+
+    def test_truncated_digicert_reply_gets_no_libressl_advice(self):
+        """No readable imprint, so nothing shows the chain is the problem; do not advise LibreSSL."""
+        (self.run / "anchor.digicert.tsr").write_bytes(reply_with_imprint(""))
+        ca_error = "Verify error:unable to get local issuer certificate"
+
+        def openssl_stub(tsr, name, imprint, certs):
+            if name == "digicert":
+                return False, "Oct 20 14:38:43 2026 GMT"
+            return True, "Oct 20 14:38:43 2026 GMT"
+
+        with mock.patch.object(ovl.stamp, "verify_reply", side_effect=openssl_stub), \
+             mock.patch.object(ovl.stamp, "verify_failure_detail", return_value=ca_error), \
+             mock.patch.object(ovl.stamp, "is_libressl", return_value=True):
+            with self.assertRaises(SystemExit) as cm:
+                self.verify()
+        message = str(cm.exception)
+        self.assertIn(ca_error, message)
+        self.assertNotIn("the anchor was changed", message)
+        self.assertNotIn("LibreSSL cannot verify this DigiCert chain", message)
+        self.assertNotIn("OVL_OPENSSL", message)
+
     def test_no_timestamps_opt_out_warns(self):
         with mock.patch.object(ovl.stamp, "verify_reply") as v:
             out = io.StringIO()
