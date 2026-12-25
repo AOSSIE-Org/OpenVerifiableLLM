@@ -17,6 +17,7 @@ see [verify](../docs/verify.md).
 | Chat with a trained model | `python simple/ovl.py chat --run RUN --tokenizer PREP/tokenizer/tokenizer.json "..."` | any CPU |
 | Check the release's timestamps | `python simple/stamp.py RUN --check` | `openssl` |
 | Map an article to chain segments | `python simple/proof.py --data PREP --run RUN --article 12` | any CPU |
+| Validate independent check lines | `python simple/check_line.py --run RUN --line "..."` | any CPU |
 | Train a model from scratch | `bash simple/run_full.sh` | RTX 5090 pod |
 | Rebuild the training data from the raw dump | `bash simple/rebuild_prep.sh` | CPU, ~150 GB disk, ~1 day |
 | Test whether another GPU reproduces the bits | `bash simple/hwmap_check.sh` | any GPU |
@@ -86,6 +87,7 @@ it mostly changes other layers.
 | [`bench_sizes.py`](bench_sizes.py) | Times the deterministic training step for several model sizes and prints the cost of training plus a full check |
 | [`review_ckpt.py`](review_ckpt.py) | Inspects checkpoints before publication: exact hashes, zip members, restricted load, allowed strings |
 | [`proof.py`](proof.py) | Maps a Wikipedia article's target interval in `documents.jsonl` to overlapping segments (or recorded exclusion ranges) in a supplied `chain.jsonl`, checked against entry 0's `stream.json` commitment and against `anchor.json` and its timestamps, as `verify` does |
+| [`check_line.py`](check_line.py) | Parses and validates independent check lines from `checker_pod.sh` against the chain and anchor, staging unreviewed records in `reported-verifications.jsonl` |
 | [`export_safetensors.py`](export_safetensors.py) | Exports a released model to safetensors with every weight unchanged; `verify --weights` accepts the result |
 | [`export_gguf.py`](export_gguf.py), [`Modelfile`](Modelfile) | Export a released model to GGUF for llama.cpp and Ollama, and the Ollama build file with the training chat format |
 
