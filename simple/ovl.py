@@ -469,10 +469,14 @@ def _atomic_torch_save(obj, path, tmp_name=None):
     _atomic_replace(path, lambda tmp: torch.save(obj, tmp), tmp_name=tmp_name)
 
 
+def recipe_digest():
+    """The digest entry 0 records for the RECIPE a run was trained with."""
+    return hashlib.sha256(json.dumps(RECIPE, sort_keys=True).encode()).hexdigest()
+
+
 def check_recipe_and_data(chain, data):
     """Stop unless this ovl.py's RECIPE and the prepared data are the ones entry 0 recorded."""
-    recipe = hashlib.sha256(json.dumps(RECIPE, sort_keys=True).encode()).hexdigest()
-    if chain[0].get("recipe") not in (None, recipe):
+    if chain[0].get("recipe") not in (None, recipe_digest()):
         sys.exit("this ovl.py's RECIPE differs from the one the chain was trained with; use ovl.py from the release's tag")
     stream_hashes = {}
     for phase in ("wikipedia", "conversation"):
@@ -546,7 +550,7 @@ def _run_train(a, out):
                  "time": time.time()}
         if kind == "initial":
             entry["environment"] = environment()
-            entry["recipe"] = hashlib.sha256(json.dumps(RECIPE, sort_keys=True).encode()).hexdigest()
+            entry["recipe"] = recipe_digest()
             entry["data"] = {p: hashlib.sha256((Path(a.data) / p / "stream.json").read_bytes()).hexdigest()
                              for p in ("wikipedia", "conversation")}
         # Every boundary checkpoint is kept: each one is the start of a verifiable segment.
@@ -685,14 +689,26 @@ def weights_verdict(chain, hit, ok):
     return "NOT in the chain"
 
 
-def load_weights(path):
-    """A released model as a state dict, from a .pt file or a .safetensors file (see export_safetensors.py)."""
+def load_weights(path, chain=None):
+    """A released model as a state dict, from a .pt file or a .safetensors file (see export_safetensors.py).
+    With the chain it is checked against, the model's tensors must also have the shapes this ovl.py's
+    RECIPE builds, when entry 0 records that RECIPE (as the release does)."""
     if str(path).endswith(".safetensors"):
         from safetensors.torch import load_file
-        return load_file(path)
-    sd = torch.load(path, map_location="cpu", weights_only=True)
-    if not isinstance(sd, dict) or not sd or not all(torch.is_tensor(v) for v in sd.values()):
-        sys.exit(f"{path} is not a model state dict")
+        sd = load_file(path)
+    else:
+        sd = torch.load(path, map_location="cpu", weights_only=True)
+        if not isinstance(sd, dict) or not sd or not all(torch.is_tensor(v) for v in sd.values()):
+            sys.exit(f"{path} is not a model state dict")
+    # model_digest hashes each tensor's name, dtype, element count and bytes, but not its shape, and the
+    # released digests can't change. A tensor reshaped to the same element count hashes the same, so check
+    # the shapes when the chain was trained with this RECIPE. Other tensor names already change the digest.
+    if chain is not None and chain[0].get("recipe") == recipe_digest():
+        with torch.device("meta"):
+            shapes = {k: v.shape for k, v in TinyGPT(**RECIPE["model"]).state_dict().items()}
+        for k, v in sd.items():
+            if k in shapes and v.shape != shapes[k]:
+                sys.exit(f"{path}: {k} has shape {tuple(v.shape)}, but the model's {k} is {tuple(shapes[k])}")
     return sd
 
 
@@ -806,7 +822,7 @@ def cmd_verify(a):
     if a.data and env and env != report["environment"]:
         print(f"WARNING: environment differs from training: {env} vs {report['environment']}", flush=True)
     if a.weights:
-        sd = load_weights(a.weights)
+        sd = load_weights(a.weights, chain)
         digest = model_digest(sd)  # hash once, not once per chain entry
         hit = [e["index"] for e in chain if e["model"] == digest]
         ok = released(chain, hit) is not None
