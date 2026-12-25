@@ -111,7 +111,8 @@ class WeightsShapeTests(unittest.TestCase):
         # Shapes are only compared for the model's own tensors; other names already change the digest.
         sd = {"linear.weight": torch.randn(4, 4)}
         torch.save(sd, self.run / "other.pt")
-        self.assertEqual(set(ovl.load_weights(self.run / "other.pt")), {"linear.weight"})
+        chain = [{"recipe": ovl.recipe_digest()}]  # entry 0 records this RECIPE, so the shape check runs
+        self.assertEqual(set(ovl.load_weights(self.run / "other.pt", chain)), {"linear.weight"})
 
 
 if __name__ == "__main__":
