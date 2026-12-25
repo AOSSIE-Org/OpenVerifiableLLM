@@ -16,11 +16,8 @@ see [verify](../docs/verify.md).
 | Do that in one click on a fresh pod | the RunPod template in [`checker_template.md`](checker_template.md), which runs [`checker_pod.sh`](checker_pod.sh) | RTX 5090 pod |
 | Chat with a trained model | `python simple/ovl.py chat --run RUN --tokenizer PREP/tokenizer/tokenizer.json "..."` | any CPU |
 | Check the release's timestamps | `python simple/stamp.py RUN --check` | `openssl` |
-<<<<<<< HEAD
 | Map an article to chain segments | `python simple/proof.py --data PREP --run RUN --article 12` | any CPU |
-=======
-| Extract a per-segment data slice | `python simple/slice_prep.py --data PREP --run RUN --segment 8 --out SLICES/` | any CPU |
->>>>>>> 5b46f6f (feat(simple): add per-segment prepared data slicer in slice_prep.py)
+| Extract an aligned Wikipedia segment slice | `python simple/slice_prep.py --data PREP --run RUN --segment 8 --out SLICES/` | any CPU |
 | Train a model from scratch | `bash simple/run_full.sh` | RTX 5090 pod |
 | Rebuild the training data from the raw dump | `bash simple/rebuild_prep.sh` | CPU, ~150 GB disk, ~1 day |
 | Test whether another GPU reproduces the bits | `bash simple/hwmap_check.sh` | any GPU |

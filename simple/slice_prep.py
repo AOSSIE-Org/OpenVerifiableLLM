@@ -1,5 +1,9 @@
 """Extract document-aligned Wikipedia segment slices in the shared #375 layout.
 
+Supports Wikipedia-phase segments (`wikipedia -> wikipedia`) with
+document-aligned boundaries (`pos[1] == 0`) only; mid-document boundaries and
+non-Wikipedia phases are rejected by `--segment` and skipped by `--all`.
+
 Usage:
     python simple/slice_prep.py --data PREP --run RUN --segment 30 --out SLICES/
     python simple/slice_prep.py --data PREP --run RUN --all --out SLICES/

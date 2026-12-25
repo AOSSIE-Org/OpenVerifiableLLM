@@ -191,7 +191,7 @@ class TestSlicePrep(unittest.TestCase):
         paths2 = sp.resolve_data_paths(self.wiki_dir)
         self.assertTrue(paths2["tokens"].is_file())
 
-    def test_extract_uses_shared_375_layout_and_reconstructs_first_and_last_batches(self):
+    def _write_two_batch_merged_chain(self):
         merged_chain = [self.chain[0], self.chain[2]]
         merged_chain[1] = {
             **merged_chain[1],
@@ -208,6 +208,10 @@ class TestSlicePrep(unittest.TestCase):
             }),
             encoding="utf-8",
         )
+        return merged_chain
+
+    def test_extract_uses_shared_375_layout_and_reconstructs_first_and_last_batches(self):
+        merged_chain = self._write_two_batch_merged_chain()
 
         paths = sp.resolve_data_paths(self.data_dir)
         info = sp.extract_segment_slice(paths, merged_chain, 0, self.out_dir)
@@ -333,6 +337,16 @@ class TestSlicePrep(unittest.TestCase):
 
     @unittest.skipUnless(SEGMENT_SLICE.is_file(), "requires simple/segment_slice.py (#375)")
     def test_extracted_slice_verifies_directly_with_segment_slice_validator(self):
+        merged_chain = self._write_two_batch_merged_chain()
+        source_anchor_bytes = (self.run_dir / "anchor.json").read_bytes()
+        evidence_dir = self.root / "independent_evidence"
+        evidence_dir.mkdir(parents=True, exist_ok=True)
+        evidence_path = evidence_dir / "evidence.json"
+        evidence_path.write_text(
+            json.dumps({"sourceHashes": {"release/simple-run/anchor.json": hashlib.sha256(source_anchor_bytes).hexdigest()}}),
+            encoding="utf-8",
+        )
+
         subprocess.run(
             [
                 sys.executable,
@@ -344,25 +358,31 @@ class TestSlicePrep(unittest.TestCase):
             ],
             capture_output=True, text=True, check=True,
         )
-        anchor_bytes = (self.out_dir / "release" / "simple-run" / "anchor.json").read_bytes()
-        evidence_path = self.root / "evidence.json"
-        evidence_path.write_text(
-            json.dumps({"sourceHashes": {"release/simple-run/anchor.json": hashlib.sha256(anchor_bytes).hexdigest()}}),
-            encoding="utf-8",
-        )
-        res = subprocess.run(
-            [
-                sys.executable,
-                str(SEGMENT_SLICE),
-                "--start", "0",
-                "--end", "1",
-                "--data", str(self.out_dir),
-                "--evidence", str(evidence_path),
-                "--no-timestamps",
-            ],
-            capture_output=True, text=True, check=True,
-        )
+        cmd_verify = [
+            sys.executable,
+            str(SEGMENT_SLICE),
+            "--start", "0",
+            "--end", "1",
+            "--data", str(self.out_dir),
+            "--evidence", str(evidence_path),
+            "--no-timestamps",
+        ]
+        res = subprocess.run(cmd_verify, capture_output=True, text=True, check=True)
+        expected_hash = merged_chain[1]["control"]["batches"]
         self.assertIn("REAL SEGMENT CPU REPLAY: PASS", res.stdout)
+        self.assertIn("Documents: 33", res.stdout)
+        self.assertIn("Batches reproduced: 2", res.stdout)
+        self.assertIn(f"Computed batches hash: {expected_hash}", res.stdout)
+        self.assertIn(f"Expected batches hash: {expected_hash}", res.stdout)
+
+        extracted_anchor = self.out_dir / "release" / "simple-run" / "anchor.json"
+        tampered = json.loads(extracted_anchor.read_text(encoding="utf-8"))
+        tampered["chain_head_sha256"] = ("0" if tampered["chain_head_sha256"][0] != "0" else "1") + tampered["chain_head_sha256"][1:]
+        extracted_anchor.write_text(json.dumps(tampered), encoding="utf-8")
+
+        res_tampered = subprocess.run(cmd_verify, capture_output=True, text=True)
+        self.assertNotEqual(res_tampered.returncode, 0)
+        self.assertIn("Release anchor SHA-256 does not match the trusted published digest.", res_tampered.stderr)
 
 
 if __name__ == "__main__":

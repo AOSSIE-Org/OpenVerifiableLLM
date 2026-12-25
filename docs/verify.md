@@ -167,11 +167,12 @@ nothing to that proof or its `verify_cmd`.
 
 ### Extract per-segment data slices
 
-To prepare a document-aligned Wikipedia segment without distributing or keeping the entire 22 GB prepared dataset,
-extract a standalone per-segment data slice in the shared `#375` layout using `simple/slice_prep.py`:
+`simple/slice_prep.py` extracts standalone per-segment data slices in the shared `#375` layout without distributing or keeping the entire 22 GB prepared dataset.
+
+**Supported scope:** Wikipedia-phase segments only (`wikipedia -> wikipedia`) with document-aligned boundaries (`pos[1] == 0` at both ends). Segments in other phases (such as `conversation`) or with mid-document boundaries are rejected when targeted with `--segment` and skipped by `--all`.
 
 ```bash
-# Extract slice for an aligned Wikipedia segment (tokens.u16, mask.u8, documents.jsonl, and shared chain/stream/anchor files)
+# Wikipedia-only, document-aligned boundaries (pos[1] == 0) required
 python simple/slice_prep.py --data PREP --run RUN --segment 30 --out SLICES/
 ```
 
