@@ -4,8 +4,8 @@ Parses OVL check lines produced by simple/checker_pod.sh:
     OVL check PASS: segment 8 MATCH | anchor MATCH, timestamp OK | NVIDIA GeForce RTX 5090, 595.91.07 | torch 2.8.0+cu128 | final state 934d681c99e5 | release 96dc282a | 2026-10-21
 
 Validates segment outcomes and bounds, anchor and timestamp status agreement,
-final-state and release identifiers, and chain/anchor commitments, then converts
-verified lines to canonical verifications.jsonl records.
+final-state and release identifiers, and chain/anchor commitments, and stages
+unreviewed records in RUN/reported-verifications.jsonl until reviewed.
 
 Usage:
     python simple/check_line.py --run RUN --line "OVL check PASS: segment 8 MATCH | ..." --checker "community-pod-1"
@@ -185,8 +185,8 @@ def main():
     p.add_argument("--run", required=True, help="Run directory containing chain.jsonl and optionally anchor.json")
     p.add_argument("--line", help="Single OVL check line to parse and validate")
     p.add_argument("--file", help="Path to text file containing OVL check lines")
-    p.add_argument("--checker", help="Checker name to emit canonical verifications.jsonl record")
-    p.add_argument("--append", action="store_true", help="Append validated records to RUN/verifications.jsonl")
+    p.add_argument("--checker", help="Checker name to emit reported-line record")
+    p.add_argument("--append", action="store_true", help="Append validated records to RUN/reported-verifications.jsonl")
     p.add_argument("--json", action="store_true", help="Output validated records as JSON")
     a = p.parse_args()
 
@@ -254,7 +254,7 @@ def main():
             print(f"Line {idx} ERROR: {e}", file=sys.stderr)
 
     if a.append and records:
-        out_file = run / "verifications.jsonl"
+        out_file = run / "reported-verifications.jsonl"
         existing_keys = set()
         if out_file.is_file():
             for existing_line in out_file.read_text(encoding="utf-8").splitlines():

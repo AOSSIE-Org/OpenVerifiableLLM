@@ -94,7 +94,7 @@ To validate and ingest reported check lines against the release chain and anchor
 python simple/check_line.py --run RUN --line "OVL check PASS: segment 8 MATCH | ..." --checker "community-checker-1"
 ```
 
-This checks that the reported segments, anchor and timestamp statuses, final-state prefix, release commit, and chain/anchor commitments agree, and with `--append` appends deduplicated records marked `source: "reported_line"` and `replay_verified: false` to `verifications.jsonl` (prefix checks alone do not establish segment replay).
+This checks that the reported segments, anchor and timestamp statuses, final-state prefix, release commit, and chain/anchor commitments agree, and with `--append` appends deduplicated unreviewed records marked `source: "reported_line"` and `replay_verified: false` to `reported-verifications.jsonl` (leaving published `verifications.jsonl` untouched until reviewed, since prefix checks alone do not establish segment replay).
 
 The template runs [`simple/checker_pod.sh`](../simple/checker_pod.sh) at a fixed commit. It
 downloads the release's own code from Hugging Face at a pinned revision and runs

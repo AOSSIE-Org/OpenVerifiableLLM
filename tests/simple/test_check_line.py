@@ -185,6 +185,7 @@ class CheckLineTests(unittest.TestCase):
             ]
             res = subprocess.run(cmd, capture_output=True, text=True)
             self.assertNotEqual(res.returncode, 0)
+            self.assertFalse((self.run_dir / "reported-verifications.jsonl").exists())
             self.assertFalse((self.run_dir / "verifications.jsonl").exists())
 
     def test_cli_execution_with_json_and_append(self):
@@ -206,9 +207,10 @@ class CheckLineTests(unittest.TestCase):
         self.assertEqual(records[0]["checker"], "audit-pod-1")
         self.assertEqual(records[0]["segment"], 1)
 
-        verif_file = self.run_dir / "verifications.jsonl"
-        self.assertTrue(verif_file.is_file())
-        appended_lines = [json.loads(line) for line in verif_file.read_text(encoding="utf-8").splitlines()]
+        reported_file = self.run_dir / "reported-verifications.jsonl"
+        self.assertTrue(reported_file.is_file())
+        self.assertFalse((self.run_dir / "verifications.jsonl").exists())
+        appended_lines = [json.loads(line) for line in reported_file.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len(appended_lines), 1)
         self.assertEqual(appended_lines[0]["result"], "MATCH")
         self.assertEqual(appended_lines[0]["source"], "reported_line")
@@ -269,11 +271,67 @@ class CheckLineTests(unittest.TestCase):
         )
         self.assertIn("Skipped 2 duplicate check record(s)", res3.stderr)
 
-        verif_file = self.run_dir / "verifications.jsonl"
-        appended_lines = [json.loads(line) for line in verif_file.read_text(encoding="utf-8").splitlines()]
+        reported_file = self.run_dir / "reported-verifications.jsonl"
+        self.assertFalse((self.run_dir / "verifications.jsonl").exists())
+        appended_lines = [json.loads(line) for line in reported_file.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len(appended_lines), 1)
         self.assertEqual(appended_lines[0]["source"], "reported_line")
         self.assertFalse(appended_lines[0]["replay_verified"])
+
+    def test_pasted_line_does_not_alter_published_verifications_or_coverage(self):
+        published_file = self.run_dir / "verifications.jsonl"
+        published_row = {
+            "checker": "project second pod",
+            "code": "ovl.py 96dc282a",
+            "driver": "595.91.07",
+            "gpu": "NVIDIA GeForce RTX 5090",
+            "result": "MATCH",
+            "segment": 1,
+        }
+        original_text = json.dumps(published_row, sort_keys=True) + "\n"
+        published_file.write_text(original_text, encoding="utf-8")
+
+        seg0_line = self.sample_line.replace("segment 1 MATCH", "segment 0 MATCH")
+        subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "simple" / "check_line.py"),
+                "--run",
+                str(self.run_dir),
+                "--line",
+                seg0_line,
+                "--checker",
+                "project second pod",
+                "--append",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+        self.assertEqual(published_file.read_text(encoding="utf-8"), original_text)
+
+        reported_rows = [
+            json.loads(line)
+            for line in (self.run_dir / "reported-verifications.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        self.assertEqual(len(reported_rows), 1)
+        self.assertEqual(reported_rows[0]["segment"], 0)
+        self.assertEqual(reported_rows[0]["source"], "reported_line")
+        self.assertFalse(reported_rows[0]["replay_verified"])
+
+        checkers = json.loads((ROOT / "frontend" / "src" / "data" / "checkers.json").read_text(encoding="utf-8"))
+        self.assertEqual(checkers["project second pod"], "project")
+        raw_checks = [json.loads(line) for line in published_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        coverage = {}
+        for seg in range(len(self.chain) - 1):
+            seg_rows = [c for c in raw_checks if c["segment"] == seg and checkers[c["checker"]] == "project"]
+            coverage[seg] = (
+                None if not seg_rows else ("MATCH" if all(c["result"] == "MATCH" for c in seg_rows) else "MISMATCH")
+            )
+        self.assertIsNone(coverage[0])
+        self.assertEqual(coverage[1], "MATCH")
 
 
 if __name__ == "__main__":
