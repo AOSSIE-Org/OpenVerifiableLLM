@@ -480,6 +480,25 @@ class BenchTests(unittest.TestCase):
             self.assertAlmostEqual(report["loss"], 1.23, places=2)
             self.assertIn("ms_per_update", report)
 
+    def test_zero_seconds_times_one_update_after_warmup(self):
+        batches = [(torch.zeros(1), None) for _ in range(52)]
+        with mock.patch.object(ovl, "fresh", return_value=(mock.MagicMock(), mock.MagicMock())), \
+             mock.patch.object(ovl, "step", return_value=(torch.tensor(1.23), [0, 0], None)), \
+             mock.patch.object(ovl, "prefetch", return_value=iter(batches)), \
+             mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            a = argparse.Namespace(data="unused", seconds=0)
+            ovl.cmd_bench(a)
+            report = json.loads(out.getvalue())
+            self.assertEqual(report["updates_timed"], 1)
+
+    def test_negative_seconds_is_rejected_before_running(self):
+        with mock.patch.object(ovl, "require_gpu") as req, mock.patch.object(ovl, "fresh") as fresh:
+            a = argparse.Namespace(data="unused", seconds=-1)
+            with self.assertRaisesRegex(SystemExit, "--seconds must be non-negative"):
+                ovl.cmd_bench(a)
+        req.assert_not_called()
+        fresh.assert_not_called()
+
 
 class ForkBoundaryTests(unittest.TestCase):
     def setUp(self):
