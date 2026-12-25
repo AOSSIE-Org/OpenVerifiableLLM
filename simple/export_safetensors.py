@@ -38,6 +38,7 @@ def main():
         sd = torch.load(source, map_location="cpu", weights_only=True)
     except Exception as exc:
         sys.exit(f"source checkpoint {source} is invalid: {exc}")
+    sd = ovl.require_state_dict(sd, source)
     digest = ovl.model_digest(sd)
     tensors = {k: v.detach().clone().contiguous() for k, v in sd.items()}
     metadata = {"ovl": json.dumps({"source": source.name, "model_digest": digest,
