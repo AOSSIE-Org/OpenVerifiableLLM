@@ -892,6 +892,11 @@ def cmd_chat(a):
         sys.exit("--temperature must be non-negative and finite")
     if a.tokens <= 0:
         sys.exit("--tokens must be positive")
+    if not -(1 << 63) <= a.seed <= (1 << 64) - 1:
+        sys.exit(
+            "--seed must be between "
+            "-9223372036854775808 and 18446744073709551615"
+        )
     run_dir = Path(a.run)
     tok_path = Path(a.tokenizer)
     if not tok_path.is_file():
