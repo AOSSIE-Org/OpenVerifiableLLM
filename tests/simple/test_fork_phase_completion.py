@@ -86,7 +86,7 @@ def test_fork_writes_one_base_model_and_replays(training, at, pages):
         ovl.verify_segment(prep, fork, chain, base["index"])
 
 
-@pytest.mark.parametrize(("at", "pages"), [(1, ["2"]), (0, ["2"])])
+@pytest.mark.parametrize(("at", "pages"), [(1, ["2"]), (0, ["2"]), (0, ["1", "2"])])
 def test_resume_from_base_does_not_write_another_base(training, monkeypatch, at, pages):
     prep, fork = make_fork(training, at, pages)
     real_run = ovl.run_phases
@@ -110,6 +110,8 @@ def test_resume_from_base_does_not_write_another_base(training, monkeypatch, at,
     assert after[len(before)]["kind"] == "transition"
     assert after[-1]["kind"] == "final"
     assert (fork / "base-model.pt").read_bytes() == saved_weights
+    for k in range(len(before) - 1, len(after) - 1):
+        assert ovl.verify_segment(prep, fork, after, k)
 
 
 @pytest.mark.parametrize(("at", "pages"), [(0, ["1", "2"]), (1, ["2"])])
