@@ -49,6 +49,33 @@ def tiny_state(seed):
     return {"w": torch.randn(4, 4), "b": torch.randn(4)}
 
 
+class ChatSeedValidationTests(unittest.TestCase):
+    def chat_args(self, seed):
+        return argparse.Namespace(
+            temperature=0.8,
+            tokens=1,
+            seed=seed,
+            run="unused-run",
+            tokenizer="missing-tokenizer.json",
+        )
+
+    def test_rejects_seed_above_supported_range(self):
+        with self.assertRaisesRegex(SystemExit, "--seed must be between"):
+            ovl.cmd_chat(self.chat_args(1 << 64))
+
+    def test_rejects_seed_below_supported_range(self):
+        with self.assertRaisesRegex(SystemExit, "--seed must be between"):
+            ovl.cmd_chat(self.chat_args(-(1 << 63) - 1))
+
+    def test_accepts_minimum_supported_seed(self):
+        with self.assertRaisesRegex(SystemExit, "tokenizer .* not found"):
+            ovl.cmd_chat(self.chat_args(-(1 << 63)))
+
+    def test_accepts_maximum_supported_seed(self):
+        with self.assertRaisesRegex(SystemExit, "tokenizer .* not found"):
+            ovl.cmd_chat(self.chat_args((1 << 64) - 1))
+
+
 class ChainLinkTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
