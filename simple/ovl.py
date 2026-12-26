@@ -602,7 +602,10 @@ def cmd_fork(a):
                 docs.append(d["identity"])
     if len(docs) != len(pages):
         sys.exit("not every requested page is in the Wikipedia stream")
-    out.mkdir(parents=True, exist_ok=False)
+    try:
+        out.mkdir(parents=True, exist_ok=False)
+    except FileExistsError:
+        sys.exit(f"fork output directory {out} already exists")
     (out / "recipe.json").write_bytes((src / "recipe.json").read_bytes())
     lines = (src / "chain.jsonl").read_text(encoding="utf-8").splitlines()[:k + 1]
     ck = torch.load(src / f"ckpt-{k:05d}.pt", map_location="cpu", weights_only=True)
