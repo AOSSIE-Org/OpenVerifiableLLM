@@ -52,6 +52,10 @@
 - **Signed check results and random segment choice.** Today a check result is a self-reported line.
   Checkers would sign their result, and the segment would be picked from public randomness (for
   example a drand beacon round), so results can't be faked in bulk or aimed at honest segments.
+  First step: `simple/checks.py` assigns segments from a drand quicknet round, signs results with
+  the checker's GitHub SSH key and validates them ([verify.md](verify.md#5-signed-check-results)).
+  Still to do: verify the drand BLS signature, and wire it into `verify_segment.sh` and
+  `checker_pod.sh`.
 
 ## Open research questions
 
