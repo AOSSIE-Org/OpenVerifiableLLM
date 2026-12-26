@@ -50,6 +50,43 @@ class ChatCommandTests(unittest.TestCase):
                     ovl.cmd_chat(a)
                     self.assertEqual(mock_decode.call_args[0][0], [target_token - ovl.OFFSET])
 
+    def test_positive_temperatures_produce_valid_probabilities(self):
+        controlled_logits = torch.zeros(1, 10, ovl.RECIPE["model"]["vocab_size"])
+        controlled_logits[0, -1, 12] = 2.0
+        controlled_logits[0, -1, 13] = 2.0
+        controlled_logits[0, -1, 14] = 1.0
+        probabilities_seen = []
+        real_multinomial = torch.multinomial
+
+        def capture_probabilities(probabilities, *args, **kwargs):
+            probabilities_seen.append(probabilities.clone())
+            return real_multinomial(probabilities, *args, **kwargs)
+
+        for temperature in (5e-324, 1e-45, 1e-39, 1e-38, 1e-20, 0.8):
+            a = argparse.Namespace(
+                run=str(self.run), tokenizer=str(self.tok_path), prompt="Hello",
+                model="conversation", tokens=1, temperature=temperature, seed=0,
+            )
+            with self.subTest(temperature=temperature), \
+                 mock.patch.object(ovl.TinyGPT, "forward", return_value=controlled_logits), \
+                 mock.patch("torch.multinomial", side_effect=capture_probabilities), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                ovl.cmd_chat(a)
+
+            probabilities = probabilities_seen[-1]
+            self.assertTrue(torch.isfinite(probabilities).all())
+            self.assertTrue((probabilities >= 0).all())
+            torch.testing.assert_close(
+                probabilities.sum(), torch.tensor(1.0, dtype=probabilities.dtype), atol=2e-5, rtol=0
+            )
+            if temperature < 1e-10:
+                self.assertAlmostEqual(float(probabilities[12]), 0.5)
+                self.assertAlmostEqual(float(probabilities[13]), 0.5)
+                self.assertEqual(float(probabilities[14]), 0.0)
+            else:
+                expected = torch.softmax(controlled_logits[0, -1] / temperature, dim=-1)
+                torch.testing.assert_close(probabilities, expected)
+
     def test_negative_or_non_finite_temperature_exits_cleanly(self):
         for temperature in (-0.5, float("nan"), float("inf")):
             a = argparse.Namespace(
