@@ -787,6 +787,8 @@ def cmd_verify(a):
     run = Path(a.run)
     if (a.segment is not None or a.all or random_count > 0) and not a.data:
         _fail_missing_data(run)
+    if a.segment is not None and not a.segment:
+        sys.exit("--segment requires at least one segment index")
     if a.data and (a.all or a.segment or random_count):
         require_gpu("Recomputing a segment")
     if a.weights and not Path(a.weights).is_file():
