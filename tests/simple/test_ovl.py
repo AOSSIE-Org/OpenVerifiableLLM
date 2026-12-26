@@ -530,6 +530,18 @@ class ForkBoundaryTests(unittest.TestCase):
                 self.assertEqual((out / f"ckpt-{k:05d}.pt").read_bytes(),
                                  (self.run / f"ckpt-{k:05d}.pt").read_bytes())
 
+    def test_existing_output_fails_without_changing_first_fork(self):
+        args = self.args(0)
+        ovl.cmd_fork(args)
+        out = Path(args.out)
+        before = {path.relative_to(out): path.read_bytes() for path in out.rglob("*") if path.is_file()}
+
+        with self.assertRaisesRegex(SystemExit, "fork output directory .* already exists"):
+            ovl.cmd_fork(args)
+
+        after = {path.relative_to(out): path.read_bytes() for path in out.rglob("*") if path.is_file()}
+        self.assertEqual(after, before)
+
     def test_valid_index_still_requires_unforked_wikipedia_boundary(self):
         for change in ({"phase": "conversation"}, {"exclude": {"wikipedia": []}}):
             with self.subTest(change=change):
