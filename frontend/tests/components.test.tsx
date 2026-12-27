@@ -133,16 +133,7 @@ describe('Hero', () => {
     expect(screen.queryByText('37 / 37')).toBeNull();
     expect(screen.getByText('project checks, 1 mismatching')).toBeInTheDocument();
   });
-  it('reports conflicting verification results accurately', () => {
-    const evidence = withMismatch(5);
-    const { container } = renderResults(evidence);
 
-    const results = evidence.verifications.coverage[5].checks.map(c => c.result);
-
-    expect(results).toContain('MATCH');
-    expect(results).toContain('MISMATCH');
-    expect(container.querySelector('.notice')?.textContent).not.toContain('has no matching result');
-  });
   it('puts each label before its value, for screen readers', () => {
     const { container } = render(<Hero facts={summarize(loadEvidence())} />);
     for (const group of container.querySelectorAll('.figures > div')) {
@@ -193,6 +184,18 @@ describe('Results coverage map', () => {
     expect(container.querySelector('.covgrid')).toHaveAttribute('aria-label', expect.stringContaining('36 matched, 1 mismatched, 0 not checked'));
     expect(container.textContent).not.toContain('Every segment matched');
     expect(container.textContent).not.toContain('all matching');
+  });
+
+  it('reports conflicting verification results accurately', () => {
+    const evidence = withMismatch(5);
+    const { container } = renderResults(evidence);
+
+    const results = evidence.verifications.coverage[5].checks.map(c => c.result);
+
+    expect(results).toContain('MATCH');
+    expect(results).toContain('MISMATCH');
+    expect(container.querySelector('.notice')?.textContent).not.toContain('has no matching result');
+    expect(container.querySelector('.notice')?.textContent).toContain('1 segment has conflicting verification results.');
   });
 
   it('shows a segment with no checks as not checked, not as a pass or a mismatch', () => {
