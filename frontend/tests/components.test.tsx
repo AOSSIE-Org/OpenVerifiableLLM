@@ -133,7 +133,16 @@ describe('Hero', () => {
     expect(screen.queryByText('37 / 37')).toBeNull();
     expect(screen.getByText('project checks, 1 mismatching')).toBeInTheDocument();
   });
+  it('reports conflicting verification results accurately', () => {
+    const evidence = withMismatch(5);
+    const { container } = renderResults(evidence);
 
+    const results = evidence.verifications.coverage[5].checks.map(c => c.result);
+
+    expect(results).toContain('MATCH');
+    expect(results).toContain('MISMATCH');
+    expect(container.querySelector('.notice')?.textContent).not.toContain('has no matching result');
+  });
   it('puts each label before its value, for screen readers', () => {
     const { container } = render(<Hero facts={summarize(loadEvidence())} />);
     for (const group of container.querySelectorAll('.figures > div')) {
