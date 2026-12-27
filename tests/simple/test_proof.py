@@ -243,7 +243,7 @@ class TestMembershipProof(unittest.TestCase):
                 "kind": "fork",
                 "control": {
                     "phase": "wikipedia",
-                    "cursor": 274561003,
+                    "cursor": 274560000,
                     "exclude": {"wikipedia": [[274560000, 2000]]},
                 },
                 "state": "state_fork",
@@ -268,7 +268,7 @@ class TestMembershipProof(unittest.TestCase):
                 "kind": "fork",
                 "control": {
                     "phase": "wikipedia",
-                    "cursor": 274561003,
+                    "cursor": 274560000,
                     "exclude": {"wikipedia": [[274560000, 2000]]},
                 },
                 "state": "state_fork",
@@ -298,6 +298,149 @@ class TestMembershipProof(unittest.TestCase):
         self.assertEqual(
             proof["exclusion_proof"]["excluded_range"], [274560000, 274562000]
         )
+
+    def test_membership_exclusion_after_the_article_was_trained_is_rejected(self):
+        # Article 12 is trained in segment 0. `fork` refuses to exclude a document it has
+        # already trained on, and `verify` rejects such a fork entry, so it must not be
+        # reported as "excluded" (which would also hide the segment that trained on it)
+        late_fork_chain = [
+            self.chain[0],
+            self.chain[1],
+            {
+                "index": 2,
+                "kind": "fork",
+                "control": {
+                    "phase": "wikipedia",
+                    "cursor": 274561003,
+                    "exclude": {"wikipedia": [[0, 9037]]},
+                },
+                "state": "state_fork",
+                "previous": "prev_hash_2",
+            },
+        ]
+        doc = mp.find_article(self.data_dir, "12")
+        with self.assertRaises(SystemExit) as ctx:
+            mp.build_membership_proof(doc, late_fork_chain, True, self.stream_hash)
+        self.assertIn("already past the start", str(ctx.exception))
+
+    def test_membership_exclusion_without_a_cursor_is_rejected(self):
+        # A fork entry always records its cursor. Without one the chain cannot place the
+        # exclusion before training, so a missing cursor must not be read as 0 and accepted
+        no_cursor_chain = [
+            self.chain[0],
+            {
+                "index": 1,
+                "kind": "fork",
+                "control": {
+                    "phase": "wikipedia",
+                    "exclude": {"wikipedia": [[0, 9037]]},
+                },
+                "state": "state_fork",
+                "previous": "prev_hash_1",
+            },
+        ]
+        doc = mp.find_article(self.data_dir, "12")
+        with self.assertRaises(SystemExit) as ctx:
+            mp.build_membership_proof(doc, no_cursor_chain, True, self.stream_hash)
+        self.assertIn("chain entry 1", str(ctx.exception))
+        self.assertIn("has no cursor", str(ctx.exception))
+
+    def test_membership_exclusion_with_a_non_integer_cursor_is_rejected(self):
+        doc = mp.find_article(self.data_dir, "39")
+        for cursor in ("9037", True, False, 9037.0):
+            with self.subTest(cursor=cursor):
+                bad_chain = [
+                    self.chain[0],
+                    {
+                        "index": 1,
+                        "kind": "fork",
+                        "control": {
+                            "phase": "wikipedia",
+                            "cursor": cursor,
+                            "exclude": {"wikipedia": [[9037, 5721]]},
+                        },
+                        "state": "state_fork",
+                        "previous": "prev_hash_1",
+                    },
+                ]
+                with self.assertRaises(SystemExit) as ctx:
+                    mp.build_membership_proof(doc, bad_chain, True, self.stream_hash)
+                self.assertIn("chain entry 1", str(ctx.exception))
+                self.assertIn("is not an integer", str(ctx.exception))
+
+    def test_membership_exclusion_proof_is_unchanged_after_the_cursor_advances(self):
+        # Later entries carry the exclusion with a cursor past its start. That is valid, and
+        # the proof must still come from the fork entry
+        exclude = {"wikipedia": [[9037, 5721]]}
+        fork_chain = [
+            self.chain[0],
+            {
+                "index": 1,
+                "kind": "fork",
+                "control": {"phase": "wikipedia", "cursor": 9037, "exclude": exclude},
+                "state": "state_fork",
+                "previous": "prev_hash_1",
+            },
+        ]
+        later = {
+            "index": 2,
+            "kind": "progress",
+            "control": {"phase": "wikipedia", "cursor": 274561003, "exclude": exclude},
+            "state": "state_progress",
+            "previous": "prev_hash_2",
+        }
+        doc = mp.find_article(self.data_dir, "39")
+        at_fork = mp.build_membership_proof(doc, fork_chain, True, self.stream_hash)
+        advanced = mp.build_membership_proof(
+            doc, fork_chain + [later], True, self.stream_hash
+        )
+        self.assertEqual(at_fork["membership_status"], "excluded")
+        self.assertEqual(advanced, at_fork)
+
+    def test_membership_exclusion_behind_an_earlier_cursor_is_rejected(self):
+        # The fork entry claims a cursor of 0, but an earlier entry had already trained
+        # past the start of the range, so its own cursor cannot be trusted alone
+        rewound_chain = [
+            self.chain[0],
+            self.chain[1],
+            {
+                "index": 2,
+                "kind": "fork",
+                "control": {
+                    "phase": "wikipedia",
+                    "cursor": 0,
+                    "exclude": {"wikipedia": [[0, 9037]]},
+                },
+                "state": "state_fork",
+                "previous": "prev_hash_2",
+            },
+        ]
+        doc = mp.find_article(self.data_dir, "12")
+        with self.assertRaises(SystemExit) as ctx:
+            mp.build_membership_proof(doc, rewound_chain, True, self.stream_hash)
+        self.assertIn("chain entry 2", str(ctx.exception))
+        self.assertIn("chain entry 1 had already reached", str(ctx.exception))
+
+    def test_membership_exclusion_starting_at_the_fork_cursor_is_accepted(self):
+        # The excluded range starts exactly where the fork entry's cursor is: not reached yet
+        fork_chain = [
+            self.chain[0],
+            {
+                "index": 1,
+                "kind": "fork",
+                "control": {
+                    "phase": "wikipedia",
+                    "cursor": 9037,
+                    "exclude": {"wikipedia": [[9037, 5721]]},
+                },
+                "state": "state_fork",
+                "previous": "prev_hash_1",
+            },
+        ]
+        doc = mp.find_article(self.data_dir, "39")
+        proof = mp.build_membership_proof(doc, fork_chain, True, self.stream_hash)
+        self.assertEqual(proof["membership_status"], "excluded")
+        self.assertEqual(proof["exclusion_proof"]["at_boundary"], 1)
 
     def test_membership_trained_single_segment(self):
         doc = mp.find_article(self.data_dir, "12")
