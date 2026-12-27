@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { CheckDownload } from '../src/components/CheckDownload';
 import { loadEvidence } from './evidence-cases';
@@ -39,6 +39,36 @@ describe('CheckDownload component', () => {
     expect(within(item).getByText(/The file has 5 entries/)).toBeInTheDocument();
     expect(item).toHaveTextContent('(chain.jsonl)');
     expect(screen.getByText(/wasn't checked/).closest('li')).toHaveTextContent('notes.txt');
+  });
+
+  it('keeps the latest results when an older file read finishes later', async () => {
+    render(<CheckDownload evidence={evidence} />);
+    const input = screen.getByLabelText('Choose files', { selector: 'input' });
+    const oldFile = new File([chainText], 'chain.jsonl');
+    let finish!: (value: ArrayBuffer) => void;
+    oldFile.arrayBuffer = () => new Promise(resolve => { finish = resolve; });
+    fireEvent.change(input, { target: { files: [oldFile] } });
+    expect(screen.getByRole('status')).toHaveTextContent('Checking');
+    const newFile = new File(['invalid'], 'chain.jsonl');
+    fireEvent.change(input, { target: { files: [newFile] } });
+    expect(await screen.findByText(/Differs from the release/)).toBeInTheDocument();
+    await act(async () => finish(new TextEncoder().encode(chainText).buffer as ArrayBuffer));
+    expect(screen.getByText(/Differs from the release/)).toBeInTheDocument();
+    expect(screen.queryByText(/Same as the release/)).not.toBeInTheDocument();
+  });
+
+  it('keeps the highlight when moving between children of the drop zone', () => {
+    render(<CheckDownload evidence={evidence} />);
+    const button = screen.getByRole('button', { name: 'Choose files' });
+    const zone = button.parentElement!;
+    fireEvent.dragOver(zone);
+    expect(zone).toHaveClass('over');
+    const leave = new Event('dragleave', { bubbles: true });
+    Object.defineProperty(leave, 'relatedTarget', { value: button });
+    fireEvent(zone, leave);
+    expect(zone).toHaveClass('over');
+    fireEvent.dragLeave(zone);
+    expect(zone).not.toHaveClass('over');
   });
 
   it('says what it does not check', () => {

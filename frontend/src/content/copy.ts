@@ -96,10 +96,11 @@ export const copy = {
       unknown: "isn't chain.jsonl, anchor.json or release-hashes.txt, so it wasn't checked.",
       tooLarge: 'is too large for these files. Check model files with sha256sum.',
       unreadable: "couldn't be read, so it wasn't checked.",
+      uncheckable: "couldn't be checked.",
       expected: 'Release SHA-256',
       actual: 'Your SHA-256',
       limit:
-        "This compares your files with the hashes on this page. It doesn't check the timestamps or recompute training: run ovl.py verify for that.",
+        "This compares your files with the hashes on this page. It doesn't check timestamps or recompute training: run ovl.py verify for timestamps, and supply --data plus --segment, --all or --random to replay training.",
     },
   },
   footer: {

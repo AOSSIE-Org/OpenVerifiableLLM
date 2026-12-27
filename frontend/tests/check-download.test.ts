@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { checkFile, expectedHashes, identifyFile } from '../src/data/checkDownload';
+import { canonicalRecord } from '../src/data/canonicalRecord';
 import { sha256Bytes, sha256Hex } from '../src/data/sha256';
 import { createHash } from 'node:crypto';
 import { loadEvidence } from './evidence-cases';
@@ -22,6 +23,20 @@ const hashListText = Object.entries(evidence.releaseHashes)
   .sort(([a], [b]) => (a < b ? -1 : 1))
   .map(([name, hash]) => `${hash}  ${name}\n`)
   .join('');
+
+describe('canonicalRecord', () => {
+  it('reproduces the Python hashes for every published record', () => {
+    for (const entry of evidence.chain) {
+      expect(canonicalRecord(entry.record)).toBe(entry.record);
+      expect(sha256Hex(canonicalRecord(entry.record))).toBe(entry.entryHash);
+    }
+  });
+
+  it('sorts nested keys, escapes Unicode, and preserves Python number forms', () => {
+    const input = '{"z":1.0,"a":{"b":1e-7,"a":9007199254740993},"s":"é","n":-0.0}';
+    expect(canonicalRecord(input)).toBe('{"a": {"a": 9007199254740993, "b": 1e-07}, "n": -0.0, "s": "\\u00e9", "z": 1.0}');
+  });
+});
 
 describe('sha256Bytes', () => {
   it('agrees with node:crypto on bytes that are not UTF-8', () => {
@@ -55,7 +70,29 @@ describe('checkFile on changed files', () => {
     lines[12] = JSON.stringify(sorted(record)).replaceAll('":', '": ').replaceAll(',"', ', "');
     const check = checkFile(evidence, 'chain.jsonl', encode(`${lines.join('\n')}\n`));
     expect(check.match).toBe(false);
-    expect(check.findings).toEqual(['Boundary 12: model differs from the release.']);
+    expect(check.findings).toEqual([
+      'Boundary 12: model differs from the release.',
+      'Broken chain link or index at boundary 13.',
+    ]);
+  });
+
+  it('computes a different head when the last record changes', () => {
+    const lines = evidence.chain.map(entry => entry.record);
+    const last = JSON.parse(lines[lines.length - 1]);
+    last.model = 'a'.repeat(64);
+    lines[lines.length - 1] = JSON.stringify(last);
+    const check = checkFile(evidence, 'chain.jsonl', encode(lines.join('\n') + '\n'));
+    expect(check.match).toBe(false);
+    expect(check.findings).toContain('The computed chain head differs from the release anchor.');
+  });
+
+  it('checks indexes even when the previous pointers match', () => {
+    const lines = evidence.chain.map(entry => entry.record);
+    const record = JSON.parse(lines[0]);
+    record.index = 2;
+    lines[0] = JSON.stringify(record);
+    const check = checkFile(evidence, 'chain.jsonl', encode(lines.join('\n') + '\n'));
+    expect(check.findings).toContain('Broken chain link or index at boundary 0.');
   });
 
   it('reports a truncated chain', () => {
@@ -80,6 +117,13 @@ describe('checkFile on changed files', () => {
     expect(check.findings[0]).toMatch(/CRLF/);
   });
 
+  it('does not claim CRLF is the only difference if a BOM is present', () => {
+    const check = checkFile(evidence, 'chain.jsonl', encode('\ufeff' + chainText.replaceAll('\n', '\r\n')));
+    expect(check.match).toBe(false);
+    expect(check.findings.some(f => f.includes('Only the line endings'))).toBe(false);
+    expect(check.findings.some(f => f.includes('BOM'))).toBe(true);
+  });
+
   it('names a changed anchor field', () => {
     const changed = anchorText.replace(anchorFields.chain_head_sha256, 'f'.repeat(64));
     const check = checkFile(evidence, 'anchor.json', encode(changed));
@@ -98,6 +142,19 @@ describe('checkFile on changed files', () => {
       'Missing: recipe.json.',
       'Not in the release: extra.bin.',
     ]);
+  });
+
+  it('reports a duplicate filename even when the correct hash follows it', () => {
+    const check = checkFile(evidence, 'release-hashes.txt', encode('0'.repeat(64) + '  chain.jsonl\n' + hashListText));
+    expect(check.match).toBe(false);
+    expect(check.findings.some(f => f.includes('duplicate filename chain.jsonl'))).toBe(true);
+  });
+
+  it('bounds findings for a large malformed hash list', () => {
+    const check = checkFile(evidence, 'release-hashes.txt', encode('bad\n'.repeat(200_000)));
+    expect(check.match).toBe(false);
+    expect(check.findings).toContain('199995 more malformed lines.');
+    expect(check.findings.length).toBeLessThan(10);
   });
 
   it('fails a one-byte change in every file', () => {

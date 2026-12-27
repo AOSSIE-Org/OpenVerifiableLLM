@@ -337,6 +337,10 @@ describe('Evidence Validator', () => {
       rejects(e => { e.sourceHashes['release/simple-run/chain.jsonl'] = 'corrupted_hash_not_64_hex'; }, /Invalid or corrupted SHA-256 hash/);
     });
 
+    it('fails if the raw anchor hash is absent', () => {
+      rejects(e => { delete e.sourceHashes['release/simple-run/anchor.json']; }, /sourceHashes has no hash for release\/simple-run\/anchor.json/);
+    });
+
     it('fails if the fetched chain is not the one release-hashes.txt lists', () => {
       rejects(e => { e.releaseHashes['chain.jsonl'] = 'a'.repeat(64); }, /chain\.jsonl does not match its hash in release-hashes\.txt/);
     });

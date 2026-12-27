@@ -1,10 +1,11 @@
 // Compares files a visitor downloaded with the release, in the browser. A file matches only
 // if its exact bytes hash to the value in the snapshot, as with sha256sum. When it doesn't,
 // the findings say where it differs. This checks the download against the snapshot the page
-// shows; it doesn't check the timestamps or recompute training. `ovl.py verify` does that.
+// shows; it doesn't check the timestamps or recompute training. Use `ovl.py verify` for timestamps and segment replay for training.
 import type { EvidenceData } from './contracts';
 import { sha256Bytes, sha256Hex } from './sha256';
 import { sameJson } from './validate';
+import { canonicalRecord } from './canonicalRecord';
 
 export const CHECKED_FILES = ['chain.jsonl', 'anchor.json', 'release-hashes.txt'] as const;
 export type CheckedFile = (typeof CHECKED_FILES)[number];
@@ -63,21 +64,26 @@ export function checkFile(evidence: EvidenceData, file: CheckedFile, bytes: Uint
     result.findings.push('It is not UTF-8 text, so it is not this release file.');
     return result;
   }
-  if (text.includes('\r\n') && sha256Hex(text.replaceAll('\r\n', '\n')) === expected) {
+  const hasBom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  const normalized = text.replaceAll('\r\n', '\n');
+  if (text.includes('\r\n') && sha256Hex((hasBom ? '\ufeff' : '') + normalized) === expected) {
     result.findings.push(
       'Only the line endings differ: the file has Windows (CRLF) line endings. With LF line endings it is the released file.',
     );
     return result;
   }
-  const findings =
-    file === 'chain.jsonl'
+  // Even if diagnostics cannot be computed, the exact-byte verdict is already known.
+  try {
+    result.findings = file === 'chain.jsonl'
       ? chainFindings(evidence, text)
       : file === 'anchor.json'
         ? anchorFindings(evidence, text)
         : hashListFindings(evidence, text);
-  result.findings.push(
-    ...(findings.length ? findings : ['The bytes differ from the release, but no single line or field explains it.']),
-  );
+    if (hasBom) result.findings.unshift('The file starts with a UTF-8 byte order mark (BOM).');
+    if (!result.findings.length) result.findings.push('The bytes differ from the release, but no single line or field explains it.');
+  } catch {
+    result.findings = ['The bytes differ from the release; detailed differences could not be computed.'];
+  }
   return result;
 }
 
@@ -107,6 +113,41 @@ function chainFindings(evidence: EvidenceData, text: string): string[] {
   if (lines.length !== records.length) {
     findings.unshift(`The file has ${lines.length} entries; the release has ${records.length}.`);
   }
+  findings.push(...chainLinkFindings(evidence, lines));
+  return findings;
+}
+
+// ovl.py read_chain checks each index and previous pointer against the prior
+// parsed, canonical record, and check_anchor compares the computed head.
+function chainLinkFindings(evidence: EvidenceData, lines: string[]): string[] {
+  const findings: string[] = [];
+  let broken = 0;
+  let previous: string | null | undefined = null;
+  // A legitimate release chain is small. Avoid hashing millions of tiny malicious entries.
+  if (!lines.length) return ['The chain is empty; its links and head cannot be checked.'];
+  if (lines.length > 10_000) return ['Too many entries to check the chain links and head in this page.'];
+  for (let i = 0; i < lines.length; i++) {
+    const record = parseJson(lines[i]);
+    if (!isObject(record) || record.index !== i || (previous !== undefined && record.previous !== previous)) {
+      if (broken++ < MAX_LISTED) findings.push(`Broken chain link or index at boundary ${i}.`);
+    }
+    if (!isObject(record)) {
+      previous = undefined;
+      continue;
+    }
+    try {
+      // Reuse the already validated hash for a byte-identical published record.
+      previous = lines[i] === evidence.chain[i]?.record
+        ? evidence.chain[i].entryHash
+        : sha256Hex(canonicalRecord(lines[i]));
+    } catch {
+      previous = undefined;
+      if (broken++ < MAX_LISTED) findings.push(`Cannot compute the canonical hash at boundary ${i}.`);
+    }
+  }
+  if (broken > MAX_LISTED) findings.push(`${broken - MAX_LISTED} more chain link or hash findings.`);
+  if (previous === undefined) findings.push('The chain head could not be computed.');
+  else if (previous !== evidence.anchor.chain_head_sha256) findings.push('The computed chain head differs from the release anchor.');
   return findings;
 }
 
@@ -125,14 +166,23 @@ function anchorFindings(evidence: EvidenceData, text: string): string[] {
 function hashListFindings(evidence: EvidenceData, text: string): string[] {
   const listed = new Map<string, string>();
   const findings: string[] = [];
+  let malformed = 0;
+  let duplicates = 0;
   splitLines(text).forEach((line, i) => {
     const match = HASH_LINE.exec(line);
     if (!match) {
-      findings.push(`Line ${i + 1} is not a sha256sum line.`);
+      if (malformed++ < MAX_LISTED) findings.push(`Line ${i + 1} is not a sha256sum line.`);
       return;
     }
-    listed.set(match[2], match[1]);
+    const [, hash, name] = match;
+    if (listed.has(name)) {
+      if (duplicates++ < MAX_LISTED) findings.push(`Line ${i + 1}: duplicate filename ${name}.`);
+      return;
+    }
+    listed.set(name, hash);
   });
+  if (malformed > MAX_LISTED) findings.push(`${malformed - MAX_LISTED} more malformed lines.`);
+  if (duplicates > MAX_LISTED) findings.push(`${duplicates - MAX_LISTED} more duplicate filenames.`);
   const published = Object.entries(evidence.releaseHashes).filter(([name]) => !NOT_IN_HASH_LIST.includes(name));
   const changed = published.filter(([name, hash]) => listed.has(name) && listed.get(name) !== hash).map(([name]) => name);
   const missing = published.filter(([name]) => !listed.has(name)).map(([name]) => name);
@@ -145,7 +195,7 @@ function hashListFindings(evidence: EvidenceData, text: string): string[] {
 
 function changedFields(published: Record<string, unknown>, theirs: Record<string, unknown>): string[] {
   const keys = [...new Set([...Object.keys(published), ...Object.keys(theirs)])].sort();
-  return keys.filter(key => !(key in published && key in theirs && sameJson(published[key], theirs[key])));
+  return keys.filter(key => !(Object.hasOwn(published, key) && Object.hasOwn(theirs, key) && sameJson(published[key], theirs[key])));
 }
 
 function list(names: string[]): string {

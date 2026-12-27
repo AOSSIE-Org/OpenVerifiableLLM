@@ -16,16 +16,19 @@ type Outcome = { kind: 'checked'; check: FileCheck } | { kind: 'skipped'; name: 
 export const CheckDownload: React.FC<CheckDownloadProps> = ({ evidence }) => {
   const text = copy.downloads.check;
   const input = useRef<HTMLInputElement>(null);
+  const latest = useRef(0);
   const [outcomes, setOutcomes] = useState<Outcome[]>([]);
   const [busy, setBusy] = useState(false);
   const [over, setOver] = useState(false);
 
   async function check(files: FileList | null) {
     if (!files || files.length === 0) return;
+    const invocation = ++latest.current;
     setBusy(true);
     const results: Outcome[] = [];
     try {
       for (const file of Array.from(files)) {
+        if (invocation !== latest.current) return;
         if (file.size > MAX_BYTES) {
           results.push({ kind: 'skipped', name: file.name, reason: text.tooLarge });
           continue;
@@ -37,16 +40,23 @@ export const CheckDownload: React.FC<CheckDownloadProps> = ({ evidence }) => {
           results.push({ kind: 'skipped', name: file.name, reason: text.unreadable });
           continue;
         }
-        const which = identifyFile(file.name, bytes);
-        results.push(
-          which
-            ? { kind: 'checked', check: checkFile(evidence, which, bytes, file.name) }
-            : { kind: 'skipped', name: file.name, reason: text.unknown },
-        );
+        if (invocation !== latest.current) return;
+        try {
+          const which = identifyFile(file.name, bytes);
+          results.push(
+            which
+              ? { kind: 'checked', check: checkFile(evidence, which, bytes, file.name) }
+              : { kind: 'skipped', name: file.name, reason: text.unknown },
+          );
+        } catch {
+          results.push({ kind: 'skipped', name: file.name, reason: text.uncheckable });
+        }
       }
     } finally {
-      setOutcomes(results);
-      setBusy(false);
+      if (invocation === latest.current) {
+        setOutcomes(results);
+        setBusy(false);
+      }
     }
   }
 
@@ -60,7 +70,9 @@ export const CheckDownload: React.FC<CheckDownloadProps> = ({ evidence }) => {
           event.preventDefault();
           setOver(true);
         }}
-        onDragLeave={() => setOver(false)}
+        onDragLeave={event => {
+          if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setOver(false);
+        }}
         onDrop={event => {
           event.preventDefault();
           setOver(false);

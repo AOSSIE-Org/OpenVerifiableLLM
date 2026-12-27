@@ -28,6 +28,7 @@ type Fields = Record<string, unknown>;
 const SCHEMA_VERSION = 4;
 const HEX_64_REGEX = /^[0-9a-f]{64}$/i;
 const CHAIN_KINDS = new Set(['initial', 'progress', 'base', 'transition', 'epoch', 'final']);
+const RUN_ANCHOR = 'release/simple-run/anchor.json';
 const RUN_CHAIN = 'release/simple-run/chain.jsonl';
 const RUN_HASHES = 'release/simple-run/release-hashes.txt';
 // These go into download links and into commands readers copy and run, so only the
@@ -72,7 +73,7 @@ export function sameJson(a: unknown, b: unknown): boolean {
 }
 
 // The fields the page reads must be the ones in the record the hash covers.
-export const RECORD_FIELDS = ['index', 'kind', 'control', 'state', 'model', 'previous', 'time'];
+const RECORD_FIELDS = ['index', 'kind', 'control', 'state', 'model', 'previous', 'time'];
 
 function validateRecord(entry: Fields, i: number): void {
   assert(isText(entry.record), `Missing record at boundary ${i}`);
@@ -200,6 +201,7 @@ function validateHashes(root: Fields, chainLength: number): Fields {
   for (const [file, hash] of Object.entries(root.sourceHashes)) {
     assert(isHash(hash), `Invalid or corrupted SHA-256 hash for ${file}: ${hash}`);
   }
+  assert(isHash(root.sourceHashes[RUN_ANCHOR]), `sourceHashes has no hash for ${RUN_ANCHOR}`);
   assert(isFields(root.releaseHashes), 'Missing releaseHashes');
   assert(Object.keys(root.releaseHashes).length > 0, 'releaseHashes must not be empty');
   for (const [file, hash] of Object.entries(root.releaseHashes)) {
