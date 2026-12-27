@@ -235,6 +235,27 @@ describe('Results coverage map', () => {
     renderResults(loadEvidence());
     expect(screen.getByText('529 lines')).toBeInTheDocument();
   });
+
+  it('reports the actual number of checked segments', () => {
+    const { container } = renderResults(withoutChecks(7));
+
+    const notice = container.querySelector('.notice');
+
+    expect(notice).toHaveTextContent(
+      '45 checks across 36 of 37 segments'
+    );
+  });
+
+  it('reports conflicting results without claiming no match exists', () => {
+    const { container } = renderResults(withMismatch(5));
+
+    const notice = container.querySelector('.notice');
+
+    expect(notice).toHaveTextContent('conflicting results');
+    expect(container.textContent).not.toContain(
+      'no matching result'
+    );
+  });
 });
 
 describe('Training history', () => {

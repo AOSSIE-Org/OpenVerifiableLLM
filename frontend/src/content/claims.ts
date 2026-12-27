@@ -26,6 +26,18 @@ export function claimsFor(f: Facts) {
     f.projectMismatched > 0 ? `${f.projectMismatched} mismatched` : '',
     f.projectUnchecked > 0 ? `${f.projectUnchecked} not checked` : '',
   ].filter(Boolean);
+  const uncheckedSegments = f.segments - f.checkedSegments;
+
+  const coverageDetails = [
+    uncheckedSegments > 0
+      ? `${plural(uncheckedSegments, 'segment')} ${uncheckedSegments === 1 ? 'is' : 'are'
+      } unchecked.`
+      : '',
+    f.conflictingSegments > 0
+      ? `${plural(f.conflictingSegments, 'segment')} ${f.conflictingSegments === 1 ? 'has' : 'have'
+      } conflicting results.`
+      : '',
+  ].filter(Boolean).join(' ');
 
   return {
     lead: `It's small, ${f.modelMillions} million parameters, trained on English Wikipedia and a few conversations. You don't have to take our word for how it was made.`,
@@ -61,20 +73,22 @@ export function claimsFor(f: Facts) {
         `Independent checks: ${f.independentMatched} matched, ${f.independentMismatched} mismatched, ${f.segments - f.independentChecked} not checked.`,
       notice: [
         plural(f.totalChecks, 'check'),
-        `across ${plural(f.segments, 'segment')},`,
+        f.checkedSegments === f.segments
+          ? `across ${plural(f.segments, 'segment')},`
+          : `across ${f.checkedSegments} of ${f.segments} segments,`,
         anyMismatchingChecks === 0 ? 'all matching,' : `${anyMismatchingChecks} mismatching,`,
         noneIndependent ? 'none independent.' : `${f.independentChecks} independent.`,
       ].join(' '),
-      noticeClose:
-        unmatched > 0
-          ? `${unmatched === 1 ? '1 segment has' : `${unmatched} segments have`} no matching result. The map shows which.`
+      noticeClose: coverageDetails ||
+        (unmatched > 0
+          ? `Project results: ${mismatchBits.join(', ')}. The map shows which.`
           : noneIndependent
             ? "Every segment matched in the project's own checks, but nobody outside has checked. That's where we need help."
-            : 'Every project check matched, and outside checks have started. More are needed.',
+            : 'Every project check matched, and outside checks have started. More are needed.'),
       shown: [
         f.allProjectMatched
           ? `The project reran all ${f.segments} segments and got the recorded bytes.`
-          : `Not all of it: ${unmatched === 1 ? '1 segment has' : `${unmatched} segments have`} no matching result.`,
+          : `Project results: ${mismatchBits.join(', ')}.`,
         'The project rebuilt the training data from the Wikipedia dump and got the same bytes.',
         `${f.authorities.join(' and ')} timestamped the record on ${f.stampDate}, so it existed by then.`,
       ],
@@ -86,11 +100,10 @@ export function claimsFor(f: Facts) {
     },
     odds: {
       checksToday: `${f.independentChecks === 1 ? 'check' : 'checks'} today`,
-      explain: `If one segment had been tampered with, ${f.checksFor95} independent checks would catch it 95% of the time and ${f.checksFor99} would catch it 99%. That assumes each checker picks a segment at random and reports honestly. ${
-        noneIndependent
-          ? 'There are no independent checks yet, so the curve starts at zero.'
-          : `There ${f.independentChecks === 1 ? 'is' : 'are'} ${plural(f.independentChecks, 'independent check')} so far.`
-      }`,
+      explain: `If one segment had been tampered with, ${f.checksFor95} independent checks would catch it 95% of the time and ${f.checksFor99} would catch it 99%. That assumes each checker picks a segment at random and reports honestly. ${noneIndependent
+        ? 'There are no independent checks yet, so the curve starts at zero.'
+        : `There ${f.independentChecks === 1 ? 'is' : 'are'} ${plural(f.independentChecks, 'independent check')} so far.`
+        }`,
       formula: `P = 1 − (${f.segments - 1}/${f.segments})^M, with N = ${f.segments}`,
       description: `Detection odds: 95% at ${f.checksFor95} random checks, 99% at ${f.checksFor99}. Current independent checks: ${f.independentChecks}.`,
       today: `Today: ${plural(f.independentChecks, 'independent check')}`,
@@ -216,14 +229,12 @@ OVL_DEVICE=cpu python ovl-code/simple/ovl.py verify --run . --weights conversati
 export function timelineClaims(f: Facts, outcomes: { failure: CheckOutcome; codeChange: CheckOutcome }) {
   const bothMatched = outcomes.failure === 'MATCH' && outcomes.codeChange === 'MATCH';
   return {
-    intro: `The host failed once and the code changed once. ${
-      bothMatched ? 'The segments they touched still matched.' : 'Not every segment they touched matched.'
-    }`,
-    caption: `${plural(f.segments, 'segment')}, ${
-      f.allProjectMatched
-        ? 'all matched by the project'
-        : `${f.projectMatched} matched by the project, ${f.projectMismatched} mismatched, ${f.projectUnchecked} not checked`
-    }. Evenly spaced, not to time.`,
+    intro: `The host failed once and the code changed once. ${bothMatched ? 'The segments they touched still matched.' : 'Not every segment they touched matched.'
+      }`,
+    caption: `${plural(f.segments, 'segment')}, ${f.allProjectMatched
+      ? 'all matched by the project'
+      : `${f.projectMatched} matched by the project, ${f.projectMismatched} mismatched, ${f.projectUnchecked} not checked`
+      }. Evenly spaced, not to time.`,
   };
 }
 
