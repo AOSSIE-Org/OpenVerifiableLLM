@@ -251,10 +251,18 @@ def eval_passage_loss_and_tokens(
 
 
 def compute_bootstrap_significance(
-    target_deltas, control_deltas, n_resamples=1000, seed=1234
+    target_deltas,
+    control_deltas,
+    n_resamples=1000,
+    seed=1234,
+    target_documents=None,
+    control_documents=None,
 ):
-    """Compute 95% bootstrap confidence interval and permutation p-value.
+    """Compute window-level 95% bootstrap confidence interval and permutation p-value.
 
+    Resamples mention windows independently rather than clustering by source document.
+    When multiple windows come from the same article, positive within-document
+    correlation makes window-level intervals narrower than document-level resampling.
     Tests null hypothesis H0: target unlearning delta <= control drift delta.
     """
     t_arr = np.asarray(target_deltas, dtype=np.float64)
@@ -293,14 +301,27 @@ def compute_bootstrap_significance(
     perm_diffs = np.array(perm_diffs)
     p_value = float((perm_diffs >= obs_diff).mean())
 
-    return {
-        "target_delta_mean": round(obs_target, 4),
-        "control_delta_mean": round(obs_control, 4),
-        "net_unlearning": round(obs_diff, 4),
-        "ci_95": [round(ci_lo, 4), round(ci_hi, 4)],
-        "p_value": round(p_value, 4),
-        "statistically_significant": bool(p_value < 0.05 and ci_lo > 0),
+    result = {
+        "bootstrap_unit": "window",
+        "seed": int(seed),
+        "n_target_windows": int(n_t),
+        "n_control_windows": int(n_c),
     }
+    if target_documents is not None:
+        result["n_target_documents"] = int(target_documents)
+    if control_documents is not None:
+        result["n_control_documents"] = int(control_documents)
+    result.update(
+        {
+            "target_delta_mean": round(obs_target, 4),
+            "control_delta_mean": round(obs_control, 4),
+            "net_unlearning": round(obs_diff, 4),
+            "ci_95": [round(ci_lo, 4), round(ci_hi, 4)],
+            "p_value": round(p_value, 4),
+            "statistically_significant": bool(p_value < 0.05 and ci_lo > 0),
+        }
+    )
+    return result
 
 
 def compute_filter_code_sha256():
@@ -517,8 +538,14 @@ def main():
     p.add_argument(
         "--control-entities",
         nargs="*",
-        default=["1I/'Oumuamua", "2I/Borisov"],
+        default=["1I/ʻOumuamua", "1I/'Oumuamua", "2I/Borisov"],
         help="rarity-matched astronomy control entities",
+    )
+    p.add_argument(
+        "--seed",
+        type=int,
+        default=1234,
+        help="random seed for bootstrap and permutation significance tests (default: 1234)",
     )
     p.add_argument(
         "--sample-check",
@@ -561,14 +588,16 @@ def main():
     )
     windows = deduplicate_windows(raw_windows)
 
-    # 2. Scan rarity-matched control entities
-    control_windows = []
+    # 2. Scan rarity-matched control entities (deduplicate shared control windows)
+    control_raw = []
     for c_entity in a.control_entities:
         c_patterns = build_entity_patterns(tokenizer, c_entity)
-        c_raw = scan_entity_mentions(
-            a.data, c_patterns, excluded_pages=excluded_pages
+        control_raw.extend(
+            scan_entity_mentions(
+                a.data, c_patterns, excluded_pages=excluded_pages
+            )
         )
-        control_windows.extend(deduplicate_windows(c_raw))
+    control_windows = deduplicate_windows(control_raw)
 
     # 3. Load models
     model_orig = load_model(Path(a.original) / "base-model.pt")
@@ -593,10 +622,19 @@ def main():
         if res:
             control_results.append({**w, **res})
 
+    target_articles = sorted({w["page_id"] for w in target_results})
+    control_articles = sorted({w["page_id"] for w in control_results})
+
     # 6. Statistical significance
     target_deltas = [r["mention_delta"] for r in target_results]
     control_deltas = [r["mention_delta"] for r in control_results]
-    stats = compute_bootstrap_significance(target_deltas, control_deltas)
+    stats = compute_bootstrap_significance(
+        target_deltas,
+        control_deltas,
+        seed=a.seed,
+        target_documents=len(target_articles),
+        control_documents=len(control_articles),
+    )
 
     # 7. Generate filter specification
     filter_spec = make_topic_filter_spec(
@@ -620,12 +658,14 @@ def main():
     report = {
         "entity": a.entity,
         "aliases": a.alias,
+        "control_entities": a.control_entities,
         "primary_documents_excluded": sorted(list(excluded_pages)),
         "near_duplicate_mentions_found": len(target_results),
-        "articles_with_mentions": sorted(
-            list({w["page_id"] for w in target_results})
-        ),
+        "near_duplicate_documents_found": len(target_articles),
+        "articles_with_mentions": target_articles,
         "control_mentions_found": len(control_results),
+        "control_documents_found": len(control_articles),
+        "control_articles_with_mentions": control_articles,
         "statistics": stats,
         "topic_filter_ranges": filter_spec["excluded_ranges_count"],
         "topic_filter_spec_sha256": filter_hash,

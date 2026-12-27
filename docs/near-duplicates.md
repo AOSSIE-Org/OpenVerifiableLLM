@@ -44,7 +44,7 @@ length. Because rare astronomical objects have different baseline loss character
 prose, `near_duplicates.py` compares target mentions against passages mentioning equally rare
 astronomical controls:
 
-- `1I/'Oumuamua`
+- `1I/ʻOumuamua` (and ASCII `1I/'Oumuamua`)
 - `2I/Borisov`
 
 This isolates entity-specific unlearning from general training drift across checkpoints.
@@ -66,10 +66,20 @@ It reports:
 
 Rather than reporting a point estimate without variance, `near_duplicates.py` computes:
 
-1. **Paired bootstrap confidence interval.** 1,000 resamples of target deltas versus control
-   deltas compute an empirical 95% confidence interval for net unlearning.
+1. **Window-level bootstrap confidence interval.** 1,000 independent resamples over target mention
+   windows and control mention windows compute an empirical 95% confidence interval for net
+   unlearning, seeded reproducibly via `--seed` (default `1234`).
 2. **Permutation test.** A two-sample permutation test under the null hypothesis $H_0$: target delta
    $\le$ control delta, yielding an empirical $p$-value.
+
+**Repeated windows per source document:** Resampling operates over mention windows (`bootstrap_unit:
+"window"`) rather than clustering by source article. When one article contains multiple matching
+windows, those windows share surrounding prose, topic context, and checkpoint drift, so they are
+positively correlated rather than independent. Treating correlated windows as independent
+observations overstates the effective sample size and **narrows** the 95% bootstrap confidence
+interval relative to document-level resampling. To keep this visible, the output reports both window
+counts (`near_duplicate_mentions_found`, `control_mentions_found`) and distinct source document
+counts (`near_duplicate_documents_found`, `control_documents_found`).
 
 A net increase in loss on secondary mentions with $p < 0.05$ indicates that removing the primary
 article also weakened knowledge in surrounding corpus mentions.
@@ -119,14 +129,51 @@ python simple/near_duplicates.py \
   --fork release/unlearning-3i-atlas \
   --entity "3I/ATLAS" \
   --alias "C/2025 N1" \
+  --seed 1234 \
   --out-filter topic_filter.json
 ```
 
 Optional flags:
 - `--alias`: Explicit additional entity aliases or catalog designations to scan for.
-- `--control-entities`: Space-separated rarity-matched control entities (defaults to `1I/'Oumuamua 2I/Borisov`).
+- `--control-entities`: Space-separated rarity-matched control entities (defaults to `1I/ʻOumuamua 1I/'Oumuamua 2I/Borisov`).
+- `--seed`: Random seed for reproducible bootstrap and permutation sampling (defaults to `1234`).
 - `--sample-check`: Path to a JSON file containing hand-checked sample audit results (sets `sample_miss_rate` and records `sample_file_sha256`).
 - `--out-filter`: Path to save the validated `topic_filter.json` specification artifact.
 
-Prints a JSON summary with mention counts, control comparisons, bootstrap confidence intervals, and
-token attributions, and optionally writes the validated `topic_filter.json` specification.
+Prints a JSON summary with window and distinct document counts, control comparisons, seeded
+bootstrap confidence intervals, and token attributions, and optionally writes the validated
+`topic_filter.json` specification.
+
+Example output structure (showing window vs. distinct source document counts and reproducible `seed`):
+
+```json
+{
+  "entity": "3I/ATLAS",
+  "aliases": ["C/2025 N1"],
+  "control_entities": ["1I/ʻOumuamua", "1I/'Oumuamua", "2I/Borisov"],
+  "primary_documents_excluded": ["80340464"],
+  "near_duplicate_mentions_found": 43,
+  "near_duplicate_documents_found": 30,
+  "articles_with_mentions": ["..."],
+  "control_mentions_found": 54,
+  "control_documents_found": 35,
+  "control_articles_with_mentions": ["..."],
+  "statistics": {
+    "bootstrap_unit": "window",
+    "seed": 1234,
+    "n_target_windows": 43,
+    "n_control_windows": 54,
+    "n_target_documents": 30,
+    "n_control_documents": 35,
+    "target_delta_mean": 0.081,
+    "control_delta_mean": 0.0795,
+    "net_unlearning": 0.0014,
+    "ci_95": [-0.0165, 0.0188],
+    "p_value": 0.447,
+    "statistically_significant": false
+  },
+  "topic_filter_ranges": 35,
+  "topic_filter_spec_sha256": "...",
+  "sample_attribution_map": ["..."]
+}
+```

@@ -261,12 +261,34 @@ class BootstrapSignificanceTests(unittest.TestCase):
         target_deltas = [0.25, 0.30, 0.28, 0.32, 0.27]
         control_deltas = [0.01, 0.02, -0.01, 0.00, 0.03]
         stats = nd.compute_bootstrap_significance(
-            target_deltas, control_deltas, n_resamples=500
+            target_deltas,
+            control_deltas,
+            n_resamples=500,
+            seed=42,
+            target_documents=3,
+            control_documents=4,
         )
         self.assertGreater(stats["net_unlearning"], 0.2)
         self.assertTrue(stats["statistically_significant"])
         self.assertLess(stats["p_value"], 0.05)
         self.assertGreater(stats["ci_95"][0], 0.15)
+        self.assertEqual(stats["bootstrap_unit"], "window")
+        self.assertEqual(stats["seed"], 42)
+        self.assertEqual(stats["n_target_windows"], 5)
+        self.assertEqual(stats["n_target_documents"], 3)
+        self.assertEqual(stats["n_control_windows"], 5)
+        self.assertEqual(stats["n_control_documents"], 4)
+
+        # Reproducible for the same seed
+        stats_repeat = nd.compute_bootstrap_significance(
+            target_deltas,
+            control_deltas,
+            n_resamples=500,
+            seed=42,
+            target_documents=3,
+            control_documents=4,
+        )
+        self.assertEqual(stats, stats_repeat)
 
     def test_bootstrap_significance_with_noise_only(self):
         target_deltas = [0.01, -0.01, 0.02, 0.00]
@@ -569,8 +591,19 @@ class NearDuplicatesCliTests(unittest.TestCase):
         report = json.loads(out_text)
         self.assertEqual(report["entity"], "3I/ATLAS")
         self.assertEqual(report["aliases"], ["comet"])
+        self.assertEqual(report["near_duplicate_mentions_found"], 1)
+        self.assertEqual(report["near_duplicate_documents_found"], 1)
         self.assertIn("102", report["articles_with_mentions"])
+        self.assertEqual(report["control_mentions_found"], 1)
+        self.assertEqual(report["control_documents_found"], 1)
+        self.assertEqual(report["control_articles_with_mentions"], ["103"])
         self.assertIn("statistics", report)
+        self.assertEqual(report["statistics"]["bootstrap_unit"], "window")
+        self.assertEqual(report["statistics"]["seed"], 1234)
+        self.assertEqual(report["statistics"]["n_target_windows"], 1)
+        self.assertEqual(report["statistics"]["n_target_documents"], 1)
+        self.assertEqual(report["statistics"]["n_control_windows"], 1)
+        self.assertEqual(report["statistics"]["n_control_documents"], 1)
         self.assertTrue(filter_out.is_file())
         filter_data = json.loads(filter_out.read_text(encoding="utf-8"))
         self.assertEqual(filter_data["target_entity"], "3I/ATLAS")
@@ -618,6 +651,54 @@ class NearDuplicatesCliTests(unittest.TestCase):
         self.assertEqual(
             filter_data["sample_file_sha256"], expected_sample_sha
         )
+
+    def test_cli_reports_distinct_documents_for_repeated_windows_and_reproducible_seed(
+        self,
+    ):
+        # Place two separate mentions inside doc 102 (offsets 10..29) and two inside doc 103 (30..49)
+        tokens = np.zeros(50, dtype=np.uint16)
+        tokens[11] = 1 + OFFSET
+        tokens[17] = 1 + OFFSET
+        tokens[31] = 5 + OFFSET
+        tokens[37] = 5 + OFFSET
+        tokens.tofile(self.wiki_dir / "tokens.u16")
+
+        args = [
+            "near_duplicates.py",
+            "--data",
+            str(self.data_dir),
+            "--original",
+            str(self.orig_dir),
+            "--fork",
+            str(self.fork_dir),
+            "--entity",
+            "3I/ATLAS",
+            "--control-entities",
+            "2I/Borisov",
+            "--seed",
+            "99",
+        ]
+        reports = []
+        with patch.dict(ovl.RECIPE, {"context": 5}):
+            for _ in range(2):
+                buf = io.StringIO()
+                with patch("sys.argv", args), patch("sys.stdout", buf):
+                    nd.main()
+                reports.append(json.loads(buf.getvalue()))
+
+        self.assertEqual(reports[0]["statistics"], reports[1]["statistics"])
+        r = reports[0]
+        self.assertEqual(r["near_duplicate_mentions_found"], 2)
+        self.assertEqual(r["near_duplicate_documents_found"], 1)
+        self.assertEqual(r["articles_with_mentions"], ["102"])
+        self.assertEqual(r["control_mentions_found"], 2)
+        self.assertEqual(r["control_documents_found"], 1)
+        self.assertEqual(r["control_articles_with_mentions"], ["103"])
+        self.assertEqual(r["statistics"]["seed"], 99)
+        self.assertEqual(r["statistics"]["n_target_windows"], 2)
+        self.assertEqual(r["statistics"]["n_target_documents"], 1)
+        self.assertEqual(r["statistics"]["n_control_windows"], 2)
+        self.assertEqual(r["statistics"]["n_control_documents"], 1)
 
 
 if __name__ == "__main__":
