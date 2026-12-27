@@ -214,12 +214,12 @@ def replay_fault(monkeypatch, fault, at=2):
             if fault == "nan":
                 return output * output.new_tensor(float("nan"))
             delta = torch.zeros_like(output)
-            delta[..., [2, 6, 7, 8]] = -float("inf")
+            delta[..., [2, 6, 7, 8]] = 0.5 if fault == "finite" else -float("inf")
             return output + delta
 
         if fault == "reported_inf":
-            # A nonfinite reported loss is independently a replay failure, even
-            # when a real finite update has exactly the expected state digests.
+            # Isolate the loss diagnostic from an otherwise unchanged real update.
+            # Replay must still compare the recorded state.
             loss, cursor, bh = real_step(model, opt, batch, ctl)
             result = (loss + float("inf"), cursor, bh)
         else:
@@ -240,30 +240,36 @@ def replay_fault(monkeypatch, fault, at=2):
         yield observed
 
 
-@pytest.mark.parametrize("fault", ["nan", "inf", "reported_inf"])
-def test_nonfinite_replay_records_failure_and_continues(training, monkeypatch, capsys, fault):
+@pytest.mark.parametrize("fault", ["finite", "nan", "inf", "reported_inf"])
+def test_replay_compares_state_and_continues(training, monkeypatch, capsys, fault):
     ovl.cmd_train(training)
     chain = ovl.read_chain(training.out)
     capsys.readouterr()
+    matches = fault == "reported_inf"
     with replay_fault(monkeypatch, fault) as observed:
-        with pytest.raises(SystemExit) as exc:
+        if matches:
             ovl.cmd_verify(verification_args(training))
-    assert exc.value.code == 1
+        else:
+            with pytest.raises(SystemExit) as exc:
+                ovl.cmd_verify(verification_args(training))
+            assert exc.value.code == 1
     assert observed["updates"] == [1, 2, 3, 4]
-    assert observed["loss"] == ("nan" if fault == "nan" else "inf")
+    if fault != "finite":
+        assert observed["loss"] == ("nan" if fault == "nan" else "inf")
     if fault != "nan":
         assert observed["model_finite"] and observed["optimizer_finite"]
     if fault == "reported_inf":
         assert observed["model"] == chain[1]["model"]
         assert observed["state"] == chain[1]["state"]
     report = json.loads((Path(training.out) / "local-verifications.jsonl").read_text())
-    assert report["result"] == "FAIL"
+    assert report["result"] == ("PASS" if matches else "FAIL")
     assert report["checks"] == [{"initialization": True},
-                                {"segment": [0, 1], "match": False},
+                                {"segment": [0, 1], "match": matches},
                                 {"segment": [1, 2], "match": True}]
     output = capsys.readouterr().out
-    assert "nonfinite loss at step 2" in output
-    assert "segment 0->1 (progress): MISMATCH" in output
+    assert "nonfinite loss at step 2" not in output
+    verdict = "MATCH" if matches else "MISMATCH"
+    assert f"segment 0->1 (progress): {verdict}" in output
     assert "segment 1->2 (base): MATCH" in output
 
 
@@ -288,7 +294,7 @@ def test_unrelated_replay_errors_propagate(training, monkeypatch, error):
 
 
 @pytest.mark.parametrize("interval", [1000, 18080])
-def test_replay_at_reporting_interval_only_recovers_at_checkpoint(training, monkeypatch, interval):
+def test_replay_preserves_reporting_interval_failure(training, monkeypatch, interval):
     prepare(Path(training.data), wikipedia=1001)
     monkeypatch.setitem(ovl.RECIPE, "boundary_every", interval)
     ovl.cmd_train(training)
@@ -296,13 +302,6 @@ def test_replay_at_reporting_interval_only_recovers_at_checkpoint(training, monk
         with pytest.raises(SystemExit) as exc:
             ovl.cmd_verify(verification_args(training))
     report = Path(training.out) / "local-verifications.jsonl"
-    if interval == 1000:
-        assert exc.value.code == 1
-        result = json.loads(report.read_text())
-        assert result["result"] == "FAIL"
-        assert result["checks"][1:] == [{"segment": [0, 1], "match": False},
-                                       {"segment": [1, 2], "match": True}]
-    else:
-        assert type(exc.value) is SystemExit
-        assert str(exc.value) == "nonfinite loss at step 1000"
-        assert not report.exists()
+    assert type(exc.value) is SystemExit
+    assert str(exc.value) == "nonfinite loss at step 1000"
+    assert not report.exists()

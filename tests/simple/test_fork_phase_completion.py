@@ -118,9 +118,9 @@ def test_legacy_fork_transition_still_replays(training, monkeypatch, at, pages):
     fork_index = ovl.read_chain(fork)[-1]["index"]
     real_run = ovl.run_phases
 
-    def legacy_run(data, model, opt, on_boundary, start=None, start_kind=None):
+    def legacy_run(data, model, opt, on_boundary, start=None, start_kind=None, *, check_boundary_loss=False):
         # Before the fix the loop had no starting-kind argument and emitted no empty base.
-        return real_run(data, model, opt, on_boundary, start)
+        return real_run(data, model, opt, on_boundary, start, check_boundary_loss=check_boundary_loss)
 
     with monkeypatch.context() as legacy:
         legacy.setattr(ovl, "run_phases", legacy_run)

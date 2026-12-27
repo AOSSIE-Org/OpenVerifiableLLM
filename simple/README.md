@@ -33,6 +33,10 @@ Training rejects non-finite loss at reporting updates and update-driven checkpoi
 before writing the checkpoint or its chain entry. The optimizer has already updated in memory
 at this point. This check does not validate every intermediate update, gradient, model parameter
 or optimizer tensor. Boundaries without a training update do not check a loss.
+During segment verification, MATCH/MISMATCH describes comparison with the recorded boundary
+and state digests, not numerical loss validity. The additional checkpoint-boundary loss check
+applies only when training saves checkpoints. Replay retains its original immediate-exit
+behavior for non-finite loss at every 1,000-update reporting interval.
 
 `fork --at K` requires an existing, nonnegative boundary index in the source chain.
 Out-of-range indices are rejected before creating the fork output directory.
