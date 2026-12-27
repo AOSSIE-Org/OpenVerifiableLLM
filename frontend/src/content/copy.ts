@@ -84,6 +84,23 @@ export const copy = {
   downloads: {
     kicker: 'Release',
     intro: 'Run sha256sum on each file and compare it with the hash below.',
+    check: {
+      title: 'Check your download',
+      intro:
+        'Drop chain.jsonl, anchor.json or release-hashes.txt here to compare them with this release. The files stay on your computer: they are hashed in this page and never uploaded.',
+      choose: 'Choose files',
+      drop: 'or drop them here',
+      checking: 'Checking…',
+      same: 'Same as the release',
+      differs: 'Differs from the release',
+      unknown: "isn't chain.jsonl, anchor.json or release-hashes.txt, so it wasn't checked.",
+      tooLarge: 'is too large for these files. Check model files with sha256sum.',
+      unreadable: "couldn't be read, so it wasn't checked.",
+      expected: 'Release SHA-256',
+      actual: 'Your SHA-256',
+      limit:
+        "This compares your files with the hashes on this page. It doesn't check the timestamps or recompute training: run ovl.py verify for that.",
+    },
   },
   footer: {
     org: 'An AOSSIE project',

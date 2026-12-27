@@ -3,14 +3,17 @@ import { claimsFor } from '../content/claims';
 import { copy } from '../content/copy';
 import type { Facts } from '../data/facts';
 import { CopyButton } from './CopyButton';
+import { CheckDownload } from './CheckDownload';
+import type { EvidenceData } from '../data/contracts';
 
 interface DownloadsProps {
   facts: Facts;
   releaseHashes: Record<string, string>;
+  evidence: EvidenceData;
 }
 
 // The release files, each with its hash folded underneath.
-export const Downloads: React.FC<DownloadsProps> = ({ facts, releaseHashes }) => (
+export const Downloads: React.FC<DownloadsProps> = ({ facts, releaseHashes, evidence }) => (
   <section id="downloads" className="sec">
     <div className="sec-head">
       <h2>{copy.downloads.kicker}</h2>
@@ -40,5 +43,7 @@ export const Downloads: React.FC<DownloadsProps> = ({ facts, releaseHashes }) =>
         );
       })}
     </ul>
+
+    <CheckDownload evidence={evidence} />
   </section>
 );

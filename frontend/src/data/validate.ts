@@ -60,7 +60,7 @@ function fields(value: unknown, name: string): Fields {
 }
 
 // Same value, whatever order the keys are in
-function sameJson(a: unknown, b: unknown): boolean {
+export function sameJson(a: unknown, b: unknown): boolean {
   if (Array.isArray(a) && Array.isArray(b)) {
     return a.length === b.length && a.every((item, i) => sameJson(item, b[i]));
   }
@@ -72,7 +72,7 @@ function sameJson(a: unknown, b: unknown): boolean {
 }
 
 // The fields the page reads must be the ones in the record the hash covers.
-const RECORD_FIELDS = ['index', 'kind', 'control', 'state', 'model', 'previous', 'time'];
+export const RECORD_FIELDS = ['index', 'kind', 'control', 'state', 'model', 'previous', 'time'];
 
 function validateRecord(entry: Fields, i: number): void {
   assert(isText(entry.record), `Missing record at boundary ${i}`);

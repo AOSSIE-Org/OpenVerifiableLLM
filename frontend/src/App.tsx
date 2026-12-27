@@ -101,7 +101,7 @@ export const App: React.FC<AppProps> = ({ initialData }) => {
           exclusion={evidence.exclusion}
         />
         <CheckLadder facts={facts} />
-        <Downloads facts={facts} releaseHashes={evidence.releaseHashes} />
+        <Downloads facts={facts} releaseHashes={evidence.releaseHashes} evidence={evidence} />
         <Faq facts={facts} />
       </main>
 

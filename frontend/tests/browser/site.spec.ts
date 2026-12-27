@@ -204,6 +204,16 @@ test.describe('OpenVerifiableLLM Site', () => {
     await expect(page.locator('#main')).toBeFocused();
   });
 
+  test('checks a downloaded chain.jsonl in the page', async ({ page }) => {
+    await page.goto('/');
+    const chain = `${loadEvidence().chain.map(entry => entry.record).join('\n')}\n`;
+    const input = page.locator('#downloads input[type=file]');
+    await input.setInputFiles({ name: 'chain.jsonl', mimeType: 'text/plain', buffer: Buffer.from(chain) });
+    await expect(page.locator('#downloads').getByText(/Same as the release/)).toBeVisible();
+    await input.setInputFiles({ name: 'chain.jsonl', mimeType: 'text/plain', buffer: Buffer.from(chain.replace('"kind"', '"kinds"')) });
+    await expect(page.locator('#downloads').getByText(/Differs from the release/)).toBeVisible();
+  });
+
   test('every control can be reached by keyboard and shows a focus ring', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/');

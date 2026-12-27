@@ -21,7 +21,12 @@ const K = new Uint32Array(64);
 const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
 
 export function sha256Hex(text: string): string {
-  const bytes = new TextEncoder().encode(text);
+  return sha256Bytes(new TextEncoder().encode(text));
+}
+
+// SHA-256 of raw bytes, for files a visitor drops on the page: their exact bytes, so a
+// changed line ending changes the hash, as it does for sha256sum.
+export function sha256Bytes(bytes: Uint8Array): string {
   // Message, a 1 bit, zeros, then the 64-bit length, filling whole 64-byte blocks
   const padded = new Uint8Array((((bytes.length + 8) >> 6) + 1) * 64);
   padded.set(bytes);
