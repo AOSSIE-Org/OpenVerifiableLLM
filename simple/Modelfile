@@ -4,8 +4,8 @@
 # Run `ollama create` from the directory that holds ovl-23m-chat-F32.gguf, or edit the FROM path.
 FROM ./ovl-23m-chat-F32.gguf
 
-# The training format: <|user|> text <|eos|> <|assistant|> text <|eos|> ...
-TEMPLATE """{{- range .Messages }}{{ if eq .Role "user" }}<|user|>{{ .Content }}<|eos|>{{ else if eq .Role "assistant" }}<|assistant|>{{ .Content }}<|eos|>{{ end }}{{ end }}<|assistant|>"""
+# The training format: <|bos|> <|user|> text <|eos|> <|assistant|> text <|eos|> ...
+TEMPLATE """<|bos|>{{- range .Messages }}{{ if eq .Role "user" }}<|user|>{{ .Content }}<|eos|>{{ else if eq .Role "assistant" }}<|assistant|>{{ .Content }}<|eos|>{{ end }}{{ end }}<|assistant|>"""
 
 PARAMETER stop "<|eos|>"
 PARAMETER stop "<|user|>"

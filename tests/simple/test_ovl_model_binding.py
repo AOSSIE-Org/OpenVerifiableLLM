@@ -54,7 +54,7 @@ class ModelDigestBindingTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def verify(self):
-        def replay(data, model, opt, on_boundary, start):  # stands in for training k -> k+1
+        def replay(data, model, opt, on_boundary, start, start_kind):  # stands in for training k -> k+1
             return on_boundary(self.chain[1]["kind"], self.chain[1]["control"], opt)
         with mock.patch.object(ovl, "run_phases", replay):
             return ovl.verify_segment(None, self.run, self.chain, 0)

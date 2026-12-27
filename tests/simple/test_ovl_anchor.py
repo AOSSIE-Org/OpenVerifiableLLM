@@ -70,7 +70,11 @@ class AnchorHead(unittest.TestCase):
 
     def test_full_chain_matches_anchor(self):
         self.write(self.chain)
-        self.assertIn("chain head MATCH (5 entries)", self.verify_ok(args(self.run)))
+        out = self.verify_ok(args(self.run))
+        self.assertIn("chain head MATCH (5 entries)", out)
+        self.assertNotIn("release matches", out)
+        self.assertIn("No training was recomputed", out)
+        self.assertEqual(out.splitlines()[-1], "verify PASS: 1 checks; 0 of 4 segments")
 
     def test_truncated_chain_fails(self):
         self.write(self.chain[:3])  # links are intact, only the tail is missing
@@ -106,8 +110,8 @@ class AnchorHead(unittest.TestCase):
             ovl.cmd_verify(a)  # a passing check must not exit
         self.assertIn("WARNING: --no-anchor", out.getvalue())
         self.assertNotIn("chain head MATCH", out.getvalue())
-        self.assertIn("verify PASS", out.getvalue())
-        record = json.loads((self.run / "verifications.jsonl").read_text().splitlines()[-1])
+        self.assertEqual(out.getvalue().splitlines()[-1], "verify PASS: 1 checks; 0 of 2 segments")
+        record = json.loads((self.run / "local-verifications.jsonl").read_text().splitlines()[-1])
         self.assertEqual(record["result"], "PASS")
 
     def test_no_anchor_opt_out_still_fails_bad_weights(self):
@@ -142,7 +146,7 @@ class AnchorHead(unittest.TestCase):
         self.write(self.chain)
         with contextlib.redirect_stdout(io.StringIO()):
             ovl.cmd_verify(args(self.run))
-        record = json.loads((self.run / "verifications.jsonl").read_text().splitlines()[-1])
+        record = json.loads((self.run / "local-verifications.jsonl").read_text().splitlines()[-1])
         self.assertEqual(record["checks"][0]["anchor"], str(self.run / "anchor.json"))
         self.assertTrue(record["checks"][0]["match"])
         self.assertEqual(record["result"], "PASS")
@@ -187,7 +191,7 @@ class AnchorTimestamps(unittest.TestCase):
             self.assertEqual(c.args[0], self.run / f"anchor.{c.args[1]}.tsr")
             self.assertEqual(c.args[2][0], "-data")
         self.assertIn("anchor timestamp digicert: OK", out)
-        record = json.loads((self.run / "verifications.jsonl").read_text().splitlines()[-1])
+        record = json.loads((self.run / "local-verifications.jsonl").read_text().splitlines()[-1])
         self.assertEqual(set(record["checks"][0]["timestamps"]), set(ovl.stamp.TSA))
 
     def test_edited_anchor_fails_its_timestamps(self):
