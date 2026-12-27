@@ -110,7 +110,7 @@ class HelpTests(unittest.TestCase):
     def test_verify_options_are_described(self):
         out = subprocess.run([sys.executable, str(ROOT / "simple" / "ovl.py"), "verify", "--help"],
                              capture_output=True, text=True, check=True).stdout
-        for words in ("the run directory", "recompute every segment", "this model file"):
+        for words in ("the run directory", "recompute every segment", "this model file", "file to append the JSON report to"):
             self.assertIn(words, out)
 
 

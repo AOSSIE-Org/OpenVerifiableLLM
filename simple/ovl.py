@@ -732,20 +732,25 @@ def check_anchor_timestamps(anchor, data, out=None):
     return stamped
 
 
-def _write_verification_report(run, chain, report):
-    with (run / "local-verifications.jsonl").open("a", encoding="utf-8") as f:
-        f.write(json.dumps(report, sort_keys=True) + "\n")
+def _write_verification_report(run, chain, report, report_path=None):
     replayed = sum("segment" in c for c in report["checks"])
     if report["result"] == "PASS" and not replayed:
         print("No training was recomputed. See docs/verify.md to check a segment on an RTX 5090.", flush=True)
     print(f"verify {report['result']}: {len(report['checks'])} checks; {replayed} of {len(chain) - 1} segments", flush=True)
+    out = Path(report_path) if report_path is not None else run / "local-verifications.jsonl"
+    try:
+        with out.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(report, sort_keys=True) + "\n")
+    except OSError as err:
+        print(f"WARNING: could not record the result in {out} ({err}); the report follows:", flush=True)
+        print(json.dumps(report, sort_keys=True), flush=True)
 
 
-def _fail_missing_data(run):
+def _fail_missing_data(run, report_path=None):
     chain = read_chain(run)
     report = {"time": time.time(), "environment": environment(), "chain_head": chain[-1]["state"],
               "checks": [], "result": "FAIL"}
-    _write_verification_report(run, chain, report)
+    _write_verification_report(run, chain, report, report_path)
     sys.exit("--segment, --all and --random replay training and need --data")
 
 
@@ -786,7 +791,7 @@ def cmd_verify(a):
         sys.exit("--random must not be negative")
     run = Path(a.run)
     if (a.segment is not None or a.all or random_count > 0) and not a.data:
-        _fail_missing_data(run)
+        _fail_missing_data(run, getattr(a, "report", None))
     if a.data and (a.all or a.segment or random_count):
         require_gpu("Recomputing a segment")
     if a.weights and not Path(a.weights).is_file():
@@ -827,7 +832,7 @@ def cmd_verify(a):
         for k in sorted(segments):
             report["checks"].append({"segment": [k, k + 1], "match": verify_segment(a.data, run, chain, k)})
     report["result"] = "PASS" if report["checks"] and all(c.get("match", c.get("initialization")) for c in report["checks"]) else "FAIL"
-    _write_verification_report(run, chain, report)
+    _write_verification_report(run, chain, report, getattr(a, "report", None))
     if report["result"] != "PASS":
         sys.exit(1)
 
@@ -958,6 +963,7 @@ def main():
     anchored.add_argument("--anchor", help="the timestamped anchor to compare with (default: RUN/anchor.json)")
     anchored.add_argument("--no-anchor", action="store_true", help="only for a run that has no anchor yet")
     v.add_argument("--no-timestamps", action="store_true", help="skip the anchor's RFC 3161 timestamp check")
+    v.add_argument("--report", help="file to append the JSON report to (default: RUN/local-verifications.jsonl)")
     fk = s.add_parser("fork"); fk.add_argument("--run", required=True); fk.add_argument("--data", required=True)
     fk.add_argument("--at", type=int, required=True); fk.add_argument("--exclude-page", nargs="+", required=True)
     fk.add_argument("--out", required=True)
@@ -971,7 +977,7 @@ def main():
         if a.random < 0:
             sys.exit("--random must not be negative")
         if not a.data:
-            _fail_missing_data(Path(a.run))
+            _fail_missing_data(Path(a.run), getattr(a, "report", None))
     {"train": cmd_train, "fork": cmd_fork, "verify": cmd_verify, "bench": cmd_bench, "chat": cmd_chat}[a.cmd](a)
 
 

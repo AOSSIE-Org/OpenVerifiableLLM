@@ -62,7 +62,7 @@ The exclusion fork (`release/unlearning-3i-atlas/`) has its own anchor, timestam
 14:28:00 UTC. That is later than the main run's, because the fork was anchored after the release. The
 same command in that folder gives `chain head MATCH (39 entries)` and `MATCH chain entry 38`.
 
-`verify` appends its local result to `local-verifications.jsonl` in the run folder, so the published
+`verify` appends its local result to `local-verifications.jsonl` in the run folder (or to `--report PATH`; if the file cannot be written, it warns and prints the JSON report to stdout), so the published
 `verifications.jsonl` (one MATCH/MISMATCH line per segment) is left unchanged. With the prepared data (`--data PREP`), `verify` also checks that its own recipe is the one
 the chain was trained with, then regenerates the seeded starting weights and compares them with
 entry 0. That works on any device, including a CPU. The

@@ -348,6 +348,85 @@ class WeightsMatchTests(unittest.TestCase):
             self.assertIsNone(fail_report["checks"][0]["chain_entry"])
 
 
+class VerifyReportTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.run = Path(self.tmp.name) / "run"
+        self.run.mkdir()
+        self.states = [tiny_state(i) for i in range(4)]
+        write_chain(self.run, fake_chain(list(zip(("initial", "progress", "base", "final"), self.states, strict=True))))
+        self.weights = self.run / "weights.pt"
+        torch.save(self.states[3], self.weights)
+
+    def _deny_default_report(self):
+        target = self.run / "local-verifications.jsonl"
+        orig_open = Path.open
+
+        def guarded_open(path_self, *args, **kwargs):
+            if path_self == target:
+                raise PermissionError(13, "Permission denied", str(path_self))
+            return orig_open(path_self, *args, **kwargs)
+
+        return mock.patch.object(Path, "open", guarded_open)
+
+    def _run_verify(self, weights=None, report=None, segment=None):
+        a = argparse.Namespace(run=str(self.run), data=None, weights=weights, segment=segment, random=0,
+                               all=False, anchor=None, no_anchor=True, report=report)
+        buf = io.StringIO()
+        with mock.patch("sys.stdout", buf):
+            try:
+                ovl.cmd_verify(a)
+                return 0, buf.getvalue()
+            except SystemExit as exc:
+                return exc.code, buf.getvalue()
+
+    def test_unwritable_report_prints_verdict_and_json_for_pass_and_fail(self):
+        with self._deny_default_report():
+            code, out = self._run_verify(weights=str(self.weights))
+            self.assertEqual(code, 0)
+            self.assertIn("verify PASS: 1 checks; 0 of 3 segments", out)
+            self.assertIn("WARNING: could not record the result in", out)
+            pass_report = json.loads(out.splitlines()[-1])
+            self.assertEqual(pass_report["result"], "PASS")
+            self.assertTrue(pass_report["checks"][0]["match"])
+
+            tampered_path = self.run / "tampered.pt"
+            tampered = {k: v.clone() for k, v in self.states[3].items()}
+            tampered["w"][0, 0] += 1e-6
+            torch.save(tampered, tampered_path)
+            code, out = self._run_verify(weights=str(tampered_path))
+            self.assertEqual(code, 1)
+            self.assertIn("verify FAIL: 1 checks; 0 of 3 segments", out)
+            self.assertIn("WARNING: could not record the result in", out)
+            fail_report = json.loads(out.splitlines()[-1])
+            self.assertEqual(fail_report["result"], "FAIL")
+            self.assertFalse(fail_report["checks"][0]["match"])
+
+    def test_missing_data_with_unwritable_report_still_prints_verdict_and_error(self):
+        with self._deny_default_report():
+            code, out = self._run_verify(segment=[0])
+        self.assertIn("need --data", str(code))
+        self.assertIn("verify FAIL: 0 checks; 0 of 3 segments", out)
+        self.assertIn("WARNING: could not record the result in", out)
+        report = json.loads(out.splitlines()[-1])
+        self.assertEqual(report["result"], "FAIL")
+        self.assertEqual(report["checks"], [])
+
+    def test_report_option_writes_to_custom_path_when_run_dir_is_unwritable(self):
+        custom = Path(self.tmp.name) / "reports" / "out.jsonl"
+        custom.parent.mkdir()
+        with self._deny_default_report():
+            code, out = self._run_verify(weights=str(self.weights), report=str(custom))
+        self.assertEqual(code, 0)
+        self.assertIn("verify PASS: 1 checks; 0 of 3 segments", out)
+        self.assertNotIn("WARNING: could not record the result", out)
+        self.assertFalse((self.run / "local-verifications.jsonl").exists())
+        saved = json.loads(custom.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual(saved["result"], "PASS")
+        self.assertTrue(saved["checks"][0]["match"])
+
+
 class TrainResumeTests(unittest.TestCase):
     """Resuming `train` must use the recipe and prepared data that entry 0 recorded."""
 
