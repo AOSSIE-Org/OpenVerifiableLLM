@@ -127,7 +127,7 @@ export function summarize(evidence: EvidenceData): Facts {
     projectMismatched: countOf(coverage, 'projectResult', 'MISMATCH'),
     projectUnchecked: countOf(coverage, 'projectResult', null),
     projectConflicting: coverage.filter(c => {
-    const checks = c.checks.filter(check => !isIndependent(check));
+    const checks = c.checks.filter(check => KNOWN_CHECKER_MAP[check.checker] === 'project');
     return checks.some(check => check.result === 'MATCH') && checks.some(check => check.result === 'MISMATCH');
     }).length,
     independentMatched,
