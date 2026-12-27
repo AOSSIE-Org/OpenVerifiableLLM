@@ -412,14 +412,17 @@ def run_phases(data, model, opt, on_boundary, start=None, start_kind=None):
             ctl = {**ctl, "global_step": ctl["global_step"] + 1, "phase_step": ctl["phase_step"] + 1,
                    "cursor": cursor, "pos": after,
                    "batches": hashlib.sha256(bytes.fromhex(ctl["batches"]) + bh).hexdigest()}
-            if ctl["phase_step"] % 1000 == 0:
+            end = next_target(ctl["cursor"], ranges) == total
+            should_report = ctl["phase_step"] % 1000 == 0
+            should_checkpoint = end or ctl["phase_step"] % RECIPE["boundary_every"] == 0
+            if should_report or should_checkpoint:
                 lv = loss.item()
                 if not math.isfinite(lv):
                     raise SystemExit(f"nonfinite loss at step {ctl['global_step']}")
+            if should_report:
                 rate = ctl["phase_step"] / (time.time() - t0)
                 print(f"{phase} step {ctl['phase_step']} loss {lv:.4f} {1000 / rate:.1f} ms/update", flush=True)
-            end = next_target(ctl["cursor"], ranges) == total
-            if end or ctl["phase_step"] % RECIPE["boundary_every"] == 0:
+            if should_checkpoint:
                 kind = ("final" if (phase, epoch) == plan[-1] else "base" if phase == "wikipedia" else "epoch") \
                     if end else "progress"
                 if on_boundary(kind, ctl, opt) == STOP:

@@ -29,6 +29,11 @@ data directory, `prepared/8de1d600…` in the
 [release dataset](https://huggingface.co/datasets/AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence).
 On a CPU, set `OVL_DEVICE=cpu`.
 
+Training rejects non-finite loss at reporting updates and update-driven checkpoint boundaries,
+before writing the checkpoint or its chain entry. The optimizer has already updated in memory
+at this point. This check does not validate every intermediate update, gradient, model parameter
+or optimizer tensor. Boundaries without a training update do not check a loss.
+
 `fork --at K` requires an existing, nonnegative boundary index in the source chain.
 Out-of-range indices are rejected before creating the fork output directory.
 
