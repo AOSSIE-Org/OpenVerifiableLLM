@@ -17,7 +17,8 @@ see [verify](../docs/verify.md).
 | Chat with a trained model | `python simple/ovl.py chat --run RUN --tokenizer PREP/tokenizer/tokenizer.json "..."` | any CPU |
 | Check the release's timestamps | `python simple/stamp.py RUN --check` | `openssl` |
 | Map an article to chain segments | `python simple/proof.py --data PREP --run RUN --article 12` | any CPU |
-| Sign or count segment checks | `python simple/checks.py validate --run RUN --round R --allowed-signers FILE results/*.json` | `ssh-keygen` (OpenSSH 8.2+) |
+| Sign a segment check (after `ovl.py verify --segment`) | `python simple/checks.py sign --run RUN --checker LOGIN --round R --key ~/.ssh/id_ed25519 --out results/LOGIN-R.json` ([steps](../docs/verify.md#5-signed-check-results)) | `ssh-keygen` (OpenSSH 8.2+) |
+| Count signed segment checks | `python simple/checks.py validate --run RUN --round R --allowed-signers FILE results/*.json` | `ssh-keygen` (OpenSSH 8.2+) |
 | Train a model from scratch | `bash simple/run_full.sh` | RTX 5090 pod |
 | Rebuild the training data from the raw dump | `bash simple/rebuild_prep.sh` | CPU, ~150 GB disk, ~1 day |
 | Test whether another GPU reproduces the bits | `bash simple/hwmap_check.sh` | any GPU |

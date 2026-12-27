@@ -95,9 +95,10 @@ def assignment(chain_head, checker, randomness, segments, count=1):
 
 
 def parse_beacon(reply, round_):
-    """A drand quicknet reply for `round_`. Quicknet is unchained, so randomness = sha256(signature);
-    checking that catches a relay or file that made up the randomness. The BLS signature itself is
-    not verified here (see docs/verify.md)."""
+    """A drand quicknet reply for `round_`. Quicknet is unchained, so randomness = sha256(signature).
+    That is a consistency check only: it catches randomness that doesn't match the signature, not a
+    fabricated reply whose two fields agree, because the BLS signature is not verified here. The
+    relay or saved file is trusted for the randomness (see docs/verify.md)."""
     if not isinstance(reply, dict):
         raise Rejected("beacon reply is not a JSON object")
     r, rand, sig = reply.get("round"), reply.get("randomness"), reply.get("signature")
@@ -118,7 +119,7 @@ def beacon(round_, path=None):
     if path:
         try:
             reply = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, ValueError) as err:
+        except (OSError, ValueError, RecursionError) as err:
             raise Rejected(f"could not read beacon file {path}: {err}") from None
         return parse_beacon(reply, round_)
     errors = []
@@ -126,7 +127,7 @@ def beacon(round_, path=None):
         try:
             with urllib.request.urlopen(f"{relay}/{QUICKNET}/public/{round_}", timeout=20) as r:
                 return parse_beacon(json.loads(r.read()), round_)
-        except (OSError, ValueError) as err:  # a future round, a relay down: try the next relay
+        except (OSError, ValueError, RecursionError) as err:  # a future round, a relay down: try the next relay
             errors.append(f"{relay}: {err}")
     raise Rejected(f"could not fetch drand quicknet round {round_} (it may not have happened yet): " + "; ".join(errors))
 
@@ -153,7 +154,7 @@ def find_report(run, chain, segments):
     for line in reversed(path.read_text(encoding="utf-8").splitlines()):  # newest report first
         try:
             report = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if not isinstance(report, dict) or report.get("chain_head") != state:
             continue
@@ -239,7 +240,10 @@ def check_result(record, chain_entries, head, b, segments, count, allowed_signer
     sig = record["signature"]
     if not isinstance(sig, str) or not sig.startswith(SIG_HEADER.decode()):
         raise Rejected("signature is not an SSH signature")
-    sig_path.write_text(sig, encoding="ascii")
+    try:
+        sig_path.write_text(sig, encoding="ascii")
+    except UnicodeEncodeError:
+        raise Rejected("signature is not an SSH signature (non-ASCII characters)") from None
     res = ssh_keygen(["-Y", "verify", "-f", str(allowed_signers), "-I", login, "-n", NAMESPACE,
                       "-s", str(sig_path)], stdin=payload(record))
     if res.returncode:
@@ -260,9 +264,12 @@ def cmd_validate(a):
             try:
                 try:
                     record = json.loads(Path(path).read_text(encoding="utf-8"))
-                except (OSError, ValueError) as err:
-                    raise Rejected(f"unreadable: {err}") from None
-                login, segs = check_result(record, len(chain), head, b, segments, a.count, a.allowed_signers, sig_path)
+                except (OSError, ValueError, RecursionError) as err:  # RecursionError: absurdly nested JSON
+                    raise Rejected(f"unreadable: {type(err).__name__}: {err}") from None
+                try:
+                    login, segs = check_result(record, len(chain), head, b, segments, a.count, a.allowed_signers, sig_path)
+                except RecursionError:  # loads within the limit, but too deep to compare or re-encode
+                    raise Rejected("unreadable: nested too deeply") from None
                 # Duplicates are counted only after the signature verifies, so a forged result
                 # can't use up a real checker's one result for the round.
                 if login in seen:

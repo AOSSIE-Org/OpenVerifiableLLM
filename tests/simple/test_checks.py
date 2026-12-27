@@ -278,6 +278,23 @@ class SignValidateTests(unittest.TestCase):
                 self.assertEqual(rc, 1, out)
                 self.assertIn("wrong fields", out)
 
+    def test_malformed_files_are_rejected_without_stopping_the_batch(self):
+        # A bad file must give REJECT and let the later files still be checked and counted.
+        good = self.tmp / "good.json"
+        self.sign("alice", good)
+        record = json.loads(good.read_text())
+        non_ascii = self.tmp / "non_ascii.json"
+        non_ascii.write_text(json.dumps({**record, "signature": record["signature"] + "\u00e9"}), encoding="utf-8")
+        deep = self.tmp / "deep.json"
+        deep.write_text("[" * 200000 + "]" * 200000)
+        rc, out = self.validate(non_ascii, deep, good)
+        self.assertEqual(rc, 1, out)
+        self.assertNotIn("Traceback", out)
+        self.assertRegex(out, r"REJECT .*non_ascii\.json: signature is not an SSH signature")
+        self.assertRegex(out, r"REJECT .*deep\.json: unreadable")
+        self.assertRegex(out, r"ACCEPT .*good\.json")
+        self.assertIn("1 accepted from 1 checkers, 2 rejected", out)
+
     def test_sign_does_not_overwrite_an_existing_file(self):
         a = self.tmp / "a.json"
         a.write_text("keep")

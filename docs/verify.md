@@ -184,25 +184,39 @@ check countable. It needs no PyTorch, only Python and OpenSSH 8.2 or newer.
    checkers' GitHub keys. Each result must verify for its checker, cover exactly the assigned
    segments and name round `R` and this chain head. One result per checker per round.
 
-```bash
-python simple/checks.py assign --run RUN --checker LOGIN --round R               # e.g. "7"
-python simple/ovl.py verify --data PREP --run RUN --segment 7
-python simple/checks.py sign --run RUN --checker LOGIN --round R --key ~/.ssh/id_ed25519 --out LOGIN-R.json
+Checker (here `alice`, round `R`):
 
+```bash
+python simple/checks.py assign --run RUN --checker alice --round R                 # prints e.g. "7"
+python simple/ovl.py verify --data PREP --run RUN --segment 7
+mkdir -p results
+python simple/checks.py sign --run RUN --checker alice --round R --key ~/.ssh/id_ed25519 --out results/alice-R.json
+```
+
+Anyone, with the submitted files collected in `results/`:
+
+```bash
 python simple/checks.py signers alice bob > allowed_signers
 python simple/checks.py validate --run RUN --round R --allowed-signers allowed_signers results/*.json
 # ACCEPT results/alice-R.json: alice segments [7]: MATCH
+# ACCEPT results/bob-R.json: bob segments [21]: MATCH
 # round R: 2 accepted from 2 checkers, 0 rejected; segments covered 2 of 37: [7, 21]
 ```
 
 `validate` exits 0 when every result is accepted, 1 when any is rejected, and 2 when all are
-accepted but at least one reports a MISMATCH. `--count K` assigns K segments per checker;
-`--beacon FILE` uses a saved drand reply instead of fetching it.
+accepted but at least one reports a MISMATCH. `--beacon FILE` uses a saved drand reply instead of
+fetching it.
+
+`--count K` assigns K segments per checker. Pass the same `--count` to `assign`, `sign` and
+`validate`, and recompute all K segments in one `ovl.py verify` run
+(`--segment 7 21 30`): `sign` looks for one report that recomputed exactly the assigned segments,
+and `validate` rejects a result whose segments don't match the assignment for its `--count`.
 
 **Current limits:**
-- The drand BLS signature is not verified. `checks.py` checks that the reply's randomness is
-  `sha256(signature)`, which catches a relay or file that made up the randomness, and it tries two
-  relays, but it trusts them for the signature itself.
+- The drand BLS signature is not verified, so the relay or saved beacon file is trusted for the
+  randomness. `checks.py` does check that the reply's randomness is `sha256(signature)`, but that
+  is a consistency check only: it catches randomness that doesn't match the signature, not a
+  fabricated reply whose randomness and signature agree. It tries two relays.
 - A signature shows which GitHub account vouches for a result. It doesn't show that the account
   belongs to an independent person: that depends on who is admitted to `allowed_signers`.
 - The round must be announced before it happens. A round announced after its randomness was
