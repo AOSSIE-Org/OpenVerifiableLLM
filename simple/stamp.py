@@ -115,7 +115,8 @@ def check(run, chain):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("run"); p.add_argument("--check", action="store_true")
+    p.add_argument("run", help="run directory containing chain.jsonl")
+    p.add_argument("--check", action="store_true", help="verify saved timestamps instead of stamping entries")
     a = p.parse_args()
     chain_file = Path(a.run) / "chain.jsonl"
     if not chain_file.exists():
