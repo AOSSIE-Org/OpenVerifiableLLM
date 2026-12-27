@@ -188,3 +188,121 @@ def test_loss_scalar_read_once_only_when_reporting_or_checkpointing(training, mo
     assert reads == [1000, 1001, 1004, 1007]
     output = capsys.readouterr().out
     assert output.count(" loss ") == 1 and "wikipedia step 1000 loss " in output
+
+
+def verification_args(training):
+    return argparse.Namespace(data=training.data, run=training.out, segment=[0, 1],
+                              all=False, random=None, weights=None, anchor=None,
+                              no_anchor=True, no_timestamps=True)
+
+
+@contextmanager
+def replay_fault(monkeypatch, fault, at=2):
+    """Keep the real update; inject logits only at the selected replay step."""
+    real_step = ovl.step
+    observed = {"updates": []}
+
+    def injected_step(model, opt, batch, ctl):
+        update = ctl["global_step"] + 1
+        observed["updates"].append(update)
+        if update != at:
+            return real_step(model, opt, batch, ctl)
+        if isinstance(fault, BaseException):
+            raise fault
+
+        def logits(_module, _inputs, output):
+            if fault == "nan":
+                return output * output.new_tensor(float("nan"))
+            delta = torch.zeros_like(output)
+            delta[..., [2, 6, 7, 8]] = -float("inf")
+            return output + delta
+
+        if fault == "reported_inf":
+            # A nonfinite reported loss is independently a replay failure, even
+            # when a real finite update has exactly the expected state digests.
+            loss, cursor, bh = real_step(model, opt, batch, ctl)
+            result = (loss + float("inf"), cursor, bh)
+        else:
+            handle = model.lm_head.register_forward_hook(logits)
+            try:
+                result = real_step(model, opt, batch, ctl)
+            finally:
+                handle.remove()
+        observed.update(loss=str(result[0].item()), model=ovl.model_digest(model.state_dict()),
+                        state=ovl.state_digest(model, opt),
+                        model_finite=all(bool(torch.isfinite(p).all()) for p in model.parameters()),
+                        optimizer_finite=all(bool(torch.isfinite(t).all())
+                                             for s in opt.state.values() for t in s.values()))
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ovl, "step", injected_step)
+        yield observed
+
+
+@pytest.mark.parametrize("fault", ["nan", "inf", "reported_inf"])
+def test_nonfinite_replay_records_failure_and_continues(training, monkeypatch, capsys, fault):
+    ovl.cmd_train(training)
+    chain = ovl.read_chain(training.out)
+    capsys.readouterr()
+    with replay_fault(monkeypatch, fault) as observed:
+        with pytest.raises(SystemExit) as exc:
+            ovl.cmd_verify(verification_args(training))
+    assert exc.value.code == 1
+    assert observed["updates"] == [1, 2, 3, 4]
+    assert observed["loss"] == ("nan" if fault == "nan" else "inf")
+    if fault != "nan":
+        assert observed["model_finite"] and observed["optimizer_finite"]
+    if fault == "reported_inf":
+        assert observed["model"] == chain[1]["model"]
+        assert observed["state"] == chain[1]["state"]
+    report = json.loads((Path(training.out) / "local-verifications.jsonl").read_text())
+    assert report["result"] == "FAIL"
+    assert report["checks"] == [{"initialization": True},
+                                {"segment": [0, 1], "match": False},
+                                {"segment": [1, 2], "match": True}]
+    output = capsys.readouterr().out
+    assert "nonfinite loss at step 2" in output
+    assert "segment 0->1 (progress): MISMATCH" in output
+    assert "segment 1->2 (base): MATCH" in output
+
+
+def test_finite_multisegment_verification_report(training):
+    ovl.cmd_train(training)
+    ovl.cmd_verify(verification_args(training))
+    report = json.loads((Path(training.out) / "local-verifications.jsonl").read_text())
+    assert report["result"] == "PASS"
+    assert report["checks"] == [{"initialization": True},
+                                {"segment": [0, 1], "match": True},
+                                {"segment": [1, 2], "match": True}]
+
+
+@pytest.mark.parametrize("error", [RuntimeError("unrelated runtime failure"),
+                                   SystemExit("unrelated coverage failure")])
+def test_unrelated_replay_errors_propagate(training, monkeypatch, error):
+    ovl.cmd_train(training)
+    with replay_fault(monkeypatch, error):
+        with pytest.raises(type(error), match=str(error)):
+            ovl.cmd_verify(verification_args(training))
+    assert not (Path(training.out) / "local-verifications.jsonl").exists()
+
+
+@pytest.mark.parametrize("interval", [1000, 18080])
+def test_replay_at_reporting_interval_only_recovers_at_checkpoint(training, monkeypatch, interval):
+    prepare(Path(training.data), wikipedia=1001)
+    monkeypatch.setitem(ovl.RECIPE, "boundary_every", interval)
+    ovl.cmd_train(training)
+    with replay_fault(monkeypatch, "nan", at=1000):
+        with pytest.raises(SystemExit) as exc:
+            ovl.cmd_verify(verification_args(training))
+    report = Path(training.out) / "local-verifications.jsonl"
+    if interval == 1000:
+        assert exc.value.code == 1
+        result = json.loads(report.read_text())
+        assert result["result"] == "FAIL"
+        assert result["checks"][1:] == [{"segment": [0, 1], "match": False},
+                                       {"segment": [1, 2], "match": True}]
+    else:
+        assert type(exc.value) is SystemExit
+        assert str(exc.value) == "nonfinite loss at step 1000"
+        assert not report.exists()

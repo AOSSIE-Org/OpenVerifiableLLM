@@ -385,6 +385,10 @@ def initial_control():
             "batches": hashlib.sha256(b"ovl.simple.batches.v2").hexdigest()}
 
 
+class NonfiniteBoundaryLoss(SystemExit):
+    """Abort training; segment verification records this boundary failure instead."""
+
+
 def run_phases(data, model, opt, on_boundary, start=None, start_kind=None):
     """Drive every stage from `start`; call on_boundary(kind, control, opt) at each boundary.
     on_boundary may return STOP to end early (segment verification)."""
@@ -418,7 +422,8 @@ def run_phases(data, model, opt, on_boundary, start=None, start_kind=None):
             if should_report or should_checkpoint:
                 lv = loss.item()
                 if not math.isfinite(lv):
-                    raise SystemExit(f"nonfinite loss at step {ctl['global_step']}")
+                    failure = NonfiniteBoundaryLoss if should_checkpoint else SystemExit
+                    raise failure(f"nonfinite loss at step {ctl['global_step']}")
             if should_report:
                 rate = ctl["phase_step"] / (time.time() - t0)
                 print(f"{phase} step {ctl['phase_step']} loss {lv:.4f} {1000 / rate:.1f} ms/update", flush=True)
@@ -635,7 +640,7 @@ def cmd_fork(a):
 
 
 def verify_segment(data, run, chain, k):
-    """Recompute boundary k -> k+1 from checkpoint k; True if it matches bit for bit."""
+    """Replay k -> k+1; False for a nonfinite boundary loss or a mismatching boundary."""
     want = chain[k + 1]
     if want["kind"] == "fork":  # same state; the control only adds the recorded exclusion
         model, _ = fresh()
@@ -672,7 +677,10 @@ def verify_segment(data, run, chain, k):
         # Older suffix-exclusion forks recorded the transition without an empty base.
         start_kind = None
     t0 = time.time()
-    run_phases(data, model, opt, compare, chain[k]["control"], start_kind)
+    try:
+        run_phases(data, model, opt, compare, chain[k]["control"], start_kind)
+    except NonfiniteBoundaryLoss as err:
+        print(f"segment {k}->{k + 1}: {err}", flush=True)
     ok = seen.get("ok", False)
     print(f"segment {k}->{k + 1} ({chain[k + 1]['kind']}): {'MATCH' if ok else 'MISMATCH'} "
           f"in {time.time() - t0:.0f} s", flush=True)
