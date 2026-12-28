@@ -484,21 +484,43 @@ def check_recipe_and_data(chain, data):
         sys.exit("prepared data differs from the data the chain trained on (the stream.json hashes in entry 0)")
 
 
-def load_checkpoint(run, entry, model):
-    """Load boundary checkpoint `entry` and prove it is the state the chain committed to."""
-    ck = torch.load(Path(run) / f"ckpt-{entry['index']:05d}.pt", map_location=DEV, weights_only=True)
+def _verify_checkpoint(ckpt_path, entry, model, map_location=DEV):
+    """Load and validate a boundary checkpoint against its chain entry."""
+    try:
+        ck = torch.load(ckpt_path, map_location=map_location, weights_only=True)
+    except Exception as err:
+        sys.exit(f"checkpoint {ckpt_path} could not be loaded: {err}")
+    if not isinstance(ck, dict) or not {"control", "model", "opt"} <= ck.keys():
+        sys.exit(f"checkpoint {ckpt_path} is malformed")
     if ck["control"] != entry["control"]:
         sys.exit(f"checkpoint {entry['index']} control differs from the chain")
+    if not isinstance(ck["model"], dict) or not all(torch.is_tensor(v) for v in ck["model"].values()):
+        sys.exit(f"checkpoint {ckpt_path} is malformed")
     if model_digest(ck["model"]) != entry["model"]:
         sys.exit(f"checkpoint {entry['index']} weights differ from the chain")
-    model.load_state_dict(ck["model"])
-    model.lm_head.weight = model.transformer["wte"].weight
+    try:
+        model.load_state_dict(ck["model"])
+        model.lm_head.weight = model.transformer["wte"].weight
+    except Exception as err:
+        sys.exit(f"checkpoint {ckpt_path} is malformed: {err}")
     if model_digest(model.state_dict()) != entry["model"]:  # load_state_dict casts, e.g. float64 to float32
         sys.exit(f"loaded checkpoint {entry['index']} weights differ from the chain")
     opt = optimizer(model)
-    opt.load_state_dict(ck["opt"])
+    if not isinstance(ck["opt"], dict):
+        sys.exit(f"checkpoint {ckpt_path} is malformed")
+    try:
+        opt.load_state_dict(ck["opt"])
+    except Exception as err:
+        sys.exit(f"checkpoint {ckpt_path} is malformed: {err}")
     if state_digest(model, opt) != entry["state"]:
         sys.exit(f"checkpoint {entry['index']} state differs from the chain")
+    return ck, opt
+
+
+def load_checkpoint(run, entry, model):
+    """Load boundary checkpoint `entry` and prove it is the state the chain committed to."""
+    ckpt_path = Path(run) / f"ckpt-{entry['index']:05d}.pt"
+    _, opt = _verify_checkpoint(ckpt_path, entry, model)
     return opt
 
 
@@ -586,11 +608,14 @@ def cmd_fork(a):
     start = chain[k]["control"]
     if start["phase"] != "wikipedia" or "exclude" in start:
         sys.exit("fork from an unforked Wikipedia boundary")
-    if not (src / f"ckpt-{k:05d}.pt").is_file():
-        sys.exit(f"checkpoint {src / f'ckpt-{k:05d}.pt'} not found")
+    ckpt_path = src / f"ckpt-{k:05d}.pt"
+    if not ckpt_path.is_file():
+        sys.exit(f"checkpoint {ckpt_path} not found")
     if not (src / "recipe.json").is_file():
         sys.exit(f"recipe {src / 'recipe.json'} not found")
     check_recipe_and_data(chain, a.data)
+    model, _ = fresh()
+    ck, _ = _verify_checkpoint(ckpt_path, chain[k], model, map_location="cpu")
     pages, ranges, docs = set(a.exclude_page), [], []
     with (Path(a.data) / "wikipedia" / "documents.jsonl").open("rb") as f:
         for line in f:
@@ -605,7 +630,6 @@ def cmd_fork(a):
     out.mkdir(parents=True, exist_ok=False)
     (out / "recipe.json").write_bytes((src / "recipe.json").read_bytes())
     lines = (src / "chain.jsonl").read_text(encoding="utf-8").splitlines()[:k + 1]
-    ck = torch.load(src / f"ckpt-{k:05d}.pt", map_location="cpu", weights_only=True)
     torch.save(ck, out / f"ckpt-{k:05d}.pt")
     ctl = {**start, "exclude": {"wikipedia": sorted(ranges)}}
     torch.save({**ck, "control": ctl}, out / f"ckpt-{k + 1:05d}.pt")
@@ -636,6 +660,7 @@ def verify_segment(data, run, chain, k):
     want = chain[k + 1]
     if want["kind"] == "fork":  # same state; the control only adds the recorded exclusion
         model, _ = fresh()
+        load_checkpoint(run, chain[k], model)
         load_checkpoint(run, want, model)
         added = {key: v for key, v in want["control"].items() if key != "exclude"}
         excl = want["control"].get("exclude")

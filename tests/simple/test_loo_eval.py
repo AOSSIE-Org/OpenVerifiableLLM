@@ -79,17 +79,17 @@ def evaluation(tmp_path, monkeypatch):
     data = {phase: hashlib.sha256((prep / phase / "stream.json").read_bytes()).hexdigest()
             for phase in ("wikipedia", "conversation")}
     recipe_digest = hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest()
-    model = loo.ovl.TinyGPT(**recipe["model"])
+    model, opt = loo.ovl.fresh()
     state = model.state_dict()
     digest = loo.ovl.model_digest(state)
     initial = {"index": 0, "previous": None, "kind": "initial", "control": loo.ovl.initial_control(),
-               "state": "0" * 64, "model": digest, "time": 0, "data": data, "recipe": recipe_digest}
+               "state": loo.ovl.state_digest(model, opt), "model": digest, "time": 0, "data": data, "recipe": recipe_digest}
     base = {"index": 1, "previous": link(initial), "kind": "base",
             "control": {**loo.ovl.initial_control(), "cursor": 9000},
             "state": "1" * 64, "model": digest, "time": 0}
     write_chain(original, [initial, base])
     (original / "recipe.json").write_text("{}")
-    torch.save({"control": initial["control"]}, original / "ckpt-00000.pt")
+    torch.save({"control": initial["control"], "model": state, "opt": opt.state_dict()}, original / "ckpt-00000.pt")
     loo.ovl.cmd_fork(argparse.Namespace(run=str(original), out=str(fork), at=0, data=str(prep), exclude_page=["0"]))
     fork_chain = read_entries(fork)
     fork_entry = fork_chain[-1]
