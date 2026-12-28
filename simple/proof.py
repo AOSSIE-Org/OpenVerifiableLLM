@@ -141,15 +141,53 @@ def build_membership_proof(doc, chain, data_bound, data_hash, verify_flags=""):
 
     # Scan every entry for exclusions (including if the fork entry is the last entry)
     for k, entry in enumerate(chain):
-        exclude_ranges = (
-            entry.get("control", {}).get("exclude", {}).get("wikipedia", [])
-        )
+        control = entry.get("control", {})
+        exclude_ranges = control.get("exclude", {}).get("wikipedia", [])
         for ex_start, ex_len in exclude_ranges:
             if (
                 not is_excluded
                 and ex_start <= target_start
                 and (ex_start + ex_len) >= target_end
             ):
+                # An exclusion only shows the run never saw the article if it was in force
+                # before the run reached it. `fork` refuses a document trained before the
+                # fork and `verify` checks every excluded range starts at or after the fork
+                # entry's cursor, so do not report "excluded" for a chain that breaks that.
+                cursor = control.get("cursor")
+                if cursor is None:
+                    sys.exit(
+                        f"chain entry {k} excludes targets [{ex_start}, {ex_start + ex_len}) "
+                        "but has no cursor, so the chain does not show the exclusion came "
+                        "before the run reached that range"
+                    )
+                # Not isinstance: bool is a subclass of int.
+                if type(cursor) is not int:
+                    sys.exit(
+                        f"chain entry {k} excludes targets [{ex_start}, {ex_start + ex_len}) "
+                        f"but its cursor {cursor!r} is not an integer"
+                    )
+                if ex_start < cursor:
+                    sys.exit(
+                        f"chain entry {k} excludes targets [{ex_start}, {ex_start + ex_len}) "
+                        f"but its cursor {cursor} is already past the start of that range, "
+                        "so the run had trained on part of the article before the exclusion"
+                    )
+                # The entry's own cursor is not enough: an earlier entry may already have
+                # trained past ex_start. Conversation cursors restart at 0, so skip them.
+                for j, prior in enumerate(chain[:k]):
+                    prior_control = prior.get("control", {})
+                    reached = prior_control.get("cursor")
+                    if (
+                        prior_control.get("phase") == "wikipedia"
+                        and type(reached) is int
+                        and reached > ex_start
+                    ):
+                        sys.exit(
+                            f"chain entry {k} excludes targets "
+                            f"[{ex_start}, {ex_start + ex_len}) but chain entry {j} had "
+                            f"already reached cursor {reached}, so the run had trained on "
+                            "part of the article before the exclusion"
+                        )
                 is_excluded = True
                 exclusion_detail = {
                     "at_boundary": k,
