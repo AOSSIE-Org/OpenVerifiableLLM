@@ -4,6 +4,11 @@
 # from the dump). CPU only, ~100 GB disk. Run from a checkout of this repository:
 #   bash simple/rebuild_prep.sh
 set -euo pipefail
+OS=$(uname -s)
+if [ "$OS" != "Linux" ]; then
+  echo "simple/rebuild_prep.sh requires Linux (detected: $OS); run it on Linux or under WSL." >&2
+  exit 1
+fi
 cd "$(dirname "$0")/.."
 WORK=${WORK:-/workspace}
 PREP_REV=3f882ad9d57a0eeacb7c5db288af4242f8de5779   # all 14 pinned preparation files match here
@@ -37,18 +42,9 @@ VIRTUAL_ENV=$WORK/prep-venv uv pip sync -q --index-strategy unsafe-best-match "$
 
 # Fresh output, full comparison. The policy file documents the operator's choice; a reader
 # should check it against the published signing workflow before trusting it.
-venv_python() {
-  if [ -x "$1/bin/python" ]; then
-    printf '%s\n' "$1/bin/python"
-  elif [ -x "$1/Scripts/python.exe" ]; then
-    printf '%s\n' "$1/Scripts/python.exe"
-  fi
-}
-PREP_PY=$(venv_python "$WORK/prep-venv")
-[ -n "$PREP_PY" ] || { echo "venv created in $WORK/prep-venv, but no Python interpreter was found" >&2; exit 1; }
 rm -rf "$WORK/prep-out" "$WORK/prep-out-progress"   # the pinned code requires both fresh
 cd "$SRC"
-TOKENIZERS_PARALLELISM=false PYTHONPATH=src "$PREP_PY" -m ovl_pipeline.preparation \
+TOKENIZERS_PARALLELISM=false PYTHONPATH=src "$WORK/prep-venv/bin/python" -m ovl_pipeline.preparation \
   --statement "$WORK/hf/$S/statement.json" --bundle "$WORK/hf/$S/statement.sigstore.json" \
   --trust-policy "$WORK/hf/$S/operator-selected-policy.json" \
   --wikipedia-raw "$WORK/hf/$W" --conversation-raw "$WORK/hf/$C" --output "$WORK/prep-out" \
