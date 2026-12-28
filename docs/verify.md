@@ -22,6 +22,17 @@ Run `bash simple/check_release.sh` from a clone of this repository (about 2 minu
 the SHA-256 of `release-hashes.txt` against `anchor.json` and requires both model files, the chain
 and the recipe. The manual commands below skip missing files and do not authenticate the hash list.
 
+One macOS limitation applies to both checks: the system `openssl` is LibreSSL, which cannot build
+the DigiCert timestamp chain, so the DigiCert timestamp check fails there even when the anchor is
+unchanged. Install Homebrew OpenSSL 3 (`brew install openssl@3`) and export
+`OVL_OPENSSL="$(brew --prefix openssl@3)/bin/openssl"` before running either check, so the current
+verifier selects it. The manual commands below clone the pinned v1.1.0 verifier, which always runs
+the literal `openssl` command and ignores `OVL_OPENSSL`; for those commands, and for the by-hand
+`openssl ts -verify` commands below, put Homebrew OpenSSL 3 first on PATH instead
+(`export PATH="$(brew --prefix openssl@3)/bin:$PATH"`), so `openssl` resolves to Homebrew. If you use
+a python.org Python on macOS and the FreeTSA certificate download fails with a certificate error,
+export `SSL_CERT_FILE=/etc/ssl/cert.pem` as well.
+
 The manual check needs Python 3.12 or newer, `git`, `openssl`, `sha256sum` and network access. On
 macOS, `sha256sum` comes with `brew install coreutils` (as `gsha256sum`). Download `release/simple-run/`
 without the `ckpt-*.pt` files, then from that folder:
@@ -51,7 +62,10 @@ OVL_DEVICE=cpu python ovl-code/simple/ovl.py verify --run . --weights conversati
    `MATCH chain entry 31`; `conversation-model.pt` gives `MATCH chain entry 37`. A `.safetensors`
    copy of either model, from
    [`AOSSIE/OpenVerifiableLLM-23M`](https://huggingface.co/AOSSIE/OpenVerifiableLLM-23M), gives the same
-   result (it needs `pip install safetensors`).
+   result (it needs `pip install safetensors`). With `ovl.py` from `main` (the check is not in the
+   v1.1.0 tag used above yet), each tensor must also have the shape this recipe builds, when entry 0
+   records the recipe, as the release does: the digest covers a tensor's bytes and element count but
+   not its shape, so a reshaped copy fails here.
 
 It fails if any of these fails, or if `anchor.json` or a timestamp is missing. `--no-anchor` and
 `--no-timestamps` skip those checks and print a warning; use them only for a run that has no anchor
@@ -64,8 +78,10 @@ same command in that folder gives `chain head MATCH (39 entries)` and `MATCH cha
 
 `verify` appends its local result to `local-verifications.jsonl` in the run folder, so the published
 `verifications.jsonl` (one MATCH/MISMATCH line per segment) is left unchanged. With the prepared data (`--data PREP`), `verify` also checks that its own recipe is the one
-the chain was trained with, then regenerates the seeded starting weights and compares them with
-entry 0. That works on any device, including a CPU. The
+the chain was trained with, then regenerates the seeded starting weights on the CPU and compares
+them with entry 0. That reproduces entry 0 on Linux x86-64 with torch's AVX2 CPU path. On Windows,
+Apple Silicon or an x86-64 CPU without AVX2 it prints `initialization: MISMATCH` and the result is
+FAIL, even for an unchanged release (see the table in [how-it-works.md](how-it-works.md#results)). The
 prepared-data check compares each phase's `stream.json` hash with entry 0. It does not hash the
 token files; a changed token file is caught when a segment is recomputed.
 
@@ -178,7 +194,10 @@ openssl ts -verify -in anchor.freetsa.tsr -data anchor.json -CAfile cacert.pem -
 ```
 
 Each prints `Verification: OK`. Runs trained with the current `simple/ovl.py` also stamp every chain
-entry as it is written. Check those with `python simple/stamp.py RUN --check`.
+entry as it is written. Check those with `python simple/stamp.py RUN --check`. On macOS, run the
+`openssl ts -verify` commands above with Homebrew OpenSSL 3 first on PATH instead of the system
+LibreSSL, as described in [section 1](#1-consistency-check-without-a-gpu), or the DigiCert check
+fails even when the anchor is unchanged.
 
 ## Check a release file's signature
 
