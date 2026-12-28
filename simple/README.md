@@ -29,6 +29,12 @@ data directory, `prepared/8de1d600…` in the
 [release dataset](https://huggingface.co/datasets/AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence).
 On a CPU, set `OVL_DEVICE=cpu`.
 
+`run_full.sh` determines training completion from the last validated entry in `chain.jsonl`.
+An incomplete record resumes from its last committed checkpoint even if `conversation-model.pt`
+was already installed. A missing or empty record starts training normally; an invalid record
+stops the script. A committed `final` entry skips training and continues through verification,
+which rejects a missing released model rather than regenerating it.
+
 `fork --at K` requires an existing, nonnegative boundary index in the source chain.
 Out-of-range indices are rejected before creating the fork output directory.
 
