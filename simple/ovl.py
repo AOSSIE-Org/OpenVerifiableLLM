@@ -901,6 +901,8 @@ def cmd_verify(a):
 
 
 def cmd_bench(a):
+    if a.seconds < 0:
+        sys.exit("--seconds must be non-negative")
     require_gpu("bench")
     model, opt = fresh()
     ctl, n, t0 = initial_control(), 0, None
@@ -910,7 +912,7 @@ def cmd_bench(a):
         if n == 50:
             if DEV == "cuda": torch.cuda.synchronize()
             t0 = time.time()
-        if t0 and time.time() - t0 >= a.seconds:
+        elif t0 and time.time() - t0 >= a.seconds:
             break
     if n < 51:
         sys.exit(f"stream ended after {n} updates; need at least 51 to time after 50 warm-up steps")
