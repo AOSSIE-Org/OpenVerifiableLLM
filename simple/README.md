@@ -16,6 +16,7 @@ see [verify](../docs/verify.md).
 | Do that in one click on a fresh pod | the RunPod template in [`checker_template.md`](checker_template.md), which runs [`checker_pod.sh`](checker_pod.sh) | RTX 5090 pod |
 | Chat with a trained model | `python simple/ovl.py chat --run RUN --tokenizer PREP/tokenizer/tokenizer.json "..."` | any CPU |
 | Check the release's timestamps | `python simple/stamp.py RUN --check` | `openssl` |
+| Map an article to chain segments | `python simple/proof.py --data PREP --run RUN --article 12` | any CPU |
 | Train a model from scratch | `bash simple/run_full.sh` | RTX 5090 pod |
 | Rebuild the training data from the raw dump | `bash simple/rebuild_prep.sh` | CPU, ~150 GB disk, ~1 day |
 | Test whether another GPU reproduces the bits | `bash simple/hwmap_check.sh` | any GPU |
@@ -42,9 +43,28 @@ instead of a base; the recorded control and state digests must still match exact
 control-document pool. Invalid counts fail before model loading; evaluation never
 silently reduces the requested sample size.
 
+`loo_eval.py` also checks provenance before evaluating: it reads both the original and fork chains,
+verifies the recipe and prepared-data hashes, hashes `wikipedia/documents.jsonl`, `tokens.u16` and
+`mask.u8` against the table in `wikipedia/stream.json`, proves that the fork extends the original chain
+at its recorded boundary (comparing entries as the JSON the links hash), checks that the original was
+never forked and that the fork's base keeps exactly the fork entry's exclusions, so every control
+document was trained by both models, and compares the model files with the hashes in the chains. Any mismatch stops
+the comparison before the first loss is computed. The output's `provenance` field lists what was checked
+and what was not: the tokenizer is recorded in neither the chain nor `stream.json`, and the anchor,
+timestamps and training steps are left to `ovl.py verify`.
+
 `loo_eval.py --prompt` sets the completions of the base models and `--chat-prompt`
 the question asked to the conversation models. Both default to prompts about the
 removed 3I/ATLAS articles, so pass your own when a fork removes other pages.
+
+`loo_eval.py` reports `base_weight_relative_distance`: the norm of the difference between
+the two base models' weights, divided by the original's norm. It assumes both state dicts
+are tied, as training and `load()` make them: the embedding is stored twice, as
+`transformer.wte.weight` and `lm_head.weight`, so `lm_head.weight` is skipped and the
+embedding counts once in both norms. Outputs from before
+[#437](https://github.com/AOSSIE-Org/OpenVerifiableLLM/pull/437) counted it twice, so they
+are not comparable: they read high when a fork mostly changes the embedding and low when
+it mostly changes other layers.
 
 ## Files
 
@@ -62,9 +82,10 @@ removed 3I/ATLAS articles, so pass your own when a fork removes other pages.
 | [`fetch.sh`](fetch.sh) | Parallel ranged downloads from the release dataset; sourced by the other scripts |
 | [`rebuild_prep.sh`](rebuild_prep.sh) | Rebuilds the prepared token streams from the raw Wikipedia dump and compares them with the published `preparation.json` |
 | [`hwmap_check.sh`](hwmap_check.sh) | Recomputes one short published segment (32→33) on whatever GPU it runs on and reports MATCH or MISMATCH |
-| [`loo_eval.py`](loo_eval.py) | Compares an original run with a fork that removed documents: loss on the removed text against control articles |
+| [`loo_eval.py`](loo_eval.py) | Compares an original run with a fork that removed documents: loss on the removed text against control articles, after checking both chains, the recipe and prepared data, the fork's inherited prefix, and the model hashes |
 | [`bench_sizes.py`](bench_sizes.py) | Times the deterministic training step for several model sizes and prints the cost of training plus a full check |
 | [`review_ckpt.py`](review_ckpt.py) | Inspects checkpoints before publication: exact hashes, zip members, restricted load, allowed strings |
+| [`proof.py`](proof.py) | Maps a Wikipedia article's target interval in `documents.jsonl` to overlapping segments (or recorded exclusion ranges) in a supplied `chain.jsonl`, checked against entry 0's `stream.json` commitment and against `anchor.json` and its timestamps, as `verify` does |
 | [`export_safetensors.py`](export_safetensors.py) | Exports a released model to safetensors with every weight unchanged; `verify --weights` accepts the result |
 | [`export_gguf.py`](export_gguf.py), [`Modelfile`](Modelfile) | Export a released model to GGUF for llama.cpp and Ollama, and the Ollama build file with the training chat format |
 
