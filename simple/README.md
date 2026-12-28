@@ -114,6 +114,10 @@ The example below uses a throwaway key and two report lines written by hand, in 
 in `mismatch.jsonl` it did not. It is not a check of the release. Hashes are shortened, and the
 JSON is shown more compactly than the commands print it.
 
+Both lines include the anchor check that `verify` records. `sign` refuses a report made with
+`--no-anchor`, which has no anchor check, or with `--no-timestamps`, whose anchor check has
+`"timestamps": null`: a receipt must not cover a check that skipped them.
+
 ```text
 $ python simple/receipt.py keygen --out checker.key
 {"key_fp": "e78c138f…3627", "public_key": "9f1b69ca…2ec7"}
