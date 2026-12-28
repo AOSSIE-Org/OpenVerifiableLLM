@@ -41,8 +41,9 @@ def signed(key, tmp_path, j=1, rnd=ROUND, sig=SIG, match=True, k=1, position=Non
     """(name, bytes) of key's receipt for check j, signed from a verify report with that outcome."""
     head = receipt.release_of(ANCHOR)["chain_head_sha256"]
     segments = receipt.drawn(hashlib.sha256(bytes.fromhex(sig)).digest(), head, fp_of(key), 37, j, k, position)
+    anchor = {"anchor": "RUN/anchor.json", "match": True, "timestamps": {"freetsa": "ok", "digicert": "ok"}}
     line = {"result": "PASS" if match else "FAIL", "chain_head": json.loads(ANCHOR.read_text())["final_state"],
-            "checks": [{"segment": [s, s + 1], "match": match} for s in segments]}
+            "checks": [anchor] + [{"segment": [s, s + 1], "match": match} for s in segments]}
     report = tmp_path / "local-verifications.jsonl"
     report.write_text(json.dumps(line) + "\n")
     env = receipt.sign_receipt(key, ANCHOR, rnd, sig, report, j, k, position)

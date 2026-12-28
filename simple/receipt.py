@@ -209,7 +209,8 @@ def subjects(release):
 
 def results_from_report(anchor_path, report_path, segments):
     """MATCH or MISMATCH for each drawn segment, from the last line of an `ovl.py verify` report
-    (local-verifications.jsonl) on this release, and that line."""
+    (local-verifications.jsonl) on this release, and that line. The report must have checked the
+    anchor and its timestamps."""
     try:
         line = [ln for ln in Path(report_path).read_text(encoding="utf-8").splitlines() if ln.strip()][-1]
         report = json.loads(line)
@@ -219,6 +220,12 @@ def results_from_report(anchor_path, report_path, segments):
     final_state = _read_json(anchor_path, "anchor").get("final_state")
     if not _is_hex64(final_state) or report.get("chain_head") != final_state:
         raise Invalid("the report is not for this release: its chain_head is not the anchor's final_state")
+    # verify records its anchor check: there is none with --no-anchor, and "timestamps" is null with --no-timestamps.
+    anchor = [c for c in report["checks"] if isinstance(c, dict) and "anchor" in c]
+    if not anchor or any(c.get("match") is not True for c in anchor):
+        raise Invalid("the report has no passed anchor check: a receipt cannot cover verify --no-anchor")
+    if any(not c.get("timestamps") for c in anchor):
+        raise Invalid("the report did not check the anchor's timestamps: a receipt cannot cover verify --no-timestamps")
     if sorted(got) != [(s, s + 1) for s in segments] or not all(type(m) is bool for m in got.values()):
         raise Invalid(f"the report checked segments {sorted(s for s, _ in got)}, but the round drew {segments}")
     if report.get("result") != "PASS" and all(got.values()):

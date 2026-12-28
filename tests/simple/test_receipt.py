@@ -26,11 +26,15 @@ def drawn(key):
     return receipt.select(receipt.seed_for(hashlib.sha256(bytes.fromhex(SIG)).digest(), head, fp, 1), 37, 1)
 
 
-def report(tmp_path, segments, match=True, chain_head=None):
-    """The last line `ovl.py verify` appends to local-verifications.jsonl."""
+def report(tmp_path, segments, match=True, chain_head=None, anchor=True, timestamps=True):
+    """The last line `ovl.py verify` appends to local-verifications.jsonl. anchor=False is a report made
+    with --no-anchor, which has no anchor check; timestamps=False is one made with --no-timestamps."""
+    when = "Oct 20 14:38:43 2026 GMT"
+    checked = [{"anchor": "RUN/anchor.json", "match": True,
+                "timestamps": {"freetsa": when, "digicert": when} if timestamps else None}] if anchor else []
     line = {"time": 0, "environment": {"gpu": "NVIDIA GeForce RTX 5090"}, "result": "PASS" if match else "FAIL",
             "chain_head": chain_head or json.loads(ANCHOR.read_text())["final_state"],
-            "checks": [{"initialization": True}] + [{"segment": [s, s + 1], "match": match} for s in segments]}
+            "checks": checked + [{"initialization": True}] + [{"segment": [s, s + 1], "match": match} for s in segments]}
     path = tmp_path / "local-verifications.jsonl"
     path.write_text(json.dumps(line) + "\n")
     return path
@@ -129,6 +133,13 @@ def test_sign_refuses_a_report_for_another_run_or_segment(key, tmp_path):
     failed_elsewhere.write_text(failed_elsewhere.read_text().replace('"PASS"', '"FAIL"'))
     with pytest.raises(receipt.Invalid, match="other than the drawn segments"):
         receipt.sign_receipt(key, ANCHOR, ROUND, SIG, failed_elsewhere)
+
+
+def test_sign_refuses_a_report_that_skipped_the_anchor_or_its_timestamps(key, tmp_path):
+    with pytest.raises(receipt.Invalid, match="cannot cover verify --no-anchor"):
+        receipt.sign_receipt(key, ANCHOR, ROUND, SIG, report(tmp_path, drawn(key), anchor=False))
+    with pytest.raises(receipt.Invalid, match="cannot cover verify --no-timestamps"):
+        receipt.sign_receipt(key, ANCHOR, ROUND, SIG, report(tmp_path, drawn(key), timestamps=False))
 
 
 def test_cli_keygen_derive_sign_verify(tmp_path, capsys):
