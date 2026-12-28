@@ -25,8 +25,9 @@ import ovl  # noqa: E402
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--run", required=True)
-    p.add_argument("--model", default="conversation", choices=["base", "conversation"])
+    p.add_argument("--run", required=True, help="run directory with the released model .pt files")
+    p.add_argument("--model", default="conversation", choices=["base", "conversation"],
+                   help="model to export (default: conversation)")
     p.add_argument("--out", required=True, help="destination file (its parent directory must exist)")
     a = p.parse_args()
     source = Path(a.run) / f"{a.model}-model.pt"

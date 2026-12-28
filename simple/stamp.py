@@ -44,13 +44,18 @@ def granted(reply):
     return reply[i] == 0x30 and reply[i + 2:i + 4] == b"\x02\x01" and reply[i + 4] in (0, 1)
 
 
+def stamped(path):
+    """A timestamp counts only if it is a regular file and is not empty."""
+    return path.is_file() and path.stat().st_size > 0
+
+
 def stamp_entry(run, entry):
     out = Path(run) / "timestamps"
     out.mkdir(exist_ok=True)
     digest = bytes.fromhex(entry_hash(entry))
     for name, url in TSA.items():
         path = out / f"entry-{entry['index']:05d}.{name}.tsr"
-        if path.exists():
+        if stamped(path):
             continue
         for attempt in range(3):
             try:
@@ -179,7 +184,8 @@ def check(run, chain):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("run"); p.add_argument("--check", action="store_true")
+    p.add_argument("run", help="run directory containing chain.jsonl")
+    p.add_argument("--check", action="store_true", help="verify saved timestamps instead of stamping entries")
     a = p.parse_args()
     chain_file = Path(a.run) / "chain.jsonl"
     if not chain_file.exists():
@@ -199,6 +205,10 @@ def main():
         sys.exit(0 if check(a.run, chain) else 1)
     for e in chain:
         stamp_entry(a.run, e)
+    missing = [f"entry {e['index']} {name}" for e in chain for name in TSA
+               if not stamped(Path(a.run) / "timestamps" / f"entry-{e['index']:05d}.{name}.tsr")]
+    if missing:
+        sys.exit("missing timestamps: " + ", ".join(missing))
 
 
 if __name__ == "__main__":
