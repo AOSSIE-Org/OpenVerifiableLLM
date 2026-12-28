@@ -211,6 +211,11 @@ function validateHashes(root: Fields, chainLength: number): Fields {
   // One checkpoint per boundary, and the fetched record is the one the release lists
   const checkpoints = Object.keys(root.releaseHashes).filter(file => /^ckpt-\d+\.pt$/.test(file)).length;
   assert(checkpoints === chainLength, `release-hashes.txt lists ${checkpoints} checkpoints for ${chainLength} boundaries`);
+  // The count alone passes a wrong name, so each boundary needs its own file (named as ovl.py writes it)
+  for (let i = 0; i < chainLength; i++) {
+    const name = `ckpt-${String(i).padStart(5, '0')}.pt`;
+    assert(Object.hasOwn(root.releaseHashes, name), `release-hashes.txt has no checkpoint for boundary ${i}: ${name}`);
+  }
   assert(
     root.releaseHashes['chain.jsonl'] === root.sourceHashes[RUN_CHAIN],
     'chain.jsonl does not match its hash in release-hashes.txt',
