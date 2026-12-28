@@ -563,15 +563,8 @@ def test_corrupt_gguf_missing_gguf_and_missing_dependency_fail_cleanly(tmp_path)
     with pytest.raises(SystemExit, match="--tokenizer-data can only be used"):
         run_verify(tmp_path, tmp_path / "conversation-model.pt", tokenizer_data=tmp_path)
     gguf_path = export_cli(tmp_path, "conversation", "ovl-chat.gguf")
-    real_import = __import__
-
-    def no_gguf(name, *args, **kwargs):
-        if name in ("gguf", "export_gguf"):
-            raise ModuleNotFoundError("No module named 'gguf'", name="gguf")
-        return real_import(name, *args, **kwargs)
-
-    with mock.patch.dict(sys.modules, {"export_gguf": None, "gguf": None}), \
-            mock.patch("builtins.__import__", side_effect=no_gguf):
+    with mock.patch.dict(sys.modules, {"gguf": None}):
+        sys.modules.pop("export_gguf", None)  # import the exporter without the optional package
         with pytest.raises(SystemExit, match="requires the gguf package"):
             run_verify(tmp_path, gguf_path)
 

@@ -35,6 +35,10 @@ class ReleaseHashesCommandLine(unittest.TestCase):
         self.assertIn(text, result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
+    def test_no_argument_prints_usage_without_traceback(self):
+        result = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True)
+        self.assert_clean_failure(result, "usage:")
+
     def test_honest_release_passes(self):
         result = self.check()
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))

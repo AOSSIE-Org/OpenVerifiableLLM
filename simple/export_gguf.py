@@ -19,9 +19,16 @@ import os
 from pathlib import Path
 import sys
 
-import gguf
 import numpy as np
 import torch
+
+# Keep CLI help available even when the optional GGUF dependency is absent.
+try:
+    import gguf
+except ModuleNotFoundError as exc:
+    if exc.name != "gguf":
+        raise
+    gguf = None
 
 CONTROLS = ["<|pad|>", "<|bos|>", "<|eos|>", "<|user|>", "<|assistant|>"]  # ids 0-4, see data.py
 # The published v1.1.0 chat file predates the BOS prefix added in #478.
@@ -256,6 +263,8 @@ def validate_gguf_release_kind(metadata, kind):
 
 def load_gguf(path, cfg, tokenizer_path=None, *, tokenizer_sha256=None):
     """Read an FP32 GGUF, validate tensors and metadata, and reconstruct TinyGPT state_dict."""
+    if gguf is None:
+        raise ValueError("verifying GGUF files requires the gguf package; run `pip install gguf`")
     try:
         reader = gguf.GGUFReader(str(path))
     except Exception as exc:
@@ -310,10 +319,13 @@ def load_gguf(path, cfg, tokenizer_path=None, *, tokenizer_sha256=None):
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--run", required=True, help="run directory with recipe.json and the *-model.pt files")
-    p.add_argument("--tokenizer", required=True)
-    p.add_argument("--model", default="conversation", choices=["conversation", "base"])
-    p.add_argument("--out", required=True)
+    p.add_argument("--tokenizer", required=True, help="tokenizer JSON file (PREP/tokenizer/tokenizer.json)")
+    p.add_argument("--model", default="conversation", choices=["conversation", "base"],
+                   help="model to export (default: conversation)")
+    p.add_argument("--out", required=True, help="destination .gguf file")
     a = p.parse_args()
+    if gguf is None:
+        p.error("exporting GGUF files requires the gguf package; run `pip install gguf`")
 
     run, out = Path(a.run), Path(a.out)
     recipe_path = run / "recipe.json"
