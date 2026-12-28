@@ -6,6 +6,7 @@ Addresses Roadmap Open Research Question 1:
 Usage:
   OVL_DEVICE=cpu python scripts/research/measure_mps_cpu_drift.py
 """
+import math
 import sys
 import platform
 from pathlib import Path
@@ -47,12 +48,12 @@ def compare_parameters(cpu_model, mps_model):
             all_bit_exact = False
         diff = p1_cpu - p2_cpu
         d_abs = diff.abs().max().item()
-        if d_abs > max_abs:
+        if math.isnan(d_abs) or d_abs > max_abs:
             max_abs = d_abs
         denom = p1_cpu.norm().item()
-        if denom > 0.0:
+        if math.isnan(denom) or denom > 0.0:
             d_rel = diff.norm().item() / denom
-            if d_rel > max_rel:
+            if math.isnan(d_rel) or d_rel > max_rel:
                 max_rel = d_rel
     return max_abs, max_rel, all_bit_exact
 
@@ -202,10 +203,10 @@ def main():
         cpu_opt.zero_grad()
         mps_opt.zero_grad()
 
-        w_diff, w_rel, _ = compare_parameters(cpu_model, mps_model)
+        w_diff, w_rel, w_exact = compare_parameters(cpu_model, mps_model)
         print(
             f"Step {step} | Loss diff: {abs(l_c.item() - l_m.item()):.8e} | "
-            f"Weight max_abs: {w_diff:.8e} | Weight rel_L2: {w_rel:.8e}"
+            f"Weight max_abs: {w_diff:.8e} | Weight rel_L2: {w_rel:.8e} | bit_exact: {w_exact}"
         )
 
 

@@ -1,4 +1,5 @@
 """CPU unit tests for scripts/research/measure_mps_cpu_drift.py helpers."""
+import math
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -65,6 +66,12 @@ def test_summarize_trace_detects_signed_zero_bit_difference():
     assert "FIRST DIFFERENCE" in lines[0]
 
 
+def test_check_optimizer_configs_returns_matching_cfg():
+    base = {"lr": 6e-4, "weight_decay": 0.01, "betas": (0.9, 0.999), "eps": 1e-8, "foreach": True, "fused": False}
+    cfg = drift.check_optimizer_configs(SimpleNamespace(defaults=base), SimpleNamespace(defaults=dict(base)))
+    assert cfg == base
+
+
 def test_check_optimizer_configs_raises_on_mismatch():
     base = {"lr": 6e-4, "weight_decay": 0.01, "betas": (0.9, 0.999), "eps": 1e-8, "foreach": True, "fused": False}
     other = {**base, "foreach": False}
@@ -86,4 +93,16 @@ def test_compare_parameters_reports_mismatch_and_match():
     max_abs, max_rel, exact = drift.compare_parameters(m1, m2)
     assert max_abs > 0.0
     assert max_rel > 0.0
+    assert exact is False
+
+
+def test_compare_parameters_propagates_nan():
+    m1 = torch.nn.Linear(4, 2)
+    m2 = torch.nn.Linear(4, 2)
+    m2.load_state_dict(m1.state_dict())
+    with torch.no_grad():
+        m1.weight[0, 0] = float("nan")
+    max_abs, max_rel, exact = drift.compare_parameters(m1, m2)
+    assert math.isnan(max_abs)
+    assert math.isnan(max_rel)
     assert exact is False
