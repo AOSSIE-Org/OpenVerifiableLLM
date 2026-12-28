@@ -589,14 +589,15 @@ def main():
     windows = deduplicate_windows(raw_windows)
 
     # 2. Scan rarity-matched control entities (deduplicate shared control windows)
+    control_by_entity_windows = {}
     control_raw = []
     for c_entity in a.control_entities:
         c_patterns = build_entity_patterns(tokenizer, c_entity)
-        control_raw.extend(
-            scan_entity_mentions(
-                a.data, c_patterns, excluded_pages=excluded_pages
-            )
+        c_raw = scan_entity_mentions(
+            a.data, c_patterns, excluded_pages=excluded_pages
         )
+        control_by_entity_windows[c_entity] = deduplicate_windows(c_raw)
+        control_raw.extend(c_raw)
     control_windows = deduplicate_windows(control_raw)
 
     # 3. Load models
@@ -624,6 +625,20 @@ def main():
 
     target_articles = sorted({w["page_id"] for w in target_results})
     control_articles = sorted({w["page_id"] for w in control_results})
+    evaluated_control_keys = {
+        (w["window_start"], w["window_len"]) for w in control_results
+    }
+    control_counts_by_entity = {}
+    for c_entity, c_wins in control_by_entity_windows.items():
+        kept = [
+            w
+            for w in c_wins
+            if (w["window_start"], w["window_len"]) in evaluated_control_keys
+        ]
+        control_counts_by_entity[c_entity] = {
+            "windows": len(kept),
+            "documents": len({w["page_id"] for w in kept}),
+        }
 
     # 6. Statistical significance
     target_deltas = [r["mention_delta"] for r in target_results]
@@ -665,6 +680,7 @@ def main():
         "articles_with_mentions": target_articles,
         "control_mentions_found": len(control_results),
         "control_documents_found": len(control_articles),
+        "control_counts_by_entity": control_counts_by_entity,
         "control_articles_with_mentions": control_articles,
         "statistics": stats,
         "topic_filter_ranges": filter_spec["excluded_ranges_count"],

@@ -155,25 +155,40 @@ Example output structure (showing window vs. distinct source document counts and
   "near_duplicate_mentions_found": 43,
   "near_duplicate_documents_found": 30,
   "articles_with_mentions": ["..."],
-  "control_mentions_found": 54,
-  "control_documents_found": 35,
+  "control_mentions_found": 59,
+  "control_documents_found": 40,
   "control_articles_with_mentions": ["..."],
+  "control_counts_by_entity": {
+    "1I/ʻOumuamua": {"windows": 21, "documents": 16},
+    "1I/'Oumuamua": {"windows": 4, "documents": 3},
+    "2I/Borisov": {"windows": 50, "documents": 32}
+  },
   "statistics": {
     "bootstrap_unit": "window",
     "seed": 1234,
     "n_target_windows": 43,
-    "n_control_windows": 54,
+    "n_control_windows": 59,
     "n_target_documents": 30,
-    "n_control_documents": 35,
+    "n_control_documents": 40,
     "target_delta_mean": 0.081,
-    "control_delta_mean": 0.0795,
-    "net_unlearning": 0.0014,
-    "ci_95": [-0.0165, 0.0188],
-    "p_value": 0.447,
+    "control_delta_mean": 0.0662,
+    "net_unlearning": 0.0147,
+    "ci_95": [-0.0034, 0.0347],
+    "p_value": 0.066,
     "statistically_significant": false
   },
   "topic_filter_ranges": 35,
   "topic_filter_spec_sha256": "...",
-  "sample_attribution_map": ["..."]
+  "sample_attribution_map": [
+    {
+      "token_id": 2937,
+      "token_text": " discovered",
+      "is_mention": false,
+      "is_target": true,
+      "loss_orig": 3.6339,
+      "loss_fork": 3.6992,
+      "delta": 0.0653
+    }
+  ]
 }
 ```

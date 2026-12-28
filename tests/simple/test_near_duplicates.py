@@ -596,6 +596,10 @@ class NearDuplicatesCliTests(unittest.TestCase):
         self.assertIn("102", report["articles_with_mentions"])
         self.assertEqual(report["control_mentions_found"], 1)
         self.assertEqual(report["control_documents_found"], 1)
+        self.assertEqual(
+            report["control_counts_by_entity"],
+            {"2I/Borisov": {"windows": 1, "documents": 1}},
+        )
         self.assertEqual(report["control_articles_with_mentions"], ["103"])
         self.assertIn("statistics", report)
         self.assertEqual(report["statistics"]["bootstrap_unit"], "window")
