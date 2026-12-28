@@ -308,6 +308,24 @@ class TestSlicePrep(unittest.TestCase):
             sp.extract_segment_slice(paths, self.chain, 0, bad_out)
         self.assertFalse(bad_out.exists())
 
+    def test_cli_rejects_empty_selection_and_stale_output(self):
+        cmd = [sys.executable, str(ROOT / "simple" / "slice_prep.py"),
+               "--data", str(self.data_dir), "--run", str(self.run_dir),
+               "--out", str(self.out_dir), "--segment"]
+        for value in ("", " , ", "1,"):
+            result = subprocess.run(cmd + [value], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("--segment requires", result.stderr)
+        stale = self.out_dir / "release" / "simple-run" / "anchor.json"
+        stale.parent.mkdir(parents=True)
+        stale.write_text("old")
+        (self.run_dir / "anchor.json").unlink()
+        result = subprocess.run(cmd + ["1"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("empty directory", result.stderr)
+        self.assertEqual(stale.read_text(), "old")
+        self.assertFalse((self.out_dir / "chain.jsonl").exists())
+
     def test_cli_extract_shared_375_layout(self):
         cmd_extract = [
             sys.executable,

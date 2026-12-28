@@ -258,9 +258,10 @@ def main():
     )
     p.add_argument("--data", required=True, help="Prepared dataset directory (containing wikipedia/)")
     p.add_argument("--run", required=True, help="Run directory containing chain.jsonl")
-    p.add_argument("--segment", help="Segment index k to slice (comma-separated for multiple)")
-    p.add_argument("--all", action="store_true", help="Slice all document-aligned Wikipedia segments")
-    p.add_argument("--out", required=True, help="Output slice directory")
+    selection = p.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--segment", help="Segment index k to slice (comma-separated for multiple)")
+    selection.add_argument("--all", action="store_true", help="Slice all document-aligned Wikipedia segments")
+    p.add_argument("--out", required=True, help="New or empty output slice directory")
     a = p.parse_args()
 
     chain = read_chain(a.run)
@@ -276,10 +277,15 @@ def main():
         ]
         if not segments:
             sys.exit("No document-aligned Wikipedia segments found in chain")
-    elif a.segment is not None:
-        segments = [int(s.strip()) for s in str(a.segment).split(",") if s.strip()]
     else:
-        sys.exit("Provide --segment <k> or --all to specify which segments to slice")
+        parts = [part.strip() for part in a.segment.split(",")]
+        if any(not part.isascii() or not part.isdigit() for part in parts):
+            p.error("--segment requires one or more comma-separated segment indices")
+        segments = [int(part) for part in parts]
+
+    output = Path(a.out)
+    if output.exists() and (not output.is_dir() or any(output.iterdir())):
+        p.error("--out must be a new or empty directory")
 
     results = [extract_segment_slice(data_paths, chain, k, a.out) for k in segments]
     stage_shared_files(data_paths, a.run, a.out)
