@@ -80,8 +80,13 @@ class StampMainTests(unittest.TestCase):
                       mock.patch("urllib.request.urlopen", side_effect=OSError("no network in tests")) as ask,
                       mock.patch.object(sys, "argv", ["stamp.py", str(self.run), *args])):
                     if broken is None:  # a sound chain does ask, so the check below would notice a request
-                        with contextlib.suppress(OSError):
-                            stamp.main()
+                        if args:  # --check fetches the FreeTSA certificates first, and that request fails
+                            with contextlib.suppress(OSError):
+                                stamp.main()
+                        else:  # every request fails, so stamping ends by listing what is missing (#458)
+                            with self.assertRaisesRegex(SystemExit, "^missing timestamps: entry 0 freetsa, entry 0 digicert, "
+                                                        "entry 1 freetsa, entry 1 digicert$"):
+                                stamp.main()
                         ask.assert_called()
                         continue
                     with self.assertRaisesRegex(SystemExit, f"chain link broken at entry {broken}$"):
