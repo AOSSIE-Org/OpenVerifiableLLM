@@ -754,7 +754,20 @@ class TestMembershipProof(unittest.TestCase):
         proof = mp.build_membership_proof(doc, self.chain, True, self.stream_hash)
         ok, msg = mp.verify_proof(proof, self.chain)
         self.assertTrue(ok)
-        self.assertIn("verified", msg)
+        self.assertIn("chain links and segment entries", msg)
+
+    def test_rejects_changed_anchor_and_malformed_exclusions(self):
+        proof = mp.build_membership_proof(self.docs[0], self.chain, True, self.stream_hash)
+        anchor = {"chain_entries": len(self.chain), "chain_head_sha256": link(self.chain[-1])}
+        proof["anchor"] = dict(anchor, chain_head_sha256="0" * 64)
+        self.assertFalse(mp.verify_proof(proof, self.chain, anchor)[0])
+        proof["anchor"] = anchor
+        self.assertTrue(mp.verify_proof(proof, self.chain, anchor)[0])
+        for ranges in (None, [[1]], [[True, 2]], [[0, -1]]):
+            chain = json.loads(json.dumps(self.chain))
+            chain[-1]["control"]["exclude"] = {"wikipedia": ranges}
+            with self.assertRaisesRegex(SystemExit, "malformed exclusion"):
+                mp._exclusion_proof(chain, 0, 1)
 
     def test_verify_proof_with_anchor_success(self):
         doc = mp.find_article(self.data_dir, "12")
@@ -763,7 +776,7 @@ class TestMembershipProof(unittest.TestCase):
         anchor = {"chain_entries": len(self.chain), "chain_head_sha256": head_sha}
         ok, msg = mp.verify_proof(proof, self.chain, anchor)
         self.assertTrue(ok)
-        self.assertIn("verified", msg)
+        self.assertIn("chain links and segment entries", msg)
 
     def test_verify_proof_fails_on_state_digest_mismatch(self):
         doc = mp.find_article(self.data_dir, "12")
@@ -815,7 +828,7 @@ class TestMembershipProof(unittest.TestCase):
         self.assertEqual(proof["membership_status"], "excluded")
         ok, msg = mp.verify_proof(proof, fork_chain)
         self.assertTrue(ok)
-        self.assertIn("verified", msg)
+        self.assertIn("chain links and segment entries", msg)
 
     def test_verify_proof_fails_on_exclusion_range_mismatch(self):
         doc = mp.find_article(self.data_dir, "9999")
@@ -858,10 +871,10 @@ class TestMembershipProof(unittest.TestCase):
             str(proofs_path),
         ]
         res_v = subprocess.run(cmd_verify, capture_output=True, text=True, check=True)
-        self.assertIn("proof PASS: article 12 (trained) verified", res_v.stdout)
+        self.assertNotIn("proof PASS", res_v.stdout)
         self.assertIn("supplied chain only (--no-anchor)", res_v.stdout)
         self.assertIn("page_id->targets unchecked without --data", res_v.stdout)
-        self.assertIn("proof PASS: article 39 (trained) verified", res_v.stdout)
+        self.assertEqual(res_v.stdout.count("checked chain links and segment entries"), 2)
 
 
 class BatchLookupTests(unittest.TestCase):

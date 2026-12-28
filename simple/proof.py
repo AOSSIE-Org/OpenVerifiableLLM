@@ -173,53 +173,62 @@ def _matching_wikipedia_segments(chain, target_start, target_end, verify_flags="
     return segments
 
 
-def _find_valid_exclusion(chain, target_start, target_end):
+def _exclusion_cursor(control, index):
+    """Require a valid target position before accepting an exclusion."""
+    label = f"chain entry {index}"
+    cursor = control.get("cursor")
+    if cursor is None:
+        sys.exit(f"{label} has no cursor, so the chain cannot establish when training reached the range")
+    # JSON booleans are not target positions, even though bool subclasses int.
+    if type(cursor) is not int:
+        sys.exit(f"{label}: cursor {cursor!r} is not an integer")
+    if cursor < 0:
+        sys.exit(f"{label}: cursor {cursor} is negative")
+    return cursor
+
+
+def _exclusion_proof(chain, target_start, target_end):
+    """Check the first covering exclusion, before later entries carry it forward."""
+    for k, entry in enumerate(chain):
+        exclude = entry.get("control", {}).get("exclude", {})
+        if not isinstance(exclude, dict) or not isinstance(exclude.get("wikipedia", []), list):
+            sys.exit(f"malformed exclusion at chain entry {k}")
+        exclude_ranges = exclude.get("wikipedia", [])
+        for item in exclude_ranges:
+            if (not isinstance(item, (list, tuple)) or len(item) != 2
+                    or any(type(v) is not int for v in item) or item[0] < 0 or item[1] <= 0):
+                sys.exit(f"malformed exclusion at chain entry {k}")
     for k, entry in enumerate(chain):
         control = entry.get("control", {})
-        exclude_ranges = control.get("exclude", {}).get("wikipedia", [])
-        for item in exclude_ranges:
-            if not isinstance(item, (list, tuple)) or len(item) != 2:
+        for ex_start, ex_len in control.get("exclude", {}).get("wikipedia", []):
+            if ex_start > target_start or ex_start + ex_len < target_end:
                 continue
-            ex_start, ex_len = item
-            if ex_start <= target_start and (ex_start + ex_len) >= target_end:
-                cursor = control.get("cursor")
-                if cursor is None:
-                    return False, None, (
-                        f"chain entry {k} excludes targets [{ex_start}, {ex_start + ex_len}) "
-                        "but has no cursor, so the chain does not show the exclusion came "
-                        "before the run reached that range"
+            label = f"chain entry {k} excludes targets [{ex_start}, {ex_start + ex_len})"
+            cursor = _exclusion_cursor(control, k)
+            if ex_start < cursor:
+                sys.exit(
+                    f"{label} but its cursor {cursor} is already past the start of that range, "
+                    "so the run had trained on part of the article before the exclusion"
+                )
+            # The entry's own cursor is not enough: an earlier entry may already have
+            # trained past ex_start. Conversation cursors restart at 0, so skip them.
+            for j, prior in enumerate(chain[:k]):
+                prior_control = prior.get("control", {})
+                if prior_control.get("phase") != "wikipedia":
+                    continue
+                reached = _exclusion_cursor(prior_control, j)
+                if reached > ex_start:
+                    sys.exit(
+                        f"{label} but chain entry {j} had "
+                        f"already reached cursor {reached}, so the run had trained on "
+                        "part of the article before the exclusion"
                     )
-                if type(cursor) is not int:
-                    return False, None, (
-                        f"chain entry {k} excludes targets [{ex_start}, {ex_start + ex_len}) "
-                        f"but its cursor {cursor!r} is not an integer"
-                    )
-                if ex_start < cursor:
-                    return False, None, (
-                        f"chain entry {k} excludes targets [{ex_start}, {ex_start + ex_len}) "
-                        f"but its cursor {cursor} is already past the start of that range, "
-                        "so the run had trained on part of the article before the exclusion"
-                    )
-                for j, prior in enumerate(chain[:k]):
-                    prior_control = prior.get("control", {})
-                    reached = prior_control.get("cursor")
-                    if (
-                        prior_control.get("phase") == "wikipedia"
-                        and type(reached) is int
-                        and reached > ex_start
-                    ):
-                        return False, None, (
-                            f"chain entry {k} excludes targets "
-                            f"[{ex_start}, {ex_start + ex_len}) but chain entry {j} had "
-                            f"already reached cursor {reached}, so the run had trained on "
-                            "part of the article before the exclusion"
-                        )
-                return True, {
-                    "at_boundary": k,
-                    "excluded_range": [ex_start, ex_start + ex_len],
-                    "fork_entry_state": entry.get("state"),
-                }, None
-    return False, None, None
+            return {
+                "at_boundary": k,
+                "excluded_range": [ex_start, ex_start + ex_len],
+                "fork_entry_state": entry.get("state"),
+            }
+    return None
 
 
 def build_membership_proof(doc, chain, data_bound, data_hash, verify_flags=""):
@@ -238,9 +247,8 @@ def build_membership_proof(doc, chain, data_bound, data_hash, verify_flags=""):
     page_id = str(ident[1]) if len(ident) > 1 else None
     revision_id = str(ident[2]) if len(ident) > 2 else None
 
-    is_excluded, exclusion_detail, excl_err = _find_valid_exclusion(chain, target_start, target_end)
-    if excl_err:
-        sys.exit(excl_err)
+    exclusion_detail = _exclusion_proof(chain, target_start, target_end)
+    is_excluded = exclusion_detail is not None
 
     segments = _matching_wikipedia_segments(chain, target_start, target_end, verify_flags)
     status = "excluded" if is_excluded else ("trained" if segments else "unreached")
@@ -324,14 +332,16 @@ def verify_proof(proof, chain, anchor=None, docs=None):
             f"chain genesis {expected_data_hash}"
         )
 
-    is_excluded, valid_excl, excl_err = _find_valid_exclusion(chain, target_start, target_end)
+    try:
+        valid_excl = _exclusion_proof(chain, target_start, target_end)
+    except SystemExit as err:
+        return False, str(err)
+    is_excluded = valid_excl is not None
     expected_segments = _matching_wikipedia_segments(chain, target_start, target_end)
     expected_seg_ids = [s["segment"] for s in expected_segments]
 
     status = proof.get("membership_status")
     if status == "trained":
-        if excl_err:
-            return False, excl_err
         if is_excluded:
             return False, "proof claims 'trained' but chain records an exclusion covering this article"
         if not expected_segments:
@@ -395,16 +405,12 @@ def verify_proof(proof, chain, anchor=None, docs=None):
             return False, f"range {expected_item} not recorded in chain entry {k} exclusions"
         if not (ex_range[0] <= target_start and ex_range[1] >= target_end):
             return False, f"article range [{target_start}, {target_end}] not within excluded range {ex_range}"
-        if excl_err:
-            return False, excl_err
         if not is_excluded or valid_excl != ex_proof:
             return False, "exclusion_proof does not match valid chain exclusion"
 
     elif status == "unreached":
         if proof.get("segments", []) != [] or proof.get("segment_details", []) != []:
             return False, "unreached proof must have empty segments and segment_details"
-        if excl_err:
-            return False, excl_err
         if is_excluded:
             return False, "proof claims 'unreached' but chain records an exclusion covering this article"
         if expected_segments:
@@ -412,6 +418,13 @@ def verify_proof(proof, chain, anchor=None, docs=None):
     else:
         return False, f"unknown membership_status: '{status}'"
 
+    claimed = proof.get("anchor")
+    if claimed is not None:
+        if not isinstance(claimed, dict) or not anchor:
+            return False, "proof anchor requires a loaded anchor"
+        for field in ("chain_entries", "chain_head_sha256"):
+            if field not in anchor or claimed.get(field) != anchor[field]:
+                return False, f"proof anchor {field} differs from loaded anchor"
     if anchor:
         expected_entries = anchor.get("chain_entries")
         if expected_entries is not None and len(chain) != expected_entries:
@@ -422,6 +435,8 @@ def verify_proof(proof, chain, anchor=None, docs=None):
             if actual_head != expected_head:
                 return False, f"chain head {actual_head} differs from anchor {expected_head}"
 
+    if docs is None:
+        return True, "checked chain links and segment entries"
     return True, f"article {page_id} ({status}) verified"
 
 
@@ -509,7 +524,8 @@ def main():
         for p_item in proof_list:
             ok, msg = verify_proof(p_item, chain, anchor_data, docs=docs)
             if ok:
-                print(f"proof PASS: {msg} [{trust_note}; {data_note}]")
+                label = "proof PASS: " if a.data else ""
+                print(f"{label}{msg} [{trust_note}; {data_note}]")
             else:
                 print(f"proof FAIL: {msg} [{trust_note}; {data_note}]", file=sys.stderr)
                 all_ok = False

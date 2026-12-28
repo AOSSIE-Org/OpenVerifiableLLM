@@ -165,7 +165,7 @@ with `"anchor": null`. An `anchor.json` that exists is always checked, so `--no-
 one that doesn't match. With no anchor there are no timestamps either, so `--no-timestamps` adds
 nothing to that proof or its `verify_cmd`.
 
-**Current limits:** `proof.py` does not check whether an exclusion entry appeared after training had already passed that cursor (#365), and does not replay segments, so reporting `excluded` or `trained` depends on checking the run separately with `simple/ovl.py verify`. When `--verify proofs.json --run RUN` is used without `--data PREP`, trusted inputs are limited to `RUN/chain.jsonl` and `RUN/anchor.json` (`page_id` to target-range binding is only checked when `--data PREP` is also supplied); CLI output distinguishes `--no-anchor` (supplied chain only) from verified release anchors.
+**Current limits:** Without `--data PREP`, `--verify` checks chain links, segment entries and the selected anchor (unless absent under `--no-anchor`). It leaves the page ID unchecked. Supply `--data PREP` to bind the page ID to its target range. Replay segments separately with `simple/ovl.py verify`.
 
 ## Check the timestamps by hand
 
