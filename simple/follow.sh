@@ -72,6 +72,7 @@ if chain_path.is_file():
         existing, _ = read_prefix(chain_path, stop_on_bad=False)
     except (OSError, ValueError) as err:
         corrupt_path = d / "chain.jsonl.corrupt"
+        (d.parent / "segments.txt").write_text("", encoding="utf-8")
         os.replace(chain_path, corrupt_path)
         existing = []
         print(f"local chain.jsonl invalid ({err}), moved to {corrupt_path.name}", flush=True)
@@ -81,10 +82,12 @@ if good and len(good) >= len(existing) and good[:len(existing)] == existing:
     with part.open("w", encoding="utf-8") as fh:
         fh.writelines(raw_good)
     os.replace(part, chain_path)
-elif existing and len(good) < len(existing):
+elif existing and len(good) < len(existing) and good == existing[:len(good)]:
     print(f"chain.tmp truncated ({len(good)} < {len(existing)}), keeping local chain.jsonl", flush=True)
 elif existing:
-    print("chain.tmp diverges from local chain.jsonl, keeping local copy", flush=True)
+    local = hashlib.sha256(json.dumps(existing[-1], sort_keys=True).encode()).hexdigest()
+    remote = hashlib.sha256(json.dumps(good[-1], sort_keys=True).encode()).hexdigest()
+    sys.exit(f"chain.tmp diverges from local chain.jsonl: local head {local}, remote head {remote}")
 PY
   fi
   [ -f "$MIRROR/chain.jsonl" ] || { sleep 60; continue; }

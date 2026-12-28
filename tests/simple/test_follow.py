@@ -6,13 +6,14 @@ import io
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from shell_helpers import bash, stub_env, write_stub
 
 ROOT = Path(__file__).resolve().parents[2]
 FOLLOW_SH = ROOT / "simple" / "follow.sh"
@@ -30,20 +31,6 @@ PREP_FILES = (
     "conversation/tokens.u16",
     "conversation/mask.u8",
 )
-
-
-def _find_posix_bash():
-    if os.name != "nt":
-        return shutil.which("bash"), None
-    git_usr_bin = Path(r"C:\Program Files\Git\usr\bin")
-    bash = git_usr_bin / "bash.exe"
-    return (str(bash), str(git_usr_bin)) if bash.is_file() else (None, None)
-
-
-def _write_stub(bin_dir, name, body):
-    path = bin_dir / name
-    path.write_text("#!/bin/sh\n" + body.lstrip("\n"), encoding="utf-8", newline="\n")
-    path.chmod(0o755)
 
 
 def _extract_chain_sync_script():
@@ -76,7 +63,8 @@ def _make_chain(n):
 class FollowScriptTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.mirror = Path(self.tmp.name)
+        self.mirror = Path(self.tmp.name) / "mirror"
+        self.mirror.mkdir()
         self.script = _extract_chain_sync_script()
 
     def tearDown(self):
@@ -127,11 +115,13 @@ class FollowScriptTests(unittest.TestCase):
             "".join(json.dumps(e, sort_keys=True) + "\n" for e in divergent),
             encoding="utf-8",
         )
-        out = self._run_sync()
-        self.assertIn("diverges", out)
+        with self.assertRaisesRegex(SystemExit, "diverges") as raised:
+            self._run_sync()
+        for head in (chain[-1], divergent[-1]):
+            self.assertIn(hashlib.sha256(json.dumps(head, sort_keys=True).encode()).hexdigest(), str(raised.exception))
         self.assertEqual((self.mirror / "chain.jsonl").read_text(encoding="utf-8"), original)
 
-        bad_link = _make_chain(3)
+        bad_link = _make_chain(2) + [{"index": 2}]
         bad_link[2]["previous"] = "0" * 64
         (self.mirror / "chain.tmp").write_text(
             "".join(json.dumps(e, sort_keys=True) + "\n" for e in bad_link),
@@ -178,6 +168,8 @@ class FollowScriptTests(unittest.TestCase):
             encoding="utf-8",
         )
 
+        verdicts = self.mirror.parent / "segments.txt"
+        verdicts.write_text("0 MATCH\n")
         real_replace = os.replace
         calls = []
 
@@ -192,6 +184,7 @@ class FollowScriptTests(unittest.TestCase):
                 self._run_sync()
 
         self.assertEqual(calls, [("chain.jsonl", "chain.jsonl.corrupt"), ("chain.part", "chain.jsonl")])
+        self.assertEqual(verdicts.read_text(), "")
         self.assertFalse((self.mirror / "chain.jsonl").exists())
         self.assertEqual((self.mirror / "chain.jsonl.corrupt").read_text(encoding="utf-8"), corrupt_text)
         self.assertTrue((self.mirror / "chain.part").is_file())
@@ -221,13 +214,13 @@ class FollowScriptTests(unittest.TestCase):
         stub_bin = work / "bin"
         stub_bin.mkdir(parents=True, exist_ok=True)
         for cmd in ("aria2c", "pip"):
-            _write_stub(stub_bin, cmd, "exit 0\n")
-        _write_stub(stub_bin, "rsync", rsync_script)
-        _write_stub(stub_bin, "sleep", 'echo "unexpected sleep $*" >&2; exit 99\n')
-        _write_stub(stub_bin, "nvidia-smi", 'echo "MockGPU, 24576 MiB, 550.0"\n')
-        _write_stub(stub_bin, "ssh", f'cat "{remote_chain.as_posix()}"\n')
-        _write_stub(stub_bin, "python3", 'exec "$REAL_PYTHON" "$@"\n')
-        _write_stub(
+            write_stub(stub_bin, cmd, "exit 0\n")
+        write_stub(stub_bin, "rsync", rsync_script)
+        write_stub(stub_bin, "sleep", 'echo "unexpected sleep $*" >&2; exit 99\n')
+        write_stub(stub_bin, "nvidia-smi", 'echo "MockGPU, 24576 MiB, 550.0"\n')
+        write_stub(stub_bin, "ssh", f'cat "{remote_chain.as_posix()}"\n')
+        write_stub(stub_bin, "python3", 'exec "$REAL_PYTHON" "$@"\n')
+        write_stub(
             stub_bin,
             "python",
             """
@@ -262,20 +255,9 @@ exec "$REAL_PYTHON" "$@"
         )
         return mirror, stub_bin, chain_text
 
-    def _run_follow_shell(self, work, stub_bin, extra_bin):
-        bash, found_extra = _find_posix_bash()
-        if not bash:
-            self.skipTest("POSIX bash required")
-        env = os.environ.copy()
-        path_parts = [str(stub_bin)]
-        if extra_bin or found_extra:
-            path_parts.append(extra_bin or found_extra)
-        path_parts.append(env.get("PATH", ""))
-        env["PATH"] = os.pathsep.join(path_parts)
-        env["WORK"] = work.as_posix()
-        env["TRAIN"] = "user@host"
-        env["REAL_PYTHON"] = sys.executable
-        return subprocess.run([bash, str(FOLLOW_SH)], env=env, capture_output=True, text=True, timeout=30)
+    def _run_follow_shell(self, work, stub_bin):
+        env = stub_env(stub_bin, WORK=work.as_posix(), TRAIN="user@host")
+        return subprocess.run([bash(), str(FOLLOW_SH)], env=env, capture_output=True, text=True, timeout=30)
 
     def _make_release_chain(self):
         chain = _make_chain(3)
@@ -291,9 +273,6 @@ exec "$REAL_PYTHON" "$@"
         self.assertIn("conversation-model.pt", text)
 
     def test_final_chain_missing_model_exits_nonzero_and_keeps_verified_mirror(self):
-        bash, extra_bin = _find_posix_bash()
-        if not bash:
-            self.skipTest("POSIX bash required")
 
         work = Path(self.tmp.name) / "work"
         chain = self._make_release_chain()
@@ -301,7 +280,7 @@ exec "$REAL_PYTHON" "$@"
         (mirror / "base-model.pt").write_bytes(b"valid-base")
         # conversation-model.pt is intentionally absent to simulate a failed download.
 
-        res = self._run_follow_shell(work, stub_bin, extra_bin)
+        res = self._run_follow_shell(work, stub_bin)
         self.assertNotEqual(res.returncode, 0)
         combined = res.stdout + res.stderr + (work / "follow.log").read_text(encoding="utf-8")
         self.assertIn("conversation-model.pt", combined)
@@ -309,9 +288,6 @@ exec "$REAL_PYTHON" "$@"
         self.assertEqual((mirror / "base-model.pt").read_bytes(), b"valid-base")
 
     def test_final_chain_all_valid_weights_exits_zero(self):
-        bash, extra_bin = _find_posix_bash()
-        if not bash:
-            self.skipTest("POSIX bash required")
 
         work = Path(self.tmp.name) / "work_ok"
         chain = self._make_release_chain()
@@ -319,14 +295,11 @@ exec "$REAL_PYTHON" "$@"
         (mirror / "base-model.pt").write_bytes(b"valid-base")
         (mirror / "conversation-model.pt").write_bytes(b"valid-final")
 
-        res = self._run_follow_shell(work, stub_bin, extra_bin)
+        res = self._run_follow_shell(work, stub_bin)
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         self.assertIn("2 MATCH, 0 MISMATCH", res.stdout)
 
     def test_final_chain_rejects_wrong_phase_and_recovers_after_tampered_model(self):
-        bash, extra_bin = _find_posix_bash()
-        if not bash:
-            self.skipTest("POSIX bash required")
 
         # Case 1: base weights copied to conversation-model.pt must fail phase binding and move aside.
         work_swap = Path(self.tmp.name) / "work_swap"
@@ -335,7 +308,7 @@ exec "$REAL_PYTHON" "$@"
         (mirror_swap / "base-model.pt").write_bytes(b"valid-base")
         (mirror_swap / "conversation-model.pt").write_bytes(b"valid-base")
 
-        res_swap = self._run_follow_shell(work_swap, stub_swap, extra_bin)
+        res_swap = self._run_follow_shell(work_swap, stub_swap)
         self.assertNotEqual(res_swap.returncode, 0)
         combined_swap = res_swap.stdout + res_swap.stderr + (work_swap / "follow.log").read_text(encoding="utf-8")
         self.assertIn("expected final", combined_swap)
@@ -358,19 +331,16 @@ fi
         (mirror_t / "base-model.pt").write_bytes(b"valid-base")
         (mirror_t / "conversation-model.pt").write_bytes(b"tampered-partial")
 
-        res_first = self._run_follow_shell(work_tamper, stub_t, extra_bin)
+        res_first = self._run_follow_shell(work_tamper, stub_t)
         self.assertNotEqual(res_first.returncode, 0)
         self.assertFalse((mirror_t / "conversation-model.pt").exists())
         self.assertTrue((mirror_t / "conversation-model.pt.rejected").is_file())
 
-        res_retry = self._run_follow_shell(work_tamper, stub_t, extra_bin)
+        res_retry = self._run_follow_shell(work_tamper, stub_t)
         self.assertEqual(res_retry.returncode, 0, res_retry.stderr + res_retry.stdout)
         self.assertEqual((mirror_t / "conversation-model.pt").read_bytes(), b"valid-final")
 
     def test_shell_restart_after_corrupt_chain_interruption_ignores_incomplete_trailing_line(self):
-        bash, extra_bin = _find_posix_bash()
-        if not bash:
-            self.skipTest("POSIX bash required")
 
         work = Path(self.tmp.name) / "work_restart"
         chain = self._make_release_chain()
@@ -407,7 +377,7 @@ fi
         slept_flag = work / "slept"
         full_remote = work / "full_remote_chain.jsonl"
         full_remote.write_text(chain_text + '{"index": 3, "kind": "progress"', encoding="utf-8")
-        _write_stub(
+        write_stub(
             stub_bin,
             "sleep",
             f"""
@@ -421,7 +391,7 @@ exit 0
 """,
         )
 
-        res = self._run_follow_shell(work, stub_bin, extra_bin)
+        res = self._run_follow_shell(work, stub_bin)
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         self.assertTrue(slept_flag.is_file())
         self.assertEqual((mirror / "chain.jsonl.corrupt").read_text(encoding="utf-8"), corrupt_text)
@@ -431,10 +401,7 @@ exit 0
         self.assertNotIn("segment 2->3", res.stdout + (work / "follow.log").read_text(encoding="utf-8"))
 
     def test_shell_syntax_on_posix(self):
-        bash, _ = _find_posix_bash()
-        if not bash:
-            self.skipTest("POSIX bash required")
-        res = subprocess.run([bash, "-n", str(FOLLOW_SH)], capture_output=True, text=True)
+        res = subprocess.run([bash(), "-n", str(FOLLOW_SH)], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
 
 
