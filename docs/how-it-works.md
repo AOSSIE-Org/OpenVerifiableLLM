@@ -122,9 +122,17 @@ without some data. The release folder for this is `unlearning-3i-atlas`.
 
 This proves that the fork never trained on the article. It is exact retraining without a range
 that training hadn't reached. It is not unlearning in the research sense: it doesn't remove
-something a model already learned. Exclusion is by document: other articles that mention 3I/ATLAS
-stayed in, and how much of its content they carry hasn't been measured. The 50 controls were matched
-for length, not rarity. Both are on the [roadmap](roadmap.md).
+something a model already learned. Exclusion in `unlearning-3i-atlas` is by document, so other
+articles that mention "3I/ATLAS" stayed in, and the 50 controls above were matched for length, not
+rarity.
+
+**Secondary mentions (near-duplicates).** [`simple/near_duplicates.py`](../simple/README.md#near-duplicate-leakage-near_duplicatespy)
+scans `tokens.u16` and `documents.jsonl` for entity and explicit alias mentions outside excluded
+pages, compares mention-span loss deltas (`base-model.pt`) against rarity-matched astronomical
+controls (`1I/ʻOumuamua`, `1I/'Oumuamua`, `2I/Borisov`) using a document-clustered bootstrap 95%
+confidence interval and permutation test, and exports a hash-verified `topic_filter.json` input
+specification for future topic-level forks. Both topic exclusion and rarity-matched controls are on
+the [roadmap](roadmap.md).
 
 ## What "verified" means
 

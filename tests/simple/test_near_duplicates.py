@@ -209,6 +209,64 @@ class ScanEntityMentionsTests(unittest.TestCase):
         self.assertEqual(deduped[0]["mention_spans"], [(2, 4), (6, 8)])
         self.assertEqual(deduped[0]["patterns"], ["a", "b"])
 
+    def test_chunked_scanner_matches_reference_across_boundaries(self):
+        # Cross-document boundary tokens at 9..10 (doc 101 ends at 10, doc 102 starts at 10)
+        # plus valid matches inside doc 102 and doc 103, and boundary crossing inside doc 102
+        tokens = np.zeros(45, dtype=np.uint16)
+        tokens[9:11] = [99, 100]  # crosses doc boundary; must be ignored
+        tokens[11:13] = [99, 100]  # inside doc 102 win 0
+        tokens[19:21] = [99, 100]  # crosses ctx=10 boundary inside doc 102
+        tokens[33:35] = [55, 56]  # inside doc 103
+        tokens.tofile(self.wiki_dir / "tokens.u16")
+
+        patterns_t = [
+            {"text": "3I/ATLAS", "tokens": np.array([99, 100], dtype=np.uint16)}
+        ]
+        patterns_c = [
+            {"text": "2I/Borisov", "tokens": np.array([55, 56], dtype=np.uint16)}
+        ]
+        ref_t = nd.scan_entity_mentions_reference(
+            self.tmp.name, patterns_t, excluded_pages=["101"], ctx=10
+        )
+        ref_c = nd.scan_entity_mentions_reference(
+            self.tmp.name, patterns_c, excluded_pages=["101"], ctx=10
+        )
+        # Even when scanning without exclusions, cross-document [9:11] must not match
+        ref_all = nd.scan_entity_mentions_reference(
+            self.tmp.name, patterns_t, excluded_pages=[], ctx=10
+        )
+
+        for chunk_size in (1, 5, 7, 45):
+            self.assertEqual(
+                nd.scan_entity_mentions(
+                    self.tmp.name,
+                    patterns_t,
+                    excluded_pages=["101"],
+                    ctx=10,
+                    chunk_size=chunk_size,
+                ),
+                ref_t,
+            )
+            self.assertEqual(
+                nd.scan_entity_mentions(
+                    self.tmp.name,
+                    patterns_t,
+                    excluded_pages=[],
+                    ctx=10,
+                    chunk_size=chunk_size,
+                ),
+                ref_all,
+            )
+            grouped = nd.scan_pattern_groups(
+                self.tmp.name,
+                {"target": patterns_t, "ctrl": patterns_c},
+                excluded_pages=["101"],
+                ctx=10,
+                chunk_size=chunk_size,
+            )
+            self.assertEqual(grouped["target"], ref_t)
+            self.assertEqual(grouped["ctrl"], ref_c)
+
 
 class PassageLossAndAttributionTests(unittest.TestCase):
     def setUp(self):
@@ -260,19 +318,21 @@ class BootstrapSignificanceTests(unittest.TestCase):
     def test_bootstrap_significance_with_clear_signal(self):
         target_deltas = [0.25, 0.30, 0.28, 0.32, 0.27]
         control_deltas = [0.01, 0.02, -0.01, 0.00, 0.03]
+        target_pages = ["t1", "t1", "t2", "t2", "t3"]
+        control_pages = ["c1", "c2", "c3", "c3", "c4"]
         stats = nd.compute_bootstrap_significance(
             target_deltas,
             control_deltas,
             n_resamples=500,
             seed=42,
-            target_documents=3,
-            control_documents=4,
+            target_page_ids=target_pages,
+            control_page_ids=control_pages,
         )
         self.assertGreater(stats["net_unlearning"], 0.2)
         self.assertTrue(stats["statistically_significant"])
         self.assertLess(stats["p_value"], 0.05)
         self.assertGreater(stats["ci_95"][0], 0.15)
-        self.assertEqual(stats["bootstrap_unit"], "window")
+        self.assertEqual(stats["bootstrap_unit"], "document")
         self.assertEqual(stats["seed"], 42)
         self.assertEqual(stats["n_target_windows"], 5)
         self.assertEqual(stats["n_target_documents"], 3)
@@ -285,10 +345,45 @@ class BootstrapSignificanceTests(unittest.TestCase):
             control_deltas,
             n_resamples=500,
             seed=42,
-            target_documents=3,
-            control_documents=4,
+            target_page_ids=target_pages,
+            control_page_ids=control_pages,
         )
         self.assertEqual(stats, stats_repeat)
+
+    def test_document_cluster_bootstrap_widens_interval_when_windows_repeat(self):
+        # 20 identical windows in doc A (0.0) and 2 windows in doc B (0.5)
+        target_deltas = [0.0] * 20 + [0.5, 0.5]
+        target_pages = ["A"] * 20 + ["B", "B"]
+        control_deltas = [0.0] * 10
+        control_pages = [f"C{i}" for i in range(10)]
+
+        doc_stats = nd.compute_bootstrap_significance(
+            target_deltas,
+            control_deltas,
+            n_resamples=1000,
+            seed=123,
+            target_page_ids=target_pages,
+            control_page_ids=control_pages,
+        )
+        win_stats = nd.compute_bootstrap_significance(
+            target_deltas,
+            control_deltas,
+            n_resamples=1000,
+            seed=123,
+        )
+        self.assertEqual(doc_stats["bootstrap_unit"], "document")
+        self.assertEqual(win_stats["bootstrap_unit"], "window")
+        self.assertEqual(doc_stats["n_target_documents"], 2)
+        self.assertEqual(doc_stats["n_target_windows"], 22)
+        doc_width = doc_stats["ci_95"][1] - doc_stats["ci_95"][0]
+        win_width = win_stats["ci_95"][1] - win_stats["ci_95"][0]
+        self.assertGreater(doc_width, win_width)
+
+    def test_bootstrap_page_ids_length_mismatch_raises(self):
+        with self.assertRaises(ValueError):
+            nd.compute_bootstrap_significance(
+                [0.1, 0.2], [0.0], target_page_ids=["d1"]
+            )
 
     def test_bootstrap_significance_with_noise_only(self):
         target_deltas = [0.01, -0.01, 0.02, 0.00]
@@ -602,7 +697,7 @@ class NearDuplicatesCliTests(unittest.TestCase):
         )
         self.assertEqual(report["control_articles_with_mentions"], ["103"])
         self.assertIn("statistics", report)
-        self.assertEqual(report["statistics"]["bootstrap_unit"], "window")
+        self.assertEqual(report["statistics"]["bootstrap_unit"], "document")
         self.assertEqual(report["statistics"]["seed"], 1234)
         self.assertEqual(report["statistics"]["n_target_windows"], 1)
         self.assertEqual(report["statistics"]["n_target_documents"], 1)
@@ -698,6 +793,7 @@ class NearDuplicatesCliTests(unittest.TestCase):
         self.assertEqual(r["control_mentions_found"], 2)
         self.assertEqual(r["control_documents_found"], 1)
         self.assertEqual(r["control_articles_with_mentions"], ["103"])
+        self.assertEqual(r["statistics"]["bootstrap_unit"], "document")
         self.assertEqual(r["statistics"]["seed"], 99)
         self.assertEqual(r["statistics"]["n_target_windows"], 2)
         self.assertEqual(r["statistics"]["n_target_documents"], 1)

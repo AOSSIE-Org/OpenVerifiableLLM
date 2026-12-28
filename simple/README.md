@@ -67,6 +67,35 @@ embedding counts once in both norms. Outputs from before
 are not comparable: they read high when a fork mostly changes the embedding and low when
 it mostly changes other layers.
 
+### Near-duplicate leakage (`near_duplicates.py`)
+
+`near_duplicates.py` measures residual loss on secondary corpus mentions of an excluded
+entity (`--entity`, plus explicit `--alias` designations) outside the fork's removed primary
+documents, and optionally writes a verifiable `topic_filter.json` specification (`--out-filter`,
+not yet read by `ovl.py`):
+
+```bash
+python simple/near_duplicates.py \
+  --data PREP \
+  --original RUN \
+  --fork FORK \
+  --entity "3I/ATLAS" \
+  --alias "C/2025 N1" \
+  --seed 1234 \
+  --out-filter topic_filter.json
+```
+
+- `--control-entities` defaults to `1I/ʻOumuamua`, `1I/'Oumuamua`, and `2I/Borisov`
+  (deduplicating shared control windows while also reporting per-entity `control_counts_by_entity`).
+- `--seed` sets the RNG seed (default `1234`) for the 1,000-resample document-clustered bootstrap
+  (`bootstrap_unit: "document"`, resampling source `page_id` clusters with replacement and
+  including all matching windows of each drawn document) and document permutation test.
+- `--sample-check FILE` attaches a hand-checked validation JSON and records its SHA-256
+  (`sample_file_sha256`); otherwise `sample_miss_rate` stays `null`.
+- The report prints window and distinct document counts (`near_duplicate_mentions_found`,
+  `near_duplicate_documents_found`, `control_mentions_found`, `control_documents_found`),
+  `statistics`, `topic_filter_ranges`, `topic_filter_spec_sha256`, and `sample_attribution_map`.
+
 ## Files
 
 | File | What it does |

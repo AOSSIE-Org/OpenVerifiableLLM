@@ -10,6 +10,7 @@ Usage:
     python simple/near_duplicates.py --data PREP --original RUN --fork FORK [--entity "3I/ATLAS"]
 """
 
+from bisect import bisect_left
 import argparse
 import hashlib
 import json
@@ -23,6 +24,8 @@ import torch.nn.functional as F
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ovl  # noqa: E402
 from data import BOS, OFFSET, stream_arrays  # noqa: E402
+
+DEFAULT_SCAN_CHUNK_SIZE = 50_000_000
 
 
 def find_token_subsequences(arr, sub):
@@ -69,8 +72,42 @@ def build_entity_patterns(tokenizer, entity, extra_aliases=None):
     return patterns
 
 
-def scan_entity_mentions(data_dir, patterns, excluded_pages=None, ctx=None):
-    """Scan documents.jsonl and tokens.u16 for training windows containing entity mentions.
+def _emit_doc_windows(d, page_id, ident, match_idx, pat_text, pat_len, ctx):
+    """Build training-chunk aligned window entries for one match inside a document."""
+    doc_offset = d["offset"]
+    doc_len = d["tokens"]
+    k_start = match_idx // ctx
+    k_end = (match_idx + pat_len - 1) // ctx
+    entries = []
+    for k in range(k_start, k_end + 1):
+        win_start = doc_offset + k * ctx
+        win_len = min(ctx, doc_len - k * ctx)
+        span_start = max(0, match_idx - k * ctx)
+        span_end = min(win_len, match_idx + pat_len - k * ctx)
+
+        # Target offset within target token stream
+        target_start = d["target_start"] + min(k * ctx, d["targets"])
+        target_len = min(ctx, max(0, d["targets"] - k * ctx))
+
+        entries.append(
+            {
+                "doc_identity": ident,
+                "page_id": page_id,
+                "doc_offset": doc_offset,
+                "window_idx": k,
+                "window_start": win_start,
+                "window_len": win_len,
+                "target_start": target_start,
+                "target_len": target_len,
+                "pattern": pat_text,
+                "mention_span": (span_start, span_end),
+            }
+        )
+    return entries
+
+
+def scan_entity_mentions_reference(data_dir, patterns, excluded_pages=None, ctx=None):
+    """Reference doc-by-doc scan of documents.jsonl and tokens.u16 for entity mentions.
 
     Excludes the primary removed document(s) by page ID so only secondary mentions are measured.
     """
@@ -80,7 +117,7 @@ def scan_entity_mentions(data_dir, patterns, excluded_pages=None, ctx=None):
     if not doc_path.is_file():
         sys.exit(f"documents file {doc_path} not found")
 
-    tok, mask = stream_arrays(data_path)
+    tok, _mask = stream_arrays(data_path)
     excluded_set = {str(p) for p in (excluded_pages or [])}
 
     results = []
@@ -104,35 +141,151 @@ def scan_entity_mentions(data_dir, patterns, excluded_pages=None, ctx=None):
                 matches = find_token_subsequences(doc_tok, pat["tokens"])
                 pat_len = len(pat["tokens"])
                 for match_idx in matches:
-                    k_start = match_idx // ctx
-                    k_end = (match_idx + pat_len - 1) // ctx
-                    for k in range(k_start, k_end + 1):
-                        win_start = doc_offset + k * ctx
-                        win_len = min(ctx, doc_len - k * ctx)
-                        span_start = max(0, match_idx - k * ctx)
-                        span_end = min(win_len, match_idx + pat_len - k * ctx)
-
-                        # Target offset within target token stream
-                        target_start = d["target_start"] + min(
-                            k * ctx, d["targets"]
+                    results.extend(
+                        _emit_doc_windows(
+                            d, page_id, ident, match_idx, pat["text"], pat_len, ctx
                         )
-                        target_len = min(ctx, max(0, d["targets"] - k * ctx))
-
-                        results.append(
-                            {
-                                "doc_identity": ident,
-                                "page_id": page_id,
-                                "doc_offset": doc_offset,
-                                "window_idx": k,
-                                "window_start": win_start,
-                                "window_len": win_len,
-                                "target_start": target_start,
-                                "target_len": target_len,
-                                "pattern": pat["text"],
-                                "mention_span": (span_start, span_end),
-                            }
-                        )
+                    )
     return results
+
+
+def _find_chunk_hits(tok, patterns, chunk_size=DEFAULT_SCAN_CHUNK_SIZE):
+    """Scan tok once in chunks and return sorted (global_idx, pat_idx) matches."""
+    if not patterns or len(tok) == 0:
+        return []
+    non_empty = []
+    for i, pat in enumerate(patterns):
+        pa = np.asarray(pat["tokens"], dtype=np.uint16)
+        if len(pa) > 0:
+            non_empty.append((i, pa))
+    if not non_empty:
+        return []
+
+    max_pat_len = max(len(pa) for _, pa in non_empty)
+    n_tok = len(tok)
+    n_chunks = (n_tok + chunk_size - 1) // chunk_size
+    show_progress = n_chunks > 10
+    hits = []
+
+    for c_idx, start in enumerate(range(0, n_tok, chunk_size)):
+        end = min(start + chunk_size, n_tok)
+        hi = min(n_tok, end + max_pat_len - 1)
+        chunk = tok[start:hi]
+        chunk_len = len(chunk)
+        for pat_idx, p_tok in non_empty:
+            pat_len = len(p_tok)
+            valid_starts = min(end - start, chunk_len - pat_len + 1)
+            if valid_starts <= 0:
+                continue
+            cand = np.where(chunk[:valid_starts] == p_tok[0])[0]
+            for offset in range(1, pat_len):
+                if len(cand) == 0:
+                    break
+                cand = cand[chunk[cand + offset] == p_tok[offset]]
+            for rel_idx in cand:
+                hits.append((start + int(rel_idx), pat_idx))
+        if show_progress and ((c_idx + 1) % 20 == 0 or c_idx + 1 == n_chunks):
+            print(f"scan chunk {c_idx + 1}/{n_chunks}", file=sys.stderr, flush=True)
+
+    hits.sort(key=lambda item: item[0])
+    return hits
+
+
+def scan_pattern_groups(
+    data_dir,
+    pattern_groups,
+    excluded_pages=None,
+    ctx=None,
+    chunk_size=DEFAULT_SCAN_CHUNK_SIZE,
+):
+    """Scan tokens.u16 once in chunks for multiple named pattern groups and map to windows.
+
+    Matches are bounded to stay strictly within each document's [offset, offset + tokens)
+    interval, producing identical results to running scan_entity_mentions_reference per group.
+    """
+    ctx = ctx or ovl.RECIPE["context"]
+    data_path = Path(data_dir) / "wikipedia"
+    doc_path = data_path / "documents.jsonl"
+    if not doc_path.is_file():
+        sys.exit(f"documents file {doc_path} not found")
+
+    tok, _mask = stream_arrays(data_path)
+    excluded_set = {str(p) for p in (excluded_pages or [])}
+    results_by_group = {k: [] for k in pattern_groups}
+
+    flat_patterns = []
+    flat_meta = []
+    for group_key, pats in pattern_groups.items():
+        for local_idx, pat in enumerate(pats):
+            flat_patterns.append(pat)
+            flat_meta.append(
+                (group_key, local_idx, pat["text"], len(pat["tokens"]))
+            )
+
+    hits = _find_chunk_hits(tok, flat_patterns, chunk_size=chunk_size)
+    if not hits:
+        return results_by_group
+
+    hit_positions = [h[0] for h in hits]
+    with doc_path.open("rb") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            d = json.loads(line)
+            ident = d.get("identity", [])
+            page_id = str(ident[1]) if len(ident) >= 2 else str(ident[0])
+            if page_id in excluded_set:
+                continue
+
+            doc_offset = d["offset"]
+            doc_len = d["tokens"]
+            lo = bisect_left(hit_positions, doc_offset)
+            hi = bisect_left(hit_positions, doc_offset + doc_len)
+            if lo == hi:
+                continue
+
+            doc_hits_by_group = {}
+            for g_idx, flat_idx in hits[lo:hi]:
+                group_key, local_pat_idx, pat_text, pat_len = flat_meta[flat_idx]
+                if g_idx + pat_len > doc_offset + doc_len:
+                    continue
+                doc_hits_by_group.setdefault(group_key, []).append(
+                    (local_pat_idx, g_idx, pat_text, pat_len)
+                )
+
+            for group_key, g_hits in doc_hits_by_group.items():
+                g_hits.sort(key=lambda item: (item[0], item[1]))
+                for _, g_idx, pat_text, pat_len in g_hits:
+                    results_by_group[group_key].extend(
+                        _emit_doc_windows(
+                            d,
+                            page_id,
+                            ident,
+                            g_idx - doc_offset,
+                            pat_text,
+                            pat_len,
+                            ctx,
+                        )
+                    )
+    return results_by_group
+
+
+def scan_entity_mentions(
+    data_dir,
+    patterns,
+    excluded_pages=None,
+    ctx=None,
+    chunk_size=DEFAULT_SCAN_CHUNK_SIZE,
+):
+    """Scan documents.jsonl and tokens.u16 in chunks for training windows containing mentions."""
+    return scan_pattern_groups(
+        data_dir,
+        {"target": patterns},
+        excluded_pages=excluded_pages,
+        ctx=ctx,
+        chunk_size=chunk_size,
+    )["target"]
 
 
 def deduplicate_windows(windows):
@@ -250,20 +403,37 @@ def eval_passage_loss_and_tokens(
     }
 
 
+def _group_deltas_by_document(deltas, page_ids=None):
+    """Group window deltas by source page_id, returning per-document (sum, count) pairs."""
+    if page_ids is None:
+        return [(float(d), 1) for d in deltas]
+    if len(page_ids) != len(deltas):
+        raise ValueError(
+            f"page_ids length ({len(page_ids)}) must match deltas length ({len(deltas)})"
+        )
+    grouped = {}
+    for delta, pid in zip(deltas, page_ids, strict=True):
+        key = str(pid)
+        s, c = grouped.get(key, (0.0, 0))
+        grouped[key] = (s + float(delta), c + 1)
+    return list(grouped.values())
+
+
 def compute_bootstrap_significance(
     target_deltas,
     control_deltas,
     n_resamples=1000,
     seed=1234,
-    target_documents=None,
-    control_documents=None,
+    target_page_ids=None,
+    control_page_ids=None,
 ):
-    """Compute window-level 95% bootstrap confidence interval and permutation p-value.
+    """Compute document-clustered 95% bootstrap confidence interval and permutation p-value.
 
-    Resamples mention windows independently rather than clustering by source document.
-    When multiple windows come from the same article, positive within-document
-    correlation makes window-level intervals narrower than document-level resampling.
-    Tests null hypothesis H0: target unlearning delta <= control drift delta.
+    When target_page_ids and control_page_ids are provided, windows are grouped
+    by source document (page_id), documents are resampled with replacement taking
+    all windows belonging to each drawn document, and document clusters are
+    permuted for the H0 p-value. Tests null hypothesis H0: target unlearning
+    delta <= control drift delta.
     """
     t_arr = np.asarray(target_deltas, dtype=np.float64)
     c_arr = np.asarray(control_deltas, dtype=np.float64)
@@ -273,55 +443,66 @@ def compute_bootstrap_significance(
     if len(c_arr) == 0:
         return {"error": "no control deltas"}
 
+    t_groups = _group_deltas_by_document(t_arr, target_page_ids)
+    c_groups = _group_deltas_by_document(c_arr, control_page_ids)
+    unit = (
+        "document"
+        if (target_page_ids is not None and control_page_ids is not None)
+        else "window"
+    )
+
     obs_target = float(t_arr.mean())
     obs_control = float(c_arr.mean())
     obs_diff = obs_target - obs_control
 
-    rng = np.random.default_rng(seed)
-    diffs = []
-    n_t, n_c = len(t_arr), len(c_arr)
-    for _ in range(n_resamples):
-        sample_t = rng.choice(t_arr, size=n_t, replace=True)
-        sample_c = rng.choice(c_arr, size=n_c, replace=True)
-        diffs.append(sample_t.mean() - sample_c.mean())
+    t_sums = np.array([g[0] for g in t_groups], dtype=np.float64)
+    t_counts = np.array([g[1] for g in t_groups], dtype=np.float64)
+    c_sums = np.array([g[0] for g in c_groups], dtype=np.float64)
+    c_counts = np.array([g[1] for g in c_groups], dtype=np.float64)
 
-    diffs = np.array(diffs)
+    n_t_docs = len(t_groups)
+    n_c_docs = len(c_groups)
+
+    rng = np.random.default_rng(seed)
+    diffs = np.empty(n_resamples, dtype=np.float64)
+    for i in range(n_resamples):
+        idx_t = rng.integers(0, n_t_docs, size=n_t_docs)
+        idx_c = rng.integers(0, n_c_docs, size=n_c_docs)
+        mean_t = t_sums[idx_t].sum() / t_counts[idx_t].sum()
+        mean_c = c_sums[idx_c].sum() / c_counts[idx_c].sum()
+        diffs[i] = mean_t - mean_c
+
     ci_lo = float(np.percentile(diffs, 2.5))
     ci_hi = float(np.percentile(diffs, 97.5))
 
-    # Permutation test under H0: both samples drawn from the same pooled distribution
-    pooled = np.concatenate([t_arr, c_arr])
-    perm_diffs = []
-    for _ in range(n_resamples):
-        permuted = rng.permutation(pooled)
-        p_t = permuted[:n_t]
-        p_c = permuted[n_t:]
-        perm_diffs.append(p_t.mean() - p_c.mean())
+    # Document-level permutation test under H0: target and control clusters drawn from same pool
+    pooled_sums = np.concatenate([t_sums, c_sums])
+    pooled_counts = np.concatenate([t_counts, c_counts])
+    perm_diffs = np.empty(n_resamples, dtype=np.float64)
+    for i in range(n_resamples):
+        perm = rng.permutation(len(pooled_sums))
+        p_t_idx = perm[:n_t_docs]
+        p_c_idx = perm[n_t_docs:]
+        mean_pt = pooled_sums[p_t_idx].sum() / pooled_counts[p_t_idx].sum()
+        mean_pc = pooled_sums[p_c_idx].sum() / pooled_counts[p_c_idx].sum()
+        perm_diffs[i] = mean_pt - mean_pc
 
-    perm_diffs = np.array(perm_diffs)
     p_value = float((perm_diffs >= obs_diff).mean())
 
-    result = {
-        "bootstrap_unit": "window",
+    return {
+        "bootstrap_unit": unit,
         "seed": int(seed),
-        "n_target_windows": int(n_t),
-        "n_control_windows": int(n_c),
+        "n_target_windows": int(len(t_arr)),
+        "n_control_windows": int(len(c_arr)),
+        "n_target_documents": int(n_t_docs),
+        "n_control_documents": int(n_c_docs),
+        "target_delta_mean": round(obs_target, 4),
+        "control_delta_mean": round(obs_control, 4),
+        "net_unlearning": round(obs_diff, 4),
+        "ci_95": [round(ci_lo, 4), round(ci_hi, 4)],
+        "p_value": round(p_value, 4),
+        "statistically_significant": bool(p_value < 0.05 and ci_lo > 0),
     }
-    if target_documents is not None:
-        result["n_target_documents"] = int(target_documents)
-    if control_documents is not None:
-        result["n_control_documents"] = int(control_documents)
-    result.update(
-        {
-            "target_delta_mean": round(obs_target, 4),
-            "control_delta_mean": round(obs_control, 4),
-            "net_unlearning": round(obs_diff, 4),
-            "ci_95": [round(ci_lo, 4), round(ci_hi, 4)],
-            "p_value": round(p_value, 4),
-            "statistically_significant": bool(p_value < 0.05 and ci_lo > 0),
-        }
-    )
-    return result
 
 
 def compute_filter_code_sha256():
@@ -579,23 +760,27 @@ def main():
         elif isinstance(doc, str):
             excluded_pages.add(doc)
 
-    # 1. Scan entity mentions
+    # 1. Scan target and control entity mentions in one single-pass chunked scan
     patterns = build_entity_patterns(
         tokenizer, a.entity, extra_aliases=a.alias
     )
-    raw_windows = scan_entity_mentions(
-        a.data, patterns, excluded_pages=excluded_pages
-    )
-    windows = deduplicate_windows(raw_windows)
+    pattern_groups = {"__target__": patterns}
+    control_keys = []
+    for i, c_entity in enumerate(a.control_entities):
+        key = f"control:{i}"
+        control_keys.append((key, c_entity))
+        pattern_groups[key] = build_entity_patterns(tokenizer, c_entity)
 
-    # 2. Scan rarity-matched control entities (deduplicate shared control windows)
+    scanned = scan_pattern_groups(
+        a.data, pattern_groups, excluded_pages=excluded_pages
+    )
+    windows = deduplicate_windows(scanned["__target__"])
+
+    # 2. Deduplicate per-control windows and combined control pool
     control_by_entity_windows = {}
     control_raw = []
-    for c_entity in a.control_entities:
-        c_patterns = build_entity_patterns(tokenizer, c_entity)
-        c_raw = scan_entity_mentions(
-            a.data, c_patterns, excluded_pages=excluded_pages
-        )
+    for key, c_entity in control_keys:
+        c_raw = scanned[key]
         control_by_entity_windows[c_entity] = deduplicate_windows(c_raw)
         control_raw.extend(c_raw)
     control_windows = deduplicate_windows(control_raw)
@@ -640,15 +825,15 @@ def main():
             "documents": len({w["page_id"] for w in kept}),
         }
 
-    # 6. Statistical significance
+    # 6. Statistical significance (document-clustered bootstrap and permutation test)
     target_deltas = [r["mention_delta"] for r in target_results]
     control_deltas = [r["mention_delta"] for r in control_results]
     stats = compute_bootstrap_significance(
         target_deltas,
         control_deltas,
         seed=a.seed,
-        target_documents=len(target_articles),
-        control_documents=len(control_articles),
+        target_page_ids=[r["page_id"] for r in target_results],
+        control_page_ids=[r["page_id"] for r in control_results],
     )
 
     # 7. Generate filter specification
