@@ -26,9 +26,11 @@ from export_common import discard, publish, refuse_existing, temp_path  # noqa: 
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--run", required=True)
-    p.add_argument("--model", default="conversation", choices=["base", "conversation"])
-    p.add_argument("--out", required=True, help="new destination file (its parent directory must exist)")
+    p.add_argument("--run", required=True, help="run directory with the released model .pt files")
+    p.add_argument("--model", default="conversation", choices=["base", "conversation"],
+                   help="model to export (default: conversation)")
+    p.add_argument("--out", required=True,
+                   help="destination file; never replaced, and its directory must support hard links")
     a = p.parse_args()
     source = Path(a.run) / f"{a.model}-model.pt"
     if not source.is_file():
