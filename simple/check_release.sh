@@ -19,22 +19,57 @@ CODE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 mkdir -p "$WORK"; WORK=$(cd "$WORK" && pwd)
 fail() { echo "OVL release check FAIL: $*" >&2; exit 1; }
 
+venv_python() {
+  if [ -x "$1/bin/python" ]; then
+    printf '%s\n' "$1/bin/python"
+  elif [ -x "$1/Scripts/python.exe" ]; then
+    printf '%s\n' "$1/Scripts/python.exe"
+  fi
+}
+
 command -v openssl >/dev/null || fail "openssl not found; it checks the record's timestamps"
 if [ -n "${OVL_PYTHON:-}" ]; then
   PY=$OVL_PYTHON
 else
   BASE=$(command -v python3 || command -v python) || fail "Python 3.12 or newer not found"
   "$BASE" -c 'import sys; sys.exit(sys.version_info < (3, 12))' || fail "needs Python 3.12 or newer, found $("$BASE" -V)"
-  if [ ! -x "$WORK/venv/bin/python" ]; then
+  PY=$(venv_python "$WORK/venv")
+  # The marker is written last, so an install that stopped halfway is redone, not skipped.
+  if [ -z "$PY" ] || [ ! -f "$WORK/venv/.ovl-installed" ]; then
     echo "== Python environment in $WORK/venv"
+    rm -f "$WORK/venv/.ovl-installed"
     "$BASE" -m venv "$WORK/venv"
-    "$WORK/venv/bin/python" -m pip install -q --upgrade pip
+    PY=$(venv_python "$WORK/venv")
+    [ -n "$PY" ] || fail "venv created in $WORK/venv, but no Python interpreter was found"
+    "$PY" -m pip install -q --upgrade pip
     # On Linux the default PyTorch download includes CUDA (several GB); this check needs only the CPU.
     [ "$(uname -s)" = Linux ] && TORCH_INDEX=(--index-url https://download.pytorch.org/whl/cpu) || TORCH_INDEX=()
-    "$WORK/venv/bin/python" -m pip install -q "${TORCH_INDEX[@]}" torch
-    "$WORK/venv/bin/python" -m pip install -q numpy huggingface_hub
+    # macOS has bash 3.2, where "${TORCH_INDEX[@]}" alone is an unbound variable when the array is empty.
+    "$PY" -m pip install -q ${TORCH_INDEX[@]+"${TORCH_INDEX[@]}"} torch
+    "$PY" -m pip install -q numpy huggingface_hub
+    touch "$WORK/venv/.ovl-installed"
   fi
-  PY=$WORK/venv/bin/python
+fi
+# python.org's Python on macOS has no CA certificates until its "Install Certificates" step is run, and
+# verify downloads the FreeTSA certificates over https. Use the system's bundle when Python finds none.
+# The default file or directory may exist and hold no certificate, so try to load one. In a directory
+# OpenSSL finds a certificate only by its subject hash, in a file such as 01234567.0.
+if [ -z "${SSL_CERT_FILE:-}${SSL_CERT_DIR:-}" ] && [ -f /etc/ssl/cert.pem ] && "$PY" -c 'import ssl, subprocess, sys
+from pathlib import Path
+def usable(path):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    try:
+        context.load_verify_locations(path)
+    except OSError:
+        return False
+    return context.cert_store_stats()["x509_ca"] > 0
+def named_by_hash(path):
+    r = subprocess.run(["openssl", "x509", "-noout", "-hash", "-in", path], capture_output=True, text=True)
+    return r.stdout.strip() == path.stem
+p = ssl.get_default_verify_paths()
+sys.exit(bool(p.cafile and usable(p.cafile)) or
+         any(usable(f) and named_by_hash(f) for f in Path(p.capath or "/nonexistent").glob("[0-9a-f]*.0")))'; then
+  export SSL_CERT_FILE=/etc/ssl/cert.pem
 fi
 
 echo "== Downloading $RUN_PATH (without checkpoints)"
