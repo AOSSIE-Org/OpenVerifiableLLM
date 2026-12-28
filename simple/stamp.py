@@ -10,6 +10,7 @@ Stamping runs in a background thread and never touches the training state.
 """
 import argparse
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -170,7 +171,7 @@ def check(run, chain):
     with tempfile.TemporaryDirectory() as d:
         try:
             certs = freetsa_certs(d)
-        except OSError as e:
+        except (OSError, http.client.HTTPException) as e:
             print(f"could not download the FreeTSA certificates ({e})", file=sys.stderr)
             return False
         ok = True

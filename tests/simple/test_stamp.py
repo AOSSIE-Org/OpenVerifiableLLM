@@ -1,5 +1,6 @@
 """Unit tests for simple/stamp.py."""
 import contextlib
+import http.client
 import io
 import json
 from pathlib import Path
@@ -82,6 +83,22 @@ class StampCheckTests(unittest.TestCase):
         self.assertEqual(err, "")
         for name in stamp.TSA:
             self.assertIn(f"entry 0 {name}: OK", out)
+
+    def test_check_fails_when_one_timestamp_is_rejected(self):
+        with mock.patch.object(stamp, "freetsa_certs", return_value=("ca", "tsa")), \
+             mock.patch.object(stamp, "verify_reply",
+                               side_effect=[(True, "Oct 20 14:38:43 2026 GMT"), (False, "bad stamp")]):
+            ok, out, err = self._run_check()
+        self.assertFalse(ok)
+        self.assertEqual(err, "")
+        self.assertIn("entry 0 freetsa: OK", out)
+        self.assertIn("entry 0 digicert: FAIL bad stamp", out)
+
+    def test_check_fails_when_freetsa_certs_raises_incomplete_read(self):
+        with mock.patch.object(stamp, "freetsa_certs", side_effect=http.client.IncompleteRead(b"partial")):
+            ok, out, err = self._run_check()
+        self.assertFalse(ok)
+        self.assertIn("could not download the FreeTSA certificates", err)
 
     def test_check_fails_when_freetsa_certs_raises_oserror(self):
         with mock.patch.object(stamp, "freetsa_certs", side_effect=OSError("disk error")):
