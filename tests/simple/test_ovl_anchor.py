@@ -70,7 +70,11 @@ class AnchorHead(unittest.TestCase):
 
     def test_full_chain_matches_anchor(self):
         self.write(self.chain)
-        self.assertIn("chain head MATCH (5 entries)", self.verify_ok(args(self.run)))
+        out = self.verify_ok(args(self.run))
+        self.assertIn("chain head MATCH (5 entries)", out)
+        self.assertNotIn("release matches", out)
+        self.assertIn("No training was recomputed", out)
+        self.assertEqual(out.splitlines()[-1], "verify PASS: 1 checks; 0 of 4 segments")
 
     def test_truncated_chain_fails(self):
         self.write(self.chain[:3])  # links are intact, only the tail is missing
@@ -106,7 +110,7 @@ class AnchorHead(unittest.TestCase):
             ovl.cmd_verify(a)  # a passing check must not exit
         self.assertIn("WARNING: --no-anchor", out.getvalue())
         self.assertNotIn("chain head MATCH", out.getvalue())
-        self.assertIn("verify PASS", out.getvalue())
+        self.assertEqual(out.getvalue().splitlines()[-1], "verify PASS: 1 checks; 0 of 2 segments")
         record = json.loads((self.run / "local-verifications.jsonl").read_text().splitlines()[-1])
         self.assertEqual(record["result"], "PASS")
 

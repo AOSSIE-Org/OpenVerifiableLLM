@@ -35,7 +35,7 @@ npm run dev             # development server at http://localhost:5173
 npm run typecheck       # TypeScript
 npm test                # unit, validator and copy tests
 npm run validate        # validate the committed snapshot only
-npm run build           # validate the snapshot, then build to dist/
+npm run build           # validate the snapshot, build bundle and prerender to static HTML
 npm run preview         # serve the production build
 npm run fetch-evidence  # rebuild the snapshot from the pinned sources (downloads the release assets)
 ```
@@ -53,7 +53,7 @@ npm run e2e             # PW_CHANNEL=chrome uses an installed Chrome instead
 ```
 frontend/
 ├── public/
-│   ├── brand/       # Segment check SVGs (logo-dark, logo-light, favicon, app-icon, aossie-logo)
+│   ├── brand/       # Official logo (logo.svg, favicon.svg, app-icon.svg) and proposal/ directory
 │   └── data/        # evidence.json (pinned data committed for offline validation)
 ├── scripts/
 │   └── fetch-evidence.mjs  # Manual script to fetch and assemble snapshot from Hugging Face
