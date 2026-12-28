@@ -80,7 +80,7 @@ it mostly changes other layers.
 | [`model.py`](model.py), [`data.py`](data.py) | The GPT model, and the token ids, batch layout and seeding shared with the data preparation (copied unchanged from commit `3f882ad`) |
 | [`stamp.py`](stamp.py) | RFC 3161 timestamps (FreeTSA and DigiCert) for each chain entry while training runs; `--check` verifies them. `OVL_TIMESTAMP=0` turns stamping off. `OVL_OPENSSL` points verification at a specific openssl binary; on macOS use Homebrew `openssl@3`, because the system LibreSSL cannot verify the DigiCert chain |
 | [`check_release.sh`](check_release.sh) | The laptop check in one command: a CPU-only Python environment, the release without its checkpoints, the hash list, then `ovl.py verify` |
-| [`verify_segment.sh`](verify_segment.sh) | Downloads the release's data, record and the needed checkpoints, then checks `K` random segments that train plus every segment without a training update (or `SEGMENTS="7 8"`) |
+| [`verify_segment.sh`](verify_segment.sh) | Downloads the release's data, record and the needed checkpoints, then checks up to `K` random segments that train plus every segment without a training update, starting at the segment that ends at the last fork entry on a fork run (or `SEGMENTS="7 8"`) |
 | [`segments.py`](segments.py) | Which segments run training updates, and the random pick that `verify --random` and `verify_segment.sh` share |
 | [`checker_pod.sh`](checker_pod.sh) | One-click check for a fresh RTX 5090 pod: fetches the release code at a pinned revision, runs `verify_segment.sh`, prints one result line to share |
 | [`checker_template.md`](checker_template.md) | The description and start command of the public RunPod template |

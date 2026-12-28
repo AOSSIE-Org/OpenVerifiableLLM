@@ -145,8 +145,8 @@ segs = [c for c in r.get("checks", []) if "segment" in c]
 result = "PASS" if verify_rc == 0 and r.get("result") == "PASS" and segs and anchored and stamped else "FAIL"
 torch_ver = r.get("environment", {}).get("torch", "unknown")
 
-# Name the segments that train apart from those without an update (end entry has the same
-# global_step: a transition or a fork entry), so a reader can count the training segments
+# Name the segments that train (end entry has a later global_step) apart from those without an
+# update (a transition or a fork entry), so a reader can count the training segments
 # replayed. Same rule as simple/segments.py, read from the chain because the release's own
 # code may predate it; a segment whose steps can't be read counts as one that trains.
 def step(i):
@@ -155,7 +155,8 @@ def step(i):
     return value if type(value) is int else None
 
 def still(k):
-    return step(k) is not None and step(k) == step(k + 1)
+    a, b = step(k), step(k + 1)
+    return a is not None and b is not None and b <= a
 
 def part(label, cs):
     return f"{label}{'s' if len(cs) > 1 else ''} " + ", ".join(

@@ -1034,7 +1034,7 @@ def main():
     v.add_argument("--run", required=True, help="the run directory: chain.jsonl, anchor.json, models")
     v.add_argument("--data", help="the prepared data directory; needed to recompute segments")
     v.add_argument("--segment", type=int, nargs="*", help="recompute these segments (k means boundary k to k+1)")
-    v.add_argument("--random", type=int, default=None, help="also recompute this many randomly chosen segments that train, plus every segment without a training update")
+    v.add_argument("--random", type=int, default=None, help="also recompute up to this many randomly chosen segments that train, plus every segment without a training update; on a fork run both start at the segment that ends at the last fork entry")
     v.add_argument("--all", action="store_true", help="recompute every segment")
     v.add_argument("--weights", help="check that this model file (.pt or .safetensors) is in the record")
     anchored = v.add_mutually_exclusive_group()

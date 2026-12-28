@@ -195,7 +195,13 @@ class CheckerPodTests(unittest.TestCase):
 
     def test_result_line_names_training_and_no_update_segments(self):
         # Entries 1 -> 2 keep the same global_step (a transition), like segments 31, 33 and 35 of the release.
-        steps = [0, 10, 10, 20]
+        self._check_result_line([0, 10, 10, 20])
+
+    def test_step_going_down_is_named_as_no_update(self):
+        # Only a later step trains, as in simple/segments.py.
+        self._check_result_line([0, 10, 5, 20])
+
+    def _check_result_line(self, steps):
         chain, prev = [], None
         for i, step in enumerate(steps):
             e = {"index": i, "kind": "progress", "control": {"global_step": step}, "state": f"{i:064x}",

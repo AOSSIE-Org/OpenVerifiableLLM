@@ -41,6 +41,12 @@ class UpdateSegmentsTests(unittest.TestCase):
         training, still = segments.update_segments(chain_with_steps(steps))
         self.assertEqual((len(training), still), (34, [31, 33, 35]))
 
+    def test_step_going_down_is_replayed_every_time(self):
+        # Only a later step trains; one that goes down is put with the segments always replayed.
+        self.assertEqual(segments.update_segments(chain_with_steps([0, 10, 5, 7])), ([0, 2], [1]))
+        with mock.patch.object(segments.secrets, "randbelow", return_value=0):
+            self.assertEqual(segments.random_segments(chain_with_steps([0, 10, 5, 7]), 1), [0, 1])
+
     def test_unreadable_steps_count_as_training(self):
         chain = [{"index": 0}, {"index": 1, "control": {}}, {"index": 2, "control": {"global_step": True}},
                  {"index": 3, "control": {"global_step": 5}}, {"index": 4, "control": {"global_step": 5.0}}]
@@ -79,12 +85,12 @@ class VerifySelectionTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def verify(self, random_count, segment=None, picks=(0,)):
+    def verify(self, random_count, segment=None, picks=(0,), bad=(3,), init_ok=False, codes=None):
         seen, reports = [], []
 
         def fake_verify(data, run, chain, k):
             seen.append(k)
-            return k != 3  # segment 3 (a transition) mismatches, to see it reported
+            return k not in bad  # by default segment 3 (a transition) mismatches, to see it reported
 
         a = argparse.Namespace(run=str(self.run), data=str(self.run / "data"), weights=None, segment=segment,
                                random=random_count, all=False, anchor=None, no_anchor=True)
@@ -96,15 +102,20 @@ class VerifySelectionTests(unittest.TestCase):
                 mock.patch.object(ovl, "check_anchor", return_value=None), \
                 mock.patch.object(ovl, "fresh", return_value=(mock.MagicMock(), mock.MagicMock())), \
                 mock.patch.object(ovl, "model_digest", return_value="m"), \
-                mock.patch.object(ovl, "state_digest", return_value="s"), \
+                mock.patch.object(ovl, "state_digest", return_value=f"{0:064x}" if init_ok else "s"), \
+                mock.patch.object(ovl, "initial_control", return_value={"global_step": RELEASE_TAIL_STEPS[0]}
+                                  if init_ok else {}), \
                 mock.patch.object(ovl, "verify_segment", side_effect=fake_verify), \
                 mock.patch.object(ovl, "_write_verification_report", side_effect=lambda run, chain, r: reports.append(r)), \
                 mock.patch.object(segments.secrets, "randbelow", side_effect=lambda n: next(draws) % n), \
                 redirect_stdout(out):
             try:
                 ovl.cmd_verify(a)
-            except SystemExit:
-                pass  # these fake entries don't match the initialization, so the result is FAIL
+                code = 0
+            except SystemExit as exit_:
+                code = exit_.code  # without init_ok the fake entries don't match the initialization
+        if codes is not None:
+            codes.append(code)
         return seen, reports[-1], out.getvalue()
 
     def test_random_pick_is_a_training_segment_and_still_segments_are_added(self):
@@ -127,6 +138,18 @@ class VerifySelectionTests(unittest.TestCase):
         self.assertEqual([(c["segment"][0], c["updates"]) for c in checks],
                          [(1, False), (3, False), (4, True), (5, False)])
         self.assertIn("training segment 4 MATCH; no-update segments 1 MATCH, 3 MISMATCH, 5 MATCH", out)
+
+    def test_all_match_passes_with_exit_code_0(self):
+        codes = []
+        _, report, out = self.verify(1, picks=(2,), bad=(), init_ok=True, codes=codes)
+        self.assertEqual((report["result"], codes), ("PASS", [0]))
+        self.assertIn("initialization: MATCH", out)
+
+    def test_no_update_mismatch_fails_with_exit_code_1(self):
+        codes = []
+        _, report, out = self.verify(1, picks=(2,), bad=(3,), init_ok=True, codes=codes)
+        self.assertEqual((report["result"], codes), ("FAIL", [1]))
+        self.assertIn("no-update segments 1 MATCH, 3 MISMATCH, 5 MATCH", out)
 
     def test_summary_without_still_segments(self):
         self.assertEqual(ovl.segment_summary([{"segment": [0, 1], "match": True},

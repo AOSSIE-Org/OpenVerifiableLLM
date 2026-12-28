@@ -1,11 +1,13 @@
 """Which segments of a training record run training updates.
 
-Segment k replays chain entry k to entry k + 1. A segment whose end entry has the same
-control.global_step as its start (a phase or epoch transition, or a fork entry) runs no update:
-it only replaces the optimizer or records a control change, and replays in about a second. A
-random check spends its pick on a segment that trains and replays the others as well, so a
-change at a transition is still caught by every check. A segment whose step counts can't be
-read counts as one that trains, so a record without them is checked as before.
+Segment k replays chain entry k to entry k + 1. It trains only when its end entry has a later
+control.global_step than its start. One whose step stays the same (a phase or epoch transition,
+or a fork entry) runs no update: it only replaces the optimizer or records a control change, and
+replays in about a second. A step that goes down never happens in an honest record, so that
+segment is put with the ones replayed on every check rather than left to chance. A random check
+spends its picks on segments that train and replays the others as well, so a change at a
+transition is still caught by every check. A segment whose step counts can't be read counts as
+one that trains, so a record without them is checked as before.
 
 A fork's run publishes checkpoints only from its fork point on, so random checks of a fork stay
 at or after the segment that ends at its fork entry (#515).
@@ -26,7 +28,7 @@ def update_segments(chain):
     training, still = [], []
     for k in range(len(chain) - 1):
         a, b = _step(chain[k]), _step(chain[k + 1])
-        (still if a is not None and a == b else training).append(k)
+        (training if a is None or b is None or b > a else still).append(k)
     return training, still
 
 
