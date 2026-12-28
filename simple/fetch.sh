@@ -3,23 +3,25 @@
 # stalls at a few MB/s on the 7-14 GB streams). Files already complete are skipped.
 # Set REV to a dataset commit to check a fixed release instead of the moving `main` branch.
 # Release files are downloaded again when REV differs from the revision they came from.
+# A release file with no recorded revision could be from any, so it is downloaded again.
 # prepared/, raw/ and source-commitments/ are named by their content ID, so they are reused.
+# Writing a prepared/ file removes .verified, so check_prep hashes that folder again.
 REPO=AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence
 command -v aria2c >/dev/null || { apt-get update -qq && apt-get install -y -qq aria2; } >/dev/null
 fetch() {
-  local f rev=${REV:-main} have
+  local f rev=${REV:-main} have id
   for f in "$@"; do
     case $f in
       prepared/*|raw/*|source-commitments/*) ;;
       *)
-        # A file without a marker was downloaded before markers existed; treat it as `main`.
-        have=main
+        have=
         [ -f "$WORK/hf/$f.rev" ] && have=$(cat "$WORK/hf/$f.rev")
         if [ "$have" != "$rev" ]; then rm -f "$WORK/hf/$f" "$WORK/hf/$f.aria2"; fi
         mkdir -p "$WORK/hf/$(dirname "$f")"
         echo "$rev" > "$WORK/hf/$f.rev" ;;
     esac
     if [ -f "$WORK/hf/$f" ] && [ ! -f "$WORK/hf/$f.aria2" ]; then continue; fi
+    case $f in prepared/*) id=${f#prepared/}; rm -f "$WORK/hf/prepared/${id%%/*}/.verified" ;; esac
     aria2c -q -x16 -s16 -k64M --max-tries=0 --retry-wait=3 --file-allocation=none \
       -d "$WORK/hf/$(dirname "$f")" -o "$(basename "$f")" \
       "https://huggingface.co/datasets/$REPO/resolve/$rev/$f"
