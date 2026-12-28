@@ -10,6 +10,7 @@ Stamping runs in a background thread and never touches the training state.
 """
 import argparse
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -168,7 +169,11 @@ def reply_imprint(path):
 
 def check(run, chain):
     with tempfile.TemporaryDirectory() as d:
-        certs = freetsa_certs(d)
+        try:
+            certs = freetsa_certs(d)
+        except (OSError, http.client.HTTPException) as e:
+            print(f"could not download the FreeTSA certificates ({e})", file=sys.stderr)
+            return False
         ok = True
         for e in chain:
             for name in TSA:
@@ -176,7 +181,14 @@ def check(run, chain):
                 if not path.exists():
                     print(f"entry {e['index']} {name}: missing"); ok = False
                     continue
-                good, when = verify_reply(path, name, ["-digest", entry_hash(e)], certs)
+                try:
+                    good, when = verify_reply(path, name, ["-digest", entry_hash(e)], certs)
+                except FileNotFoundError:
+                    print(f"openssl not found ({openssl()}); it is needed to check the timestamps", file=sys.stderr)
+                    return False
+                except OSError as err:
+                    print(f"could not run openssl ({openssl()}): {err}; check OVL_OPENSSL", file=sys.stderr)
+                    return False
                 ok &= good
                 print(f"entry {e['index']} {name}: {'OK' if good else 'FAIL'} {when}")
     return ok
