@@ -177,6 +177,40 @@ class ChatCommandTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             ovl.cmd_chat(a)
 
+    def test_interactive_chat_handles_multiple_turns_and_exit(self):
+        a = argparse.Namespace(
+            run=str(self.run), tokenizer=str(self.tok_path), prompt=None,
+            interactive=True, model="conversation", tokens=1, temperature=0.0, seed=0,
+        )
+        vocab_size = ovl.RECIPE["model"]["vocab_size"]
+        controlled_logits = torch.zeros(1, 10, vocab_size)
+        controlled_logits[0, -1, 12] = 99.0
+
+        with mock.patch("builtins.input", side_effect=["   ", "Hello", "World", "/exit"]), \
+             mock.patch.object(ovl.TinyGPT, "forward", return_value=controlled_logits) as mock_fwd, \
+             mock.patch.object(Tokenizer, "decode", side_effect=["first", "second"]):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                ovl.cmd_chat(a)
+        self.assertEqual(mock_fwd.call_count, 2)
+        self.assertEqual(buf.getvalue().splitlines(), ["first", "second"])
+
+        with mock.patch("builtins.input", side_effect=["Hello", EOFError()]), \
+             mock.patch.object(ovl.TinyGPT, "forward", return_value=controlled_logits), \
+             mock.patch.object(Tokenizer, "decode", return_value="once"):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                ovl.cmd_chat(a)
+        self.assertEqual(buf.getvalue().splitlines(), ["once", ""])
+
+    def test_missing_prompt_requires_interactive_flag(self):
+        a = argparse.Namespace(
+            run=str(self.run), tokenizer=str(self.tok_path), prompt=None,
+            model="conversation", tokens=1, temperature=0.0, seed=0,
+        )
+        with self.assertRaisesRegex(SystemExit, "prompt is required unless --interactive is set"):
+            ovl.cmd_chat(a)
+
 
 if __name__ == "__main__":
     unittest.main()
