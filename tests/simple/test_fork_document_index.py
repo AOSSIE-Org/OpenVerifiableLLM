@@ -113,6 +113,13 @@ def test_missing_index_fails_cleanly_before_output(fork_case):
     reject_without_output(args, r"wikipedia/documents.jsonl")
 
 
+def test_deeply_nested_index_fails_cleanly_before_output(fork_case):
+    prep, _, args = fork_case
+    depth = 10_000
+    (prep / "wikipedia/documents.jsonl").write_bytes(b"[" * depth + b"0" + b"]" * depth + b"\n")
+    reject_without_output(args, r"^cannot read wikipedia/documents\.jsonl:")
+
+
 def test_selection_manifest_is_still_committed(fork_case, monkeypatch):
     prep, _, args = fork_case
     check = ovl.check_recipe_and_data

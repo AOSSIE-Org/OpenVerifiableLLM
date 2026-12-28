@@ -643,7 +643,7 @@ def cmd_fork(a):
                 if str(d["identity"][1]) in pages:
                     ranges.append([d["target_start"], d["targets"]])
                     docs.append(d["identity"])
-    except (OSError, KeyError, IndexError, TypeError, ValueError) as e:
+    except (OSError, KeyError, IndexError, TypeError, ValueError, RecursionError) as e:
         sys.exit(f"cannot read wikipedia/documents.jsonl: {e}")
     if digest.hexdigest() != expected:
         sys.exit("wikipedia/documents.jsonl sha256 mismatch against wikipedia/stream.json")
