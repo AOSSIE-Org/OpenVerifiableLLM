@@ -27,6 +27,15 @@ def file_hash(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def commit_manifest(prep, run):
+    chain = ovl.read_chain(run)
+    chain[0]["data"]["wikipedia"] = file_hash(prep / "wikipedia/stream.json")
+    for i in range(1, len(chain)):
+        chain[i]["previous"] = hashlib.sha256(json.dumps(chain[i - 1], sort_keys=True).encode()).hexdigest()
+    (run / "chain.jsonl").write_text("".join(json.dumps(e, sort_keys=True) + "\n" for e in chain))
+    return chain
+
+
 @pytest.fixture
 def fork_case(tmp_path, monkeypatch):
     monkeypatch.setenv("OVL_THREADS", "1")
@@ -143,19 +152,50 @@ def test_invalid_committed_index_metadata_is_rejected(fork_case, case):
                            "uppercase": entry["sha256"].upper()}[case]
     path.write_text(json.dumps(manifest))
     # This source commits to the malformed metadata, so the manifest commitment itself passes.
-    chain = ovl.read_chain(run)
-    chain[0]["data"]["wikipedia"] = file_hash(path)
-    for i in range(1, len(chain)):
-        chain[i]["previous"] = hashlib.sha256(json.dumps(chain[i - 1], sort_keys=True).encode()).hexdigest()
-    (run / "chain.jsonl").write_text("".join(json.dumps(e, sort_keys=True) + "\n" for e in chain))
+    chain = commit_manifest(prep, run)
     ovl.check_recipe_and_data(chain, prep)
-    reject_without_output(args, r"wikipedia/stream.json.*documents.jsonl")
+    if case in ("null", "malformed", "nonhex", "uppercase"):
+        reject_without_output(args, r"wikipedia/documents.jsonl sha256 mismatch")
+    else:
+        reject_without_output(args, r"wikipedia/stream.json.*documents.jsonl")
 
 
 def test_already_encountered_document_is_still_rejected(fork_case):
     _, _, args = fork_case
     args.at = 1
     reject_without_output(args, "page 101 was already trained")
+
+
+def test_index_mismatch_precedes_already_trained_decision(fork_case):
+    prep, _, args = fork_case
+    args.at = 1
+    index = prep / "wikipedia/documents.jsonl"
+    rows = [json.loads(line) for line in index.read_text().splitlines()]
+    rows[-1]["identity"][1] = "999"
+    index.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    reject_without_output(args, r"wikipedia/documents.jsonl sha256 mismatch")
+
+
+@pytest.mark.parametrize("size", [(1 << 24) - 1, 1 << 24, (1 << 24) + 1])
+def test_complete_row_size_matches_pinned_preparation(fork_case, size):
+    prep, run, args = fork_case
+    index = prep / "wikipedia/documents.jsonl"
+    rows = [json.loads(line) for line in index.read_text().splitlines()]
+    rows[0]["identity"].append("")
+    rows[0]["identity"][-1] = "a" * (size - len(json.dumps(rows[0]).encode()) - 1)
+    content = json.dumps(rows[0]).encode() + b"\n"
+    assert len(content) == size
+    index.write_bytes(content + json.dumps(rows[1]).encode() + b"\n")
+    path = prep / "wikipedia/stream.json"
+    manifest = json.loads(path.read_text())
+    manifest["files"][0]["sha256"] = file_hash(index)
+    path.write_text(json.dumps(manifest))
+    commit_manifest(prep, run)
+    if size > 1 << 24:
+        reject_without_output(args, "document index row exceeds 16 MiB")
+    else:
+        ovl.cmd_fork(args)
+        assert ovl.read_chain(args.out)[-1]["control"]["exclude"] == {"wikipedia": [[0, 4]]}
 
 
 def test_selection_uses_the_bytes_that_were_hashed(fork_case):
