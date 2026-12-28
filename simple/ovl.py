@@ -40,7 +40,6 @@ import json
 import math
 from pathlib import Path
 import queue
-import secrets
 import shutil
 import sys
 import tempfile
@@ -55,6 +54,7 @@ import torch.nn.functional as F
 from data import PAD, BOS, EOS, USER, ASSISTANT, OFFSET, _collate, stream_arrays, configure
 from model import TinyGPT
 import stamp
+from segments import random_segments, update_segments
 
 RECIPE = {"batch_size": 32, "boundary_every": 18080, "context": 512, "init": "normal-0.02-tied-v1",
           "seed": 1234, "weight_decay": "0.01", "conversation_epochs": 3,
@@ -707,6 +707,17 @@ def verify_segment(data, run, chain, k):
     return ok
 
 
+def segment_summary(checks):
+    """One line naming the segments that train and those without an update, with each result."""
+    def part(label, cs):
+        return f"{label}{'s' if len(cs) > 1 else ''} " + ", ".join(
+            f"{c['segment'][0]} {'MATCH' if c['match'] else 'MISMATCH'}" for c in cs)
+    segs = [c for c in checks if "segment" in c]
+    groups = [("training segment", [c for c in segs if c.get("updates", True)]),
+              ("no-update segment", [c for c in segs if not c.get("updates", True)])]
+    return "; ".join(part(label, cs) for label, cs in groups if cs)
+
+
 def weights_verdict(chain, hit, ok):
     """Console message for a weights check: a match on a non-released entry is not 'not in the chain'."""
     if ok:
@@ -882,10 +893,15 @@ def cmd_verify(a):
         report["checks"].append({"initialization": ok})
         segments = range(len(chain) - 1) if a.all else list(a.segment or [])
         if random_count:
-            pool = [k for k in range(len(chain) - 1) if k not in segments]
-            segments = list(segments) + [pool.pop(secrets.randbelow(len(pool))) for _ in range(min(random_count, len(pool)))]
+            # Picks come from segments that train; every segment without an update is replayed too
+            # (simple/segments.py, shared with verify_segment.sh).
+            segments = random_segments(chain, random_count, segments)
+        training, _ = update_segments(chain)
         for k in sorted(segments):
-            report["checks"].append({"segment": [k, k + 1], "match": verify_segment(a.data, run, chain, k)})
+            report["checks"].append({"segment": [k, k + 1], "updates": k in training,
+                                     "match": verify_segment(a.data, run, chain, k)})
+        if segments:
+            print(segment_summary(report["checks"]), flush=True)
     report["result"] = "PASS" if report["checks"] and all(c.get("match", c.get("initialization")) for c in report["checks"]) else "FAIL"
     _write_verification_report(run, chain, report)
     if report["result"] != "PASS":
@@ -1018,7 +1034,7 @@ def main():
     v.add_argument("--run", required=True, help="the run directory: chain.jsonl, anchor.json, models")
     v.add_argument("--data", help="the prepared data directory; needed to recompute segments")
     v.add_argument("--segment", type=int, nargs="*", help="recompute these segments (k means boundary k to k+1)")
-    v.add_argument("--random", type=int, default=None, help="also recompute this many randomly chosen segments")
+    v.add_argument("--random", type=int, default=None, help="also recompute this many randomly chosen segments that train, plus every segment without a training update")
     v.add_argument("--all", action="store_true", help="recompute every segment")
     v.add_argument("--weights", help="check that this model file (.pt or .safetensors) is in the record")
     anchored = v.add_mutually_exclusive_group()

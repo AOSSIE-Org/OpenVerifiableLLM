@@ -120,6 +120,11 @@ K=3 bash simple/verify_segment.sh              # three random segments
 SEGMENTS="7 8" bash simple/verify_segment.sh   # chosen segments
 ```
 
+From a clone of this repository, a random check replays its random picks from the segments that
+train and also replays every segment without a training update (31, 33 and 35 in the release:
+about 850 MB more to download and a few seconds of GPU time). The release's `code/` folder, which
+the one-click template runs, picks from all 37.
+
 The script downloads the prepared data (hash-checked), the record and only the checkpoints it
 needs. It prints `segment k->k+1: MATCH` or `MISMATCH` for each segment, and appends the local
 result to `local-verifications.jsonl` (the published `verifications.jsonl` stays untouched).

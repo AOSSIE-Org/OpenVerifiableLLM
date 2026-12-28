@@ -191,7 +191,32 @@ class CheckerPodTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("anchor: DigiCert timestamp OK", out)
         self.assertIn("anchor: FreeTSA timestamp OK", out)
-        self.assertIn("OVL check PASS: segment 0 MATCH | anchor MATCH, timestamp OK", out)
+        self.assertIn("OVL check PASS: training segment 0 MATCH | anchor MATCH, timestamp OK", out)
+
+    def test_result_line_names_training_and_no_update_segments(self):
+        # Entries 1 -> 2 keep the same global_step (a transition), like segments 31, 33 and 35 of the release.
+        steps = [0, 10, 10, 20]
+        chain, prev = [], None
+        for i, step in enumerate(steps):
+            e = {"index": i, "kind": "progress", "control": {"global_step": step}, "state": f"{i:064x}",
+                 "model": "b" * 64, "previous": prev}
+            prev = hashlib.sha256(json.dumps(e, sort_keys=True).encode()).hexdigest()
+            chain.append(e)
+        (self.run_dir / "chain.jsonl").write_text("".join(json.dumps(e, sort_keys=True) + "\n" for e in chain),
+                                                  encoding="utf-8")
+        (self.pub_dir / "anchor.json").write_text(json.dumps({"chain_entries": len(chain), "chain_head_sha256": prev}),
+                                                  encoding="utf-8")
+        record = {**self.pass_record, "chain_head": chain[-1]["state"],
+                  "checks": [{"segment": [1, 2], "match": True}, {"segment": [2, 3], "match": True}]}
+        (self.run_dir / "local-verifications.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
+        code, out = self._exec_report(verify_rc=0, before_local=0, before_verif=0)
+        self.assertEqual(code, 0)
+        self.assertIn("OVL check PASS: training segment 2 MATCH; no-update segment 1 MATCH | anchor MATCH", out)
+
+        # The pod line groups segments by the same rule as simple/segments.py.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "simple"))
+        import segments
+        self.assertEqual(segments.update_segments(chain), ([0, 2], [1]))
 
     def _run_checker_pod_shell(self, stub_verify_body, pre_existing_records=1, pre_existing_verif=None):
         bash, extra_bin = _find_posix_bash()
@@ -351,7 +376,7 @@ exec "$REAL_PYTHON" "$@"
             verify_rc=0, before_local=before_local, before_verif=before_verif, digi_ok=True, free_ok=True
         )
         self.assertEqual(code, 1)
-        self.assertIn("OVL check FAIL: segment 1 MISMATCH", out)
+        self.assertIn("OVL check FAIL: training segment 1 MISMATCH", out)
         self.assertNotIn("segment 0", out)
 
         (self.run_dir / "local-verifications.jsonl").write_text(
@@ -369,7 +394,7 @@ exec "$REAL_PYTHON" "$@"
             verify_rc=0, before_local=before_local2, before_verif=before_verif2, digi_ok=True, free_ok=True
         )
         self.assertEqual(code_ok, 0)
-        self.assertIn("OVL check PASS: segment 2 MATCH", out_ok)
+        self.assertIn("OVL check PASS: training segment 2 MATCH", out_ok)
         self.assertNotIn("segment 0", out_ok)
 
     def test_shell_both_report_files_exist_only_verifications_grows(self):
@@ -381,7 +406,7 @@ exec "$REAL_PYTHON" "$@"
             pre_existing_verif=[self.pass_record],
         )
         self.assertEqual(res.returncode, 1)
-        self.assertIn("OVL check FAIL: segment 1 MISMATCH", res.stdout)
+        self.assertIn("OVL check FAIL: training segment 1 MISMATCH", res.stdout)
         self.assertNotIn("segment 0", res.stdout)
         self.assertNotIn("OVL check PASS", res.stdout)
 

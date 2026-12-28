@@ -144,8 +144,27 @@ stamp = "timestamp OK" if stamped else f"DigiCert {digi_msg}, FreeTSA {free_msg}
 segs = [c for c in r.get("checks", []) if "segment" in c]
 result = "PASS" if verify_rc == 0 and r.get("result") == "PASS" and segs and anchored and stamped else "FAIL"
 torch_ver = r.get("environment", {}).get("torch", "unknown")
+
+# Name the segments that train apart from those without an update (end entry has the same
+# global_step: a transition or a fork entry), so a reader can count the training segments
+# replayed. Same rule as simple/segments.py, read from the chain because the release's own
+# code may predate it; a segment whose steps can't be read counts as one that trains.
+def step(i):
+    control = chain[i].get("control") if 0 <= i < len(chain) and isinstance(chain[i], dict) else None
+    value = control.get("global_step") if isinstance(control, dict) else None
+    return value if type(value) is int else None
+
+def still(k):
+    return step(k) is not None and step(k) == step(k + 1)
+
+def part(label, cs):
+    return f"{label}{'s' if len(cs) > 1 else ''} " + ", ".join(
+        f"{c['segment'][0]} {'MATCH' if c['match'] else 'MISMATCH'}" for c in cs)
+
+groups = [("training segment", [c for c in segs if not still(c["segment"][0])]),
+          ("no-update segment", [c for c in segs if still(c["segment"][0])])]
 print("\n===== paste this line =====")
-print(f"OVL check {result}: " + ", ".join(f"segment {c['segment'][0]} {'MATCH' if c['match'] else 'MISMATCH'}" for c in segs)
+print(f"OVL check {result}: " + "; ".join(part(label, cs) for label, cs in groups if cs)
       + f" | anchor {'MATCH' if anchored else 'MISMATCH'}, {stamp} | {gpu} | torch {torch_ver}"
       + f" | final state {r['chain_head'][:12]} | release {rev[:8]} | {time.strftime('%Y-%m-%d', time.gmtime())}")
 print("============================\nDone. Terminate this pod now so it stops billing.")

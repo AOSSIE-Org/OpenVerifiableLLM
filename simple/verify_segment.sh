@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Check part of a published OpenVerifiableLLM training run on your own GPU (same GPU type
-# and software as recorded in chain.jsonl entry 0). Each run picks fresh random segments,
-# so many independent checkers together cover the whole run.
+# and software as recorded in chain.jsonl entry 0). Each run picks fresh random segments that
+# train, plus every segment without a training update (about a second each, after its
+# checkpoint download), so many independent checkers together cover the whole run.
 #   bash simple/verify_segment.sh                 # 1 random segment (~10-20 min)
 #   K=3 bash simple/verify_segment.sh             # 3 random segments
 #   SEGMENTS="7 8" bash simple/verify_segment.sh  # chosen segments
@@ -29,7 +30,7 @@ pip install --break-system-packages -q --require-hashes -r requirements/pod.lock
 fetch "$RUN_PATH/chain.jsonl"
 RUN=$WORK/hf/$RUN_PATH
 PICK=$(python - "$RUN/chain.jsonl" "${SEGMENTS:-}" "${K:-1}" <<'PY'
-import json, secrets, sys
+import json, sys
 chain_path, segs_raw, k_raw = sys.argv[1:]
 try:
     with open(chain_path, encoding="utf-8") as fh:
@@ -49,10 +50,12 @@ if segs_raw != "":
             chosen.append(idx)
     print(*sorted(chosen))
 else:
-    start = max([0] + [i - 1 for i, e in enumerate(entries) if e.get("kind") == "fork"])
-    pool = list(range(start, n))
-    k = min(int(k_raw), len(pool))
-    print(*sorted(pool.pop(secrets.randbelow(len(pool))) for _ in range(k)))
+    # Picks come from segments that train, at or after the last fork entry, and every segment
+    # without an update in that range is replayed too. The rule lives in simple/segments.py,
+    # which `ovl.py verify --random` also uses.
+    sys.path.insert(0, "simple")
+    from segments import random_segments
+    print(*random_segments(entries, int(k_raw)))
 PY
 )
 read -r -a PICK_ARR <<< "$PICK"

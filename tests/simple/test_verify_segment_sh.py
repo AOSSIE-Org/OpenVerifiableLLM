@@ -15,6 +15,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 VERIFY_SH = ROOT / "simple" / "verify_segment.sh"
+# The selector imports simple/segments.py; the script runs from the repository root, these tests may not.
+sys.path.insert(0, str(ROOT / "simple"))
 
 
 def _find_posix_bash():
@@ -168,6 +170,33 @@ exit 0
         rc_blank, msg_blank = _exec_block(self.selector, [str(self.chain_path), "0", "1"])
         self.assertNotEqual(rc_blank, 0)
         self.assertIn("could not be parsed", msg_blank)
+
+    def test_selector_draws_training_segments_and_adds_ones_without_an_update(self):
+        # Entries 1->2 and 3->4 keep the same global_step (a phase or epoch transition).
+        steps = [0, 10, 10, 20, 20, 30]
+        entries = [{"index": i, "control": {"global_step": s}} for i, s in enumerate(steps)]
+        self.chain_path.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+        seen = set()
+        for _ in range(40):
+            rc, out = _exec_block(self.selector, [str(self.chain_path), "", "1"])
+            self.assertEqual(rc, 0)
+            picked = [int(x) for x in out.split()]
+            self.assertEqual(picked, sorted(picked))
+            self.assertTrue({1, 3} <= set(picked))
+            drawn = set(picked) - {1, 3}
+            self.assertEqual(len(drawn), 1)
+            self.assertTrue(drawn <= {0, 2, 4})
+            seen |= drawn
+        self.assertEqual(seen, {0, 2, 4})
+
+        rc_all, out_all = _exec_block(self.selector, [str(self.chain_path), "", "9"])
+        self.assertEqual(rc_all, 0)
+        self.assertEqual(out_all.strip(), "0 1 2 3 4")
+
+        # Chosen segments are taken as given, including ones without an update.
+        rc_chosen, out_chosen = _exec_block(self.selector, [str(self.chain_path), "3", "1"])
+        self.assertEqual(rc_chosen, 0)
+        self.assertEqual(out_chosen.strip(), "3")
 
     def test_selector_rejects_out_of_range_and_short_chain(self):
         entries = [{"index": i} for i in range(3)]
