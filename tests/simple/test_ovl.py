@@ -50,6 +50,33 @@ def tiny_state(seed):
     return {"w": torch.randn(4, 4), "b": torch.randn(4)}
 
 
+class ChatSeedValidationTests(unittest.TestCase):
+    def chat_args(self, seed):
+        return argparse.Namespace(
+            temperature=0.8,
+            tokens=1,
+            seed=seed,
+            run="unused-run",
+            tokenizer="missing-tokenizer.json",
+        )
+
+    def test_rejects_seed_above_supported_range(self):
+        with self.assertRaisesRegex(SystemExit, "--seed must be between"):
+            ovl.cmd_chat(self.chat_args(1 << 64))
+
+    def test_rejects_seed_below_supported_range(self):
+        with self.assertRaisesRegex(SystemExit, "--seed must be between"):
+            ovl.cmd_chat(self.chat_args(-(1 << 63) - 1))
+
+    def test_accepts_minimum_supported_seed(self):
+        with self.assertRaisesRegex(SystemExit, "tokenizer .* not found"):
+            ovl.cmd_chat(self.chat_args(-(1 << 63)))
+
+    def test_accepts_maximum_supported_seed(self):
+        with self.assertRaisesRegex(SystemExit, "tokenizer .* not found"):
+            ovl.cmd_chat(self.chat_args((1 << 64) - 1))
+
+
 class ChainLinkTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -63,6 +90,18 @@ class ChainLinkTests(unittest.TestCase):
     def test_intact_chain_reads(self):
         write_chain(self.run, self.chain)
         self.assertEqual(ovl.read_chain(self.run), self.chain)
+
+    def test_non_integer_indexes_are_reported_with_their_line_number(self):
+        for bad in (0.0, False, True, "0"):
+            with self.subTest(index=bad):
+                chain = fake_chain([("initial", tiny_state(0)), ("progress", tiny_state(1))])
+                chain[0]["index"] = bad
+                write_chain(self.run, chain)
+                with self.assertRaisesRegex(
+                    SystemExit,
+                    r"chain\.jsonl: line 1 index must be an integer",
+                ):
+                    ovl.read_chain(self.run)
 
     def test_tampered_entry_breaks_the_next_link(self):
         self.chain[1]["state"] = "f" * 64
