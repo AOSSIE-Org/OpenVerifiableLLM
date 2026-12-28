@@ -166,6 +166,16 @@ class CheckLineTests(unittest.TestCase):
         }
         self.assertEqual(rec, expected)
 
+    def test_missing_anchor_blocks_append(self):
+        (self.run_dir / "anchor.json").unlink()
+        cmd = [sys.executable, str(ROOT / "simple" / "check_line.py"),
+               "--run", str(self.run_dir), "--line", self.sample_line,
+               "--checker", "audit-pod-1", "--append"]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("anchor.json", result.stderr)
+        self.assertFalse((self.run_dir / "reported-verifications.jsonl").exists())
+
     def test_cli_refuses_to_append_without_usable_release_or_timestamp_ok(self):
         for bad_line in (
             self.sample_line.replace("release 96dc282a", "release unknown"),

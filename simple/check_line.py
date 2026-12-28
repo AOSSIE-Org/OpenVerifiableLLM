@@ -131,17 +131,16 @@ def validate_check(parsed: dict, chain: list, anchor: dict = None) -> tuple[bool
     if not re.fullmatch(r"[0-9a-f]{7,40}", release):
         return False, f"Missing or unusable release identifier: {release!r}"
 
-    if anchor:
-        expected_entries = anchor.get("chain_entries")
-        if expected_entries is not None and len(chain) != expected_entries:
-            return False, f"Chain length {len(chain)} differs from anchor {expected_entries}"
+    if not isinstance(anchor, dict) or not anchor.get("chain_head_sha256"):
+        return False, "Missing anchor or chain head digest"
+    expected_entries = anchor.get("chain_entries")
+    if len(chain) != expected_entries:
+        return False, f"Chain length {len(chain)} differs from anchor {expected_entries}"
 
-        expected_head = anchor.get("chain_head_sha256")
-        if expected_head:
-            head_bytes = json.dumps(chain[-1], sort_keys=True).encode()
-            actual_head = hashlib.sha256(head_bytes).hexdigest()
-            if actual_head != expected_head:
-                return False, f"Chain head digest {actual_head} differs from anchor {expected_head}"
+    expected_head = anchor["chain_head_sha256"]
+    actual_head = hashlib.sha256(json.dumps(chain[-1], sort_keys=True).encode()).hexdigest()
+    if actual_head != expected_head:
+        return False, f"Chain head digest {actual_head} differs from anchor {expected_head}"
 
     return True, "OK"
 
@@ -182,7 +181,7 @@ def _dedup_key(rec: dict) -> tuple:
 
 def main():
     p = argparse.ArgumentParser(description="Parse and validate independent verification check lines")
-    p.add_argument("--run", required=True, help="Run directory containing chain.jsonl and optionally anchor.json")
+    p.add_argument("--run", required=True, help="Run directory containing chain.jsonl and anchor.json")
     p.add_argument("--line", help="Single OVL check line to parse and validate")
     p.add_argument("--file", help="Path to text file containing OVL check lines")
     p.add_argument("--checker", help="Checker name to emit reported-line record")
@@ -194,15 +193,13 @@ def main():
     chain = read_chain(run)
     total_segments = len(chain) - 1
 
-    anchor = None
     anchor_file = run / "anchor.json"
-    if anchor_file.is_file():
-        try:
-            anchor = json.loads(anchor_file.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as err:
-            sys.exit(f"{anchor_file} is invalid: {err}")
-        if not isinstance(anchor, dict):
-            sys.exit(f"{anchor_file} is invalid: expected a JSON object")
+    try:
+        anchor = json.loads(anchor_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as err:
+        sys.exit(f"Cannot read {anchor_file}: {err}")
+    if not isinstance(anchor, dict):
+        sys.exit(f"{anchor_file} is invalid: expected a JSON object")
 
     lines = []
     if a.line:
