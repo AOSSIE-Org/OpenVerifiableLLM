@@ -1,8 +1,8 @@
 """Per-article membership proofs against OpenVerifiableLLM chain.jsonl.
 
 Given a Wikipedia article page ID, proves which training segment
-trained on it, or proves that an exclusion fork never saw it, tied to the
-cryptographic chain commitments.
+trained on it, or proves that an exclusion fork never saw it (or skipped part
+of it), tied to the cryptographic chain commitments.
 
 Usage:
     python simple/proof.py --data PREP --run RUN --article 12 > proof-12.json
@@ -117,6 +117,19 @@ def _require_int_field(doc, field):
     return val
 
 
+def _inside(start, end, ranges):
+    """The parts of [start, end) that lie in some [s, s + n) of ranges, merged and in order."""
+    parts = []
+    for s, n in sorted(ranges):
+        a, b = max(start, s), min(end, s + n)
+        if a < b:
+            if parts and a <= parts[-1][1]:
+                parts[-1][1] = max(parts[-1][1], b)
+            else:
+                parts.append([a, b])
+    return parts
+
+
 def build_membership_proof(doc, chain, data_bound, data_hash, verify_flags=""):
     target_start = _require_int_field(doc, "target_start")
     target_count = _require_int_field(doc, "targets")
@@ -136,19 +149,17 @@ def build_membership_proof(doc, chain, data_bound, data_hash, verify_flags=""):
 
     # Find the Wikipedia phase boundaries
     segments = []
-    is_excluded = False
-    exclusion_detail = None
+    touching = []  # recorded exclusion ranges [start, count] that cover some of the article
+    first_at = None  # (index, state) of the first entry that records one of them
 
     # Scan every entry for exclusions (including if the fork entry is the last entry)
     for k, entry in enumerate(chain):
         control = entry.get("control", {})
         exclude_ranges = control.get("exclude", {}).get("wikipedia", [])
         for ex_start, ex_len in exclude_ranges:
-            if (
-                not is_excluded
-                and ex_start <= target_start
-                and (ex_start + ex_len) >= target_end
-            ):
+            covers = ex_start <= target_start and (ex_start + ex_len) >= target_end
+            overlaps = ex_start < target_end and target_start < ex_start + ex_len
+            if [ex_start, ex_len] not in touching and (covers or overlaps):
                 # An exclusion only shows the run never saw the article if it was in force
                 # before the run reached it. `fork` refuses a document trained before the
                 # fork and `verify` checks every excluded range starts at or after the fork
@@ -188,12 +199,26 @@ def build_membership_proof(doc, chain, data_bound, data_hash, verify_flags=""):
                             f"already reached cursor {reached}, so the run had trained on "
                             "part of the article before the exclusion"
                         )
-                is_excluded = True
-                exclusion_detail = {
-                    "at_boundary": k,
-                    "excluded_range": [ex_start, ex_start + ex_len],
-                    "fork_entry_state": entry.get("state"),
-                }
+                touching.append([ex_start, ex_len])
+                if first_at is None:
+                    first_at = (k, entry.get("state"))
+
+    # One range can exclude the whole document, or several can together. Ranges from
+    # `fork --exclude-ranges` can also skip only part of it: that is "partly_excluded".
+    excluded_targets = _inside(target_start, target_end, touching)
+    covered_by_one = next(
+        ([s, s + n] for s, n in touching if s <= target_start and s + n >= target_end), None
+    )
+    is_excluded = covered_by_one is not None or excluded_targets == [[target_start, target_end]]
+    exclusion_detail = None
+    if touching:
+        exclusion_detail = {"at_boundary": first_at[0]}
+        if covered_by_one is not None:
+            exclusion_detail["excluded_range"] = covered_by_one
+        else:
+            exclusion_detail["excluded_ranges"] = [[s, s + n] for s, n in sorted(touching)]
+            exclusion_detail["excluded_targets"] = excluded_targets
+        exclusion_detail["fork_entry_state"] = first_at[1]
 
     for k in range(len(chain) - 1):
         c_k = chain[k].get("control", {})
@@ -209,6 +234,10 @@ def build_membership_proof(doc, chain, data_bound, data_hash, verify_flags=""):
         overlap_start = max(target_start, cur_start)
         overlap_end = min(target_end, cur_end)
         if overlap_start < overlap_end:
+            # Targets in a range excluded at entry k were skipped in this segment, not trained.
+            skipped = _inside(overlap_start, overlap_end, c_k.get("exclude", {}).get("wikipedia", []))
+            if skipped == [[overlap_start, overlap_end]]:
+                continue
             segments.append(
                 {
                     "segment": k,
@@ -221,8 +250,15 @@ def build_membership_proof(doc, chain, data_bound, data_hash, verify_flags=""):
                     "verify_cmd": f"python simple/ovl.py verify --data PREP --run RUN --segment {k}{verify_flags}",
                 }
             )
+            if skipped:
+                segments[-1]["excluded_targets"] = skipped
 
-    status = "excluded" if is_excluded else ("trained" if segments else "unreached")
+    if is_excluded:
+        status = "excluded"
+    elif excluded_targets:
+        status = "partly_excluded"
+    else:
+        status = "trained" if segments else "unreached"
 
     proof = {
         "article": {
@@ -245,7 +281,7 @@ def build_membership_proof(doc, chain, data_bound, data_hash, verify_flags=""):
         "segment_details": [] if is_excluded else segments,
     }
 
-    if is_excluded:
+    if exclusion_detail:
         proof["exclusion_proof"] = exclusion_detail
 
     return proof

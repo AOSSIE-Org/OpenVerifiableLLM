@@ -442,6 +442,54 @@ class TestMembershipProof(unittest.TestCase):
         self.assertEqual(proof["membership_status"], "excluded")
         self.assertEqual(proof["exclusion_proof"]["at_boundary"], 1)
 
+    def fork_with_ranges(self, ranges):
+        """A fork at the start of article 9999 that excludes these [start, count] ranges, then one more segment."""
+        control = {"phase": "wikipedia", "cursor": 274560000, "exclude": {"wikipedia": ranges}}
+        return [
+            self.chain[0],
+            {"index": 1, "kind": "fork", "control": control, "state": "state_fork", "previous": "prev_hash_1"},
+            {"index": 2, "kind": "progress", "control": {**control, "cursor": 547313827},
+             "state": "state_progress", "previous": "prev_hash_2"},
+        ]
+
+    def test_membership_ranges_that_together_cover_the_article_exclude_it(self):
+        doc = mp.find_article(self.data_dir, "9999")  # targets [274560000, 274562000)
+        chain = self.fork_with_ranges([[274560000, 1000], [274561000, 1000]])
+        proof = mp.build_membership_proof(doc, chain, True, self.stream_hash)
+        self.assertEqual(proof["membership_status"], "excluded")
+        self.assertEqual(proof["segments"], [])
+        self.assertEqual(proof["exclusion_proof"]["at_boundary"], 1)
+        self.assertEqual(proof["exclusion_proof"]["excluded_ranges"],
+                         [[274560000, 274561000], [274561000, 274562000]])
+
+    def test_membership_partly_excluded_article_lists_the_skipped_targets(self):
+        doc = mp.find_article(self.data_dir, "9999")
+        proof = mp.build_membership_proof(doc, self.fork_with_ranges([[274561000, 500]]), True, self.stream_hash)
+        self.assertEqual(proof["membership_status"], "partly_excluded")
+        self.assertEqual(proof["exclusion_proof"]["at_boundary"], 1)
+        self.assertEqual(proof["exclusion_proof"]["excluded_targets"], [[274561000, 274561500]])
+        self.assertEqual(proof["segments"], [1])
+        self.assertEqual(proof["segment_details"][0]["article_overlap_targets"], [274560000, 274562000])
+        self.assertEqual(proof["segment_details"][0]["excluded_targets"], [[274561000, 274561500]])
+
+    def test_membership_a_segment_that_only_skipped_the_article_is_not_listed(self):
+        # Segment 0 trains the start of article 9999. A fork at boundary 1 excludes the rest,
+        # so the fork's segment 2 only skips the article's targets and must not be listed.
+        doc = mp.find_article(self.data_dir, "9999")
+        control = {"phase": "wikipedia", "cursor": 274561003, "exclude": {"wikipedia": [[274561003, 997]]}}
+        chain = self.chain[:2] + [
+            {"index": 2, "kind": "fork", "control": control, "state": "state_fork", "previous": "prev_hash_2"},
+            {"index": 3, "kind": "progress", "control": {**control, "cursor": 547313827},
+             "state": "state_progress", "previous": "prev_hash_3"},
+        ]
+        proof = mp.build_membership_proof(doc, chain, True, self.stream_hash)
+        self.assertEqual(proof["membership_status"], "partly_excluded")
+        self.assertEqual(proof["segments"], [0])
+        self.assertEqual(proof["segment_details"][0]["article_overlap_targets"], [274560000, 274561003])
+        self.assertNotIn("excluded_targets", proof["segment_details"][0])
+        self.assertEqual(proof["exclusion_proof"]["at_boundary"], 2)
+        self.assertEqual(proof["exclusion_proof"]["excluded_targets"], [[274561003, 274562000]])
+
     def test_membership_trained_single_segment(self):
         doc = mp.find_article(self.data_dir, "12")
         proof = mp.build_membership_proof(doc, self.chain, True, self.stream_hash)
