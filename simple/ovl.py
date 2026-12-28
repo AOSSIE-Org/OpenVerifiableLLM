@@ -1003,14 +1003,27 @@ def main():
     anchored.add_argument("--anchor", help="the timestamped anchor to compare with (default: RUN/anchor.json)")
     anchored.add_argument("--no-anchor", action="store_true", help="only for a run that has no anchor yet")
     v.add_argument("--no-timestamps", action="store_true", help="skip the anchor's RFC 3161 timestamp check")
-    fk = s.add_parser("fork"); fk.add_argument("--run", required=True); fk.add_argument("--data", required=True)
-    fk.add_argument("--at", type=int, required=True); fk.add_argument("--exclude-page", nargs="+", required=True)
-    fk.add_argument("--out", required=True)
-    b = s.add_parser("bench"); b.add_argument("--data", required=True); b.add_argument("--seconds", type=int, default=600)
-    c = s.add_parser("chat"); c.add_argument("--run", required=True); c.add_argument("--tokenizer", required=True)
-    c.add_argument("prompt"); c.add_argument("--model", default="conversation", choices=["base", "conversation"])
-    c.add_argument("--tokens", type=int, default=200); c.add_argument("--temperature", type=float, default=0.8)
-    c.add_argument("--seed", type=int, default=0)
+    fk = s.add_parser("fork", help="fork a run at a boundary without excluded documents")
+    fk.add_argument("--run", required=True, help="the source run directory: chain.jsonl and checkpoints")
+    fk.add_argument("--data", required=True, help="the prepared data directory the run was trained on")
+    fk.add_argument("--at", type=int, required=True, help="the boundary index to fork from")
+    fk.add_argument("--exclude-page", nargs="+", required=True,
+                    help="Wikipedia page IDs to exclude from later training")
+    fk.add_argument("--out", required=True, help="new directory for the fork")
+    b = s.add_parser("bench", help="time training updates on this GPU")
+    b.add_argument("--data", required=True, help="the prepared data directory")
+    b.add_argument("--seconds", type=int, default=600,
+                   help="seconds to time after 50 warm-up updates (default: 600)")
+    c = s.add_parser("chat", help="generate a completion from a released model")
+    c.add_argument("--run", required=True, help="run directory with recipe.json and the *-model.pt files")
+    c.add_argument("--tokenizer", required=True, help="tokenizer JSON file (tokenizer.json)")
+    c.add_argument("prompt", help="prompt text to continue")
+    c.add_argument("--model", default="conversation", choices=["base", "conversation"],
+                   help="model to load (default: conversation)")
+    c.add_argument("--tokens", type=int, default=200, help="maximum new tokens to generate (default: 200)")
+    c.add_argument("--temperature", type=float, default=0.8,
+                   help="sampling temperature; 0 means greedy (default: 0.8)")
+    c.add_argument("--seed", type=int, default=0, help="random seed for sampling (default: 0)")
     a = p.parse_args()
     if a.cmd == "verify" and a.random is not None:
         if a.random < 0:
