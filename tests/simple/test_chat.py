@@ -186,13 +186,24 @@ class ChatCommandTests(unittest.TestCase):
         controlled_logits = torch.zeros(1, 10, vocab_size)
         controlled_logits[0, -1, 12] = 99.0
 
+        def fake_encode(text, add_special_tokens=False):
+            return argparse.Namespace(ids=[10] if text == "Hello" else [20])
+
         with mock.patch("builtins.input", side_effect=["   ", "Hello", "World", "/exit"]), \
+             mock.patch.object(Tokenizer, "encode", side_effect=fake_encode), \
              mock.patch.object(ovl.TinyGPT, "forward", return_value=controlled_logits) as mock_fwd, \
              mock.patch.object(Tokenizer, "decode", side_effect=["first", "second"]):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 ovl.cmd_chat(a)
         self.assertEqual(mock_fwd.call_count, 2)
+        self.assertEqual(
+            [c.args[0].tolist() for c in mock_fwd.call_args_list],
+            [
+                [[ovl.BOS, ovl.USER, 10 + ovl.OFFSET, ovl.EOS, ovl.ASSISTANT]],
+                [[ovl.BOS, ovl.USER, 20 + ovl.OFFSET, ovl.EOS, ovl.ASSISTANT]],
+            ],
+        )
         self.assertEqual(buf.getvalue().splitlines(), ["first", "second"])
 
         with mock.patch("builtins.input", side_effect=["Hello", EOFError()]), \
@@ -202,6 +213,30 @@ class ChatCommandTests(unittest.TestCase):
             with contextlib.redirect_stdout(buf):
                 ovl.cmd_chat(a)
         self.assertEqual(buf.getvalue().splitlines(), ["once", ""])
+
+    def test_interactive_chat_reuses_generator_across_turns(self):
+        a = argparse.Namespace(
+            run=str(self.run), tokenizer=str(self.tok_path), prompt=None,
+            interactive=True, model="conversation", tokens=1, temperature=0.8, seed=42,
+        )
+        vocab_size = ovl.RECIPE["model"]["vocab_size"]
+        controlled_logits = torch.zeros(1, 10, vocab_size)
+
+        with mock.patch("builtins.input", side_effect=["Hello", "World", "/exit"]), \
+             mock.patch.object(ovl.TinyGPT, "forward", return_value=controlled_logits), \
+             mock.patch("torch.multinomial", wraps=torch.multinomial) as mock_multinomial, \
+             mock.patch.object(Tokenizer, "decode", side_effect=["first", "second"]):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                ovl.cmd_chat(a)
+        self.assertEqual(mock_multinomial.call_count, 2)
+        g0 = mock_multinomial.call_args_list[0].kwargs["generator"]
+        g1 = mock_multinomial.call_args_list[1].kwargs["generator"]
+        self.assertIs(g0, g1)
+        expected = torch.Generator(device="cpu").manual_seed(42)
+        torch.multinomial(torch.softmax(controlled_logits[0, -1] / 0.8, -1), 1, generator=expected)
+        torch.multinomial(torch.softmax(controlled_logits[0, -1] / 0.8, -1), 1, generator=expected)
+        self.assertTrue(torch.equal(g1.get_state(), expected.get_state()))
 
     def test_missing_prompt_requires_interactive_flag(self):
         a = argparse.Namespace(
