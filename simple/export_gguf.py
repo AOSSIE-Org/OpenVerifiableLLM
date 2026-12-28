@@ -25,7 +25,7 @@ import torch
 
 CONTROLS = ["<|pad|>", "<|bos|>", "<|eos|>", "<|user|>", "<|assistant|>"]  # ids 0-4, see data.py
 # Single and multi-turn chat in the training format: <|user|> text <|eos|> <|assistant|> text <|eos|> ...
-CHAT_TEMPLATE = ("{% for m in messages %}{% if m['role'] == 'user' %}<|user|>{{ m['content'] }}<|eos|>"
+CHAT_TEMPLATE = ("{{ bos_token }}{% for m in messages %}{% if m['role'] == 'user' %}<|user|>{{ m['content'] }}<|eos|>"
                  "{% elif m['role'] == 'assistant' %}<|assistant|>{{ m['content'] }}<|eos|>{% endif %}{% endfor %}"
                  "{% if add_generation_prompt %}<|assistant|>{% endif %}")
 
@@ -93,9 +93,10 @@ def read_json(path, what):
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--run", required=True, help="run directory with recipe.json and the *-model.pt files")
-    p.add_argument("--tokenizer", required=True)
-    p.add_argument("--model", default="conversation", choices=["conversation", "base"])
-    p.add_argument("--out", required=True)
+    p.add_argument("--tokenizer", required=True, help="tokenizer JSON file (PREP/tokenizer/tokenizer.json)")
+    p.add_argument("--model", default="conversation", choices=["conversation", "base"],
+                   help="model to export (default: conversation)")
+    p.add_argument("--out", required=True, help="destination .gguf file")
     a = p.parse_args()
 
     run, out = Path(a.run), Path(a.out)
