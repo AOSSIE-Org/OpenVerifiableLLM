@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import errno
@@ -62,6 +63,18 @@ class ChainLinkTests(unittest.TestCase):
     def test_intact_chain_reads(self):
         write_chain(self.run, self.chain)
         self.assertEqual(ovl.read_chain(self.run), self.chain)
+
+    def test_non_integer_indexes_are_reported_with_their_line_number(self):
+        for bad in (0.0, False, True, "0"):
+            with self.subTest(index=bad):
+                chain = fake_chain([("initial", tiny_state(0)), ("progress", tiny_state(1))])
+                chain[0]["index"] = bad
+                write_chain(self.run, chain)
+                with self.assertRaisesRegex(
+                    SystemExit,
+                    r"chain\.jsonl: line 1 index must be an integer",
+                ):
+                    ovl.read_chain(self.run)
 
     def test_tampered_entry_breaks_the_next_link(self):
         self.chain[1]["state"] = "f" * 64
@@ -224,6 +237,25 @@ class CoverageTests(unittest.TestCase):
         c = {"phase": "conversation", "global_step": 0, "cursor": 10, "exclude": {"wikipedia": [[12, 3]]}}
         with self.assertRaisesRegex(SystemExit, "coverage error"):
             ovl.step(self.model, self.opt, self.batch([10, 11, 15, 16]), c)
+
+    def test_empty_batch_coverage_fails(self):
+        empty = torch.zeros((1, 0), dtype=torch.int64)
+        b = {
+            "inputs": empty,
+            "targets": empty,
+            "mask": torch.zeros((1, 0), dtype=torch.bool),
+            "target_ids": empty,
+        }
+        with self.assertRaisesRegex(SystemExit, "coverage error"):
+            ovl.step(self.model, self.opt, b, self.ctl(10))
+
+    def test_vectorized_coverage_advances_cursor_over_large_span(self):
+        span = list(range(1000, 2048))
+        ids = torch.tensor(span, dtype=torch.int64).view(-1, 4)
+        b = {"inputs": torch.ones_like(ids), "targets": torch.ones_like(ids),
+             "mask": ids >= 0, "target_ids": ids}
+        _, cursor, _ = ovl.step(self.model, self.opt, b, self.ctl(1000))
+        self.assertEqual(cursor, 2048)
 
 
 class WeightsMatchTests(unittest.TestCase):
@@ -463,14 +495,37 @@ class BenchTests(unittest.TestCase):
 
 
 class ForkBoundaryTests(unittest.TestCase):
+    TINY_RECIPE = {
+        **ovl.RECIPE,
+        "context": 4,
+        "batch_size": 2,
+        "model": {"attn_impl": "manual", "dropout": 0, "embed_dim": 8,
+                  "max_seq_len": 4, "num_heads": 2, "num_layers": 1, "vocab_size": 16},
+    }
+
     def setUp(self):
+        self._recipe_patch = mock.patch.object(ovl, "RECIPE", self.TINY_RECIPE)
+        self._recipe_patch.start()
+        self.addCleanup(self._recipe_patch.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.run = self.root / "run"
         self.run.mkdir()
-        self.chain = fake_chain([("initial", tiny_state(0)), ("progress", tiny_state(1))])
-        self.chain[0]["recipe"] = hashlib.sha256(json.dumps(ovl.RECIPE, sort_keys=True).encode()).hexdigest()
-        self.chain[0]["data"] = {p: hashlib.sha256(b"{}").hexdigest() for p in ("wikipedia", "conversation")}
+        model, opt = ovl.fresh()
+        self.model_state = model.state_dict()
+        self.opt_state = opt.state_dict()
+        ctl0 = ovl.initial_control()
+        ctl1 = {**ctl0, "global_step": 1}
+        state = ovl.state_digest(model, opt)
+        model_hash = ovl.model_digest(self.model_state)
+        self.chain = [
+            {"index": 0, "kind": "initial", "control": ctl0, "state": state, "model": model_hash,
+             "previous": None, "time": 0,
+             "recipe": hashlib.sha256(json.dumps(self.TINY_RECIPE, sort_keys=True).encode()).hexdigest(),
+             "data": {p: hashlib.sha256(b"{}").hexdigest() for p in ("wikipedia", "conversation")}},
+            {"index": 1, "kind": "progress", "control": ctl1, "state": state, "model": model_hash,
+             "previous": None, "time": 0},
+        ]
         self.chain[1]["previous"] = link(self.chain[0])
         write_chain(self.run, self.chain)
         (self.run / "recipe.json").write_text("{}")
@@ -481,7 +536,8 @@ class ForkBoundaryTests(unittest.TestCase):
         doc = {"identity": ["wikipedia", "42"], "target_start": 10, "targets": 3}
         (self.data / "wikipedia" / "documents.jsonl").write_text(json.dumps(doc) + "\n")
         for k in range(2):
-            torch.save({"control": self.chain[k]["control"]}, self.run / f"ckpt-{k:05d}.pt")
+            torch.save({"control": self.chain[k]["control"], "model": self.model_state, "opt": self.opt_state},
+                       self.run / f"ckpt-{k:05d}.pt")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -546,6 +602,133 @@ class ForkBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "RECIPE differs"):
             ovl.cmd_fork(self.args(0))
         self.assertFalse(Path(self.args(0).out).exists())
+
+    def test_corrupt_incomplete_or_mismatched_source_checkpoint_fails_before_creating_output(self):
+        tampered = {k: (v + 1.0 if k == "transformer.wte.weight" else v) for k, v in self.model_state.items()}
+        wte = self.model_state["transformer.wte.weight"]
+        altered_opt = {
+            **self.opt_state,
+            "state": {0: {"step": torch.tensor(1.0), "exp_avg": torch.ones_like(wte), "exp_avg_sq": torch.zeros_like(wte)}},
+        }
+        cases = [
+            ("non-dict", ["not", "a", "dict"], "malformed"),
+            ("missing model and opt", {"control": self.chain[0]["control"]}, "malformed"),
+            ("missing opt", {"control": self.chain[0]["control"], "model": self.model_state}, "malformed"),
+            ("bad opt structure", {"control": self.chain[0]["control"],
+                                   "model": self.model_state, "opt": {"state": {}, "param_groups": []}}, "malformed"),
+            ("control mismatch", {"control": {**self.chain[0]["control"], "cursor": 999},
+                                  "model": self.model_state, "opt": self.opt_state}, "control differs"),
+            ("weights mismatch", {"control": self.chain[0]["control"],
+                                  "model": tampered, "opt": self.opt_state}, "weights differ"),
+            ("opt state mismatch", {"control": self.chain[0]["control"],
+                                    "model": self.model_state, "opt": altered_opt}, "state differs"),
+        ]
+        for label, payload, pattern in cases:
+            with self.subTest(label=label):
+                torch.save(payload, self.run / "ckpt-00000.pt")
+                with self.assertRaisesRegex(SystemExit, pattern):
+                    ovl.cmd_fork(self.args(0))
+                self.assertFalse(Path(self.args(0).out).exists())
+
+    def test_verify_segment_fork_validates_source_checkpoint(self):
+        fork_ctl = {**self.chain[0]["control"], "exclude": {"wikipedia": [[10, 3]]}}
+        e0 = self.chain[0]
+        e1 = {
+            "index": 1, "kind": "fork", "control": fork_ctl,
+            "state": e0["state"], "model": e0["model"],
+            "previous": link(e0), "time": 0,
+        }
+        vrun = self.root / "vfork"
+        vrun.mkdir()
+        write_chain(vrun, [e0, e1])
+        torch.save({"control": e0["control"], "model": self.model_state, "opt": self.opt_state}, vrun / "ckpt-00000.pt")
+        torch.save({"control": fork_ctl, "model": self.model_state, "opt": self.opt_state}, vrun / "ckpt-00001.pt")
+
+        self.assertTrue(ovl.verify_segment(str(self.data), str(vrun), [e0, e1], 0))
+
+        torch.save({"control": e0["control"], "model": self.model_state}, vrun / "ckpt-00000.pt")
+        with self.assertRaisesRegex(SystemExit, "malformed"):
+            ovl.verify_segment(str(self.data), str(vrun), [e0, e1], 0)
+
+        tampered = {k: (v + 1.0 if k == "transformer.wte.weight" else v) for k, v in self.model_state.items()}
+        torch.save({"control": e0["control"], "model": tampered, "opt": self.opt_state}, vrun / "ckpt-00000.pt")
+        with self.assertRaisesRegex(SystemExit, "checkpoint 0 weights differ"):
+            ovl.verify_segment(str(self.data), str(vrun), [e0, e1], 0)
+
+    def test_valid_checkpoint_from_wrong_boundary_rejected_by_fork_and_replay(self):
+        step_model, step_opt = ovl.fresh()
+        step_opt.zero_grad()
+        x = torch.zeros((1, 4), dtype=torch.long)
+        step_model(x)[0].sum().backward()
+        step_opt.step()
+        ctl1 = {**self.chain[0]["control"], "global_step": 1, "cursor": 4}
+        e1_step = {
+            "index": 1,
+            "kind": "progress",
+            "control": ctl1,
+            "state": ovl.state_digest(step_model, step_opt),
+            "model": ovl.model_digest(step_model.state_dict()),
+            "previous": link(self.chain[0]),
+            "time": 0,
+        }
+        step_chain = [self.chain[0], e1_step]
+        write_chain(self.run, step_chain)
+        torch.save(
+            {"control": ctl1, "model": step_model.state_dict(), "opt": step_opt.state_dict()},
+            self.run / "ckpt-00001.pt",
+        )
+
+        ovl._verify_checkpoint(self.run / "ckpt-00000.pt", step_chain[0], ovl.fresh()[0], map_location="cpu")
+        ovl._verify_checkpoint(self.run / "ckpt-00001.pt", step_chain[1], ovl.fresh()[0], map_location="cpu")
+
+        ckpt0_bytes = (self.run / "ckpt-00000.pt").read_bytes()
+        shutil.copyfile(self.run / "ckpt-00001.pt", self.run / "ckpt-00000.pt")
+        a0 = self.args(0)
+        with self.assertRaisesRegex(SystemExit, "checkpoint 0 control differs from the chain"):
+            ovl.cmd_fork(a0)
+        self.assertFalse(Path(a0.out).exists())
+
+        with self.assertRaisesRegex(SystemExit, "checkpoint 0 control differs from the chain"):
+            ovl.verify_segment(str(self.data), str(self.run), step_chain, 0)
+
+        vargs = argparse.Namespace(
+            run=str(self.run), data=str(self.data), weights=None,
+            segment=[0], random=None, all=False, anchor=None, no_anchor=True, no_timestamps=False,
+        )
+        with self.assertRaisesRegex(SystemExit, "checkpoint 0 control differs from the chain"):
+            ovl.cmd_verify(vargs)
+        self.assertFalse((self.run / "local-verifications.jsonl").exists())
+
+        (self.run / "ckpt-00000.pt").write_bytes(ckpt0_bytes)
+        shutil.copyfile(self.run / "ckpt-00000.pt", self.run / "ckpt-00001.pt")
+        a1 = self.args(1)
+        with self.assertRaisesRegex(SystemExit, "checkpoint 1 control differs from the chain"):
+            ovl.cmd_fork(a1)
+        self.assertFalse(Path(a1.out).exists())
+
+        fork_ctl = {**self.chain[0]["control"], "exclude": {"wikipedia": [[10, 3]]}}
+        e0 = self.chain[0]
+        e1_fork = {
+            "index": 1, "kind": "fork", "control": fork_ctl,
+            "state": e0["state"], "model": e0["model"],
+            "previous": link(e0), "time": 0,
+        }
+        vrun = self.root / "vfork_wrong_boundary"
+        vrun.mkdir()
+        write_chain(vrun, [e0, e1_fork])
+        (vrun / "ckpt-00000.pt").write_bytes(ckpt0_bytes)
+        torch.save({"control": fork_ctl, "model": self.model_state, "opt": self.opt_state}, vrun / "ckpt-00001.pt")
+        ovl.load_checkpoint(vrun, e1_fork, ovl.fresh()[0])
+
+        shutil.copyfile(vrun / "ckpt-00001.pt", vrun / "ckpt-00000.pt")
+        with self.assertRaisesRegex(SystemExit, "checkpoint 0 control differs from the chain"):
+            ovl.verify_segment(str(self.data), str(vrun), [e0, e1_fork], 0)
+        vfork_args = argparse.Namespace(
+            run=str(vrun), data=str(self.data), weights=None,
+            segment=[0], random=None, all=False, anchor=None, no_anchor=True, no_timestamps=False,
+        )
+        with self.assertRaisesRegex(SystemExit, "checkpoint 0 control differs from the chain"):
+            ovl.cmd_verify(vfork_args)
 
 
     def test_fork_preserves_inherited_receipts_and_stamps_new_entry(self):
@@ -621,6 +804,10 @@ class ForkExclusionVerificationTests(unittest.TestCase):
         }
         chain = [e0, e1]
         write_chain(self.run_dir, chain)
+        torch.save(
+            {"control": base_ctl, "model": self.model.state_dict(), "opt": self.opt.state_dict()},
+            self.run_dir / "ckpt-00000.pt",
+        )
         torch.save(
             {"control": fork_ctl, "model": self.model.state_dict(), "opt": self.opt.state_dict()},
             self.run_dir / "ckpt-00001.pt",
@@ -764,6 +951,81 @@ class TrainLockTests(unittest.TestCase):
             # Without fcntl, .train.lock is only a marker file; no exclusion is enforced on Windows.
             self.assertTrue((out / ".train.lock").exists())
             self.assertTrue((out / "recipe.json").exists())
+
+
+class AtomicSaveTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.run = Path(self.tmp.name) / "run"
+        self.run.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_atomic_torch_save_preserves_target_and_cleans_tmp_on_error(self):
+        for filename, tmp_name in (("conversation-model.pt", None), ("ckpt-00000.pt", "ckpt.tmp")):
+            with self.subTest(filename=filename, tmp_name=tmp_name):
+                target = self.run / filename
+                target.write_bytes(b"intact")
+                tmp = target.with_name(tmp_name or f"{filename}.tmp")
+
+                def partial_save(_obj, path):
+                    Path(path).write_bytes(b"partial")
+                    raise OSError("disk full")
+
+                with mock.patch.object(ovl.torch, "save", side_effect=partial_save):
+                    with self.assertRaises(OSError):
+                        ovl._atomic_torch_save({"a": 1}, target, tmp_name=tmp_name)
+                self.assertEqual(target.read_bytes(), b"intact")
+                self.assertFalse(tmp.exists())
+
+    def test_atomic_write_text_preserves_target_and_cleans_tmp_on_error(self):
+        target = self.run / "recipe.json"
+        target.write_bytes(b"intact")
+        tmp = target.with_name("recipe.json.tmp")
+        with mock.patch.object(ovl.os, "replace", side_effect=OSError("rename failed")):
+            with self.assertRaises(OSError):
+                ovl._atomic_write_text(target, '{"new": true}')
+        self.assertEqual(target.read_bytes(), b"intact")
+        self.assertFalse(tmp.exists())
+
+    def test_boundary_interrupted_model_save_preserves_target_and_chain(self):
+        tiny_recipe = {
+            **ovl.RECIPE,
+            "context": 4,
+            "batch_size": 2,
+            "model": {"attn_impl": "manual", "dropout": 0, "embed_dim": 8,
+                      "max_seq_len": 4, "num_heads": 2, "num_layers": 1, "vocab_size": 16},
+        }
+        with mock.patch.object(ovl, "RECIPE", tiny_recipe):
+            model, opt = ovl.fresh()
+        model_file = self.run / "conversation-model.pt"
+        model_file.write_bytes(b"intact")
+        model_tmp = model_file.with_name("conversation-model.pt.tmp")
+        real_save = ovl.torch.save
+
+        def fail_on_model_save(obj, path, *args, **kwargs):
+            p = Path(path)
+            if p == model_tmp:
+                p.write_bytes(b"partial")
+                raise OSError("interrupted")
+            return real_save(obj, path, *args, **kwargs)
+
+        def invoke_final_boundary(_data, _model, o, on_boundary, *_rest):
+            on_boundary("final", ovl.initial_control(), o)
+
+        args = argparse.Namespace(data=str(self.run), out=str(self.run))
+        with mock.patch.object(ovl, "RECIPE", tiny_recipe), \
+             mock.patch.object(ovl, "fresh", return_value=(model, opt)), \
+             mock.patch.object(ovl, "run_phases", side_effect=invoke_final_boundary), \
+             mock.patch.object(ovl.torch, "save", side_effect=fail_on_model_save):
+            with self.assertRaises(OSError):
+                ovl._run_train(args, self.run)
+
+        self.assertEqual(model_file.read_bytes(), b"intact")
+        self.assertFalse(model_tmp.exists())
+        self.assertFalse((self.run / "chain.jsonl").exists())
+        self.assertTrue((self.run / "ckpt-00000.pt").is_file())
 
 
 if __name__ == "__main__":
