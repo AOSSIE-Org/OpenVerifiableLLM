@@ -341,6 +341,8 @@ class TestHwmap(unittest.TestCase):
             probe_bad = hwmap.run_probe(fork_prep, fork_dir, segment=fork_idx - 1, device="cpu")
             self.assertFalse(verified_bad)
             self.assertEqual(probe_bad["result"], "MISMATCH")
+            self.assertIsNone(probe_bad["actual_state"])
+            self.assertIsNone(probe_bad["actual_model"])
 
     def test_verify_segment_and_run_probe_agree_on_cpu_fixture_including_mismatch(self):
         self._train_tiny_run()
