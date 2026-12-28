@@ -8,12 +8,16 @@ Tests that:
 4. Mismatched weights fail and exit nonzero.
 """
 
+import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
-from verify_helpers import run_verify, setup_run, setup_run_with_weights
+from verify_helpers import SIMPLE, run_verify, setup_run, setup_run_with_weights
 
 
 class SimpleVerifyZeroCheckTests(unittest.TestCase):
@@ -147,7 +151,7 @@ class SimpleVerifyZeroCheckTests(unittest.TestCase):
             self.assertIn("--random must not be negative", err)
 
     def _setup_data_and_initial_run(self, root):
-        sys.path.insert(0, str(ROOT / "simple"))
+        sys.path.insert(0, str(SIMPLE))
         import ovl
         run_dir = root / "run"
         data_dir = root / "data"
@@ -181,11 +185,11 @@ class SimpleVerifyZeroCheckTests(unittest.TestCase):
             for use_cpu_env in (False, True):
                 with self.subTest(OVL_DEVICE="cpu" if use_cpu_env else "unset"):
                     env = {k: v for k, v in os.environ.items() if k != "OVL_DEVICE"}
-                    env["PYTHONPATH"] = f"{ROOT / 'simple'}"
+                    env["PYTHONPATH"] = str(SIMPLE)
                     if use_cpu_env:
                         env["OVL_DEVICE"] = "cpu"
                     res = subprocess.run(
-                        [PYTHON, str(ROOT / "simple" / "ovl.py"), "verify",
+                        [sys.executable, str(SIMPLE / "ovl.py"), "verify",
                          "--run", str(run_dir), "--data", str(data_dir), "--segment", "--no-anchor"],
                         capture_output=True, text=True, env=env,
                     )
@@ -195,7 +199,7 @@ class SimpleVerifyZeroCheckTests(unittest.TestCase):
                     self.assertFalse((run_dir / "local-verifications.jsonl").exists())
 
             # Control: omitting --segment with --data still checks initialization and passes.
-            code, out, err = self._run_verify(run_dir, ["--data", str(data_dir)])
+            code, out, err = run_verify(run_dir, ["--data", str(data_dir)])
             self.assertEqual(code, 0, f"init check without --segment should pass. out={out}, err={err}")
             self.assertIn("initialization: MATCH", out)
             self.assertIn("verify PASS", out)
