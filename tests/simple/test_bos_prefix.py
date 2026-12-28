@@ -72,10 +72,19 @@ class ChatPrefixTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.run = Path(self.tmp.name)
         self.tok_path = self.run / "tokenizer.json"
-        Tokenizer(models.BPE()).save(str(self.tok_path))
+        # #494 makes cmd_chat exit when a generated id has no tokenizer entry,
+        # so give the tokenizer a vocabulary covering every text id the model
+        # can emit: a generated model id ``nxt`` decodes tokenizer id
+        # ``nxt - OFFSET`` and ``nxt < vocab_size``, so cover ids
+        # ``0 .. vocab_size - OFFSET - 1``.
+        vocab = {f"t{i}": i for i in range(TINY["vocab_size"] - OFFSET)}
+        Tokenizer(models.BPE(vocab=vocab, merges=[])).save(str(self.tok_path))
         (self.run / "recipe.json").write_text(
             json.dumps({"context": 8, "model": TINY}), encoding="utf-8")
+        # Seed the weights so generation is deterministic (greedy over fixed
+        # weights) instead of a random id that could trip the #494 guard.
         for name in ("conversation-model.pt", "base-model.pt"):
+            torch.manual_seed(0)
             torch.save(ovl.TinyGPT(**TINY).state_dict(), self.run / name)
 
     def tearDown(self):
@@ -128,10 +137,12 @@ class ExportBosContractTests(unittest.TestCase):
 
     def test_modelfile_template_starts_with_bos(self):
         text = (ROOT / "simple" / "Modelfile").read_text(encoding="utf-8")
-        template = next(l for l in text.splitlines()
-                        if l.strip().startswith("TEMPLATE"))
-        self.assertIn('"""<|bos|>', template)
-        self.assertEqual(template.count("<|bos|>"), 1)
+        templates = [l for l in text.splitlines()
+                     if l.strip().startswith("TEMPLATE")]
+        self.assertTrue(templates, "Modelfile has no TEMPLATE line")
+        for template in templates:
+            self.assertIn('"""<|bos|>', template)
+            self.assertEqual(template.count("<|bos|>"), 1)
 
 
 class ExportBosBehaviourTests(unittest.TestCase):
@@ -180,11 +191,16 @@ class ExportBosBehaviourTests(unittest.TestCase):
         field = reader.fields[key]
         return bytes(field.parts[field.data[-1]]).decode("utf-8")
 
+    def _field_int(self, reader, key):
+        field = reader.fields[key]
+        return int(field.parts[field.data[-1]][0])
+
     def test_conversation_has_template_bos_and_no_auto_bos(self):
         r = self._export("conversation")
         # BOS comes from the chat template, so auto-prepend must be off,
         # otherwise every turn would carry two <|bos|> tokens.
         self.assertFalse(self._field_bool(r, "tokenizer.ggml.add_bos_token"))
+        self.assertEqual(self._field_int(r, "tokenizer.ggml.bos_token_id"), BOS)
         # Inspect the template the exporter actually wrote, not the source
         # constant, and require exactly one leading BOS placeholder so a
         # doubled template (e.g. CHAT_TEMPLATE + CHAT_TEMPLATE) is rejected.
@@ -196,6 +212,7 @@ class ExportBosBehaviourTests(unittest.TestCase):
     def test_base_auto_prepends_bos(self):
         r = self._export("base")
         self.assertTrue(self._field_bool(r, "tokenizer.ggml.add_bos_token"))
+        self.assertEqual(self._field_int(r, "tokenizer.ggml.bos_token_id"), BOS)
 
 
 if __name__ == "__main__":
