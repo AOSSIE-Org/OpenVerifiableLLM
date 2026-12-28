@@ -42,8 +42,8 @@ pip install huggingface_hub numpy
 sha256sum -c --ignore-missing release-hashes.txt   # every downloaded file matches the hash list
 git clone -q --depth 1 --branch v1.1.0 https://github.com/AOSSIE-Org/OpenVerifiableLLM ovl-code
 OVL_DEVICE=cpu python ovl-code/simple/ovl.py verify --run . --weights conversation-model.pt
-# PowerShell: $env:OVL_DEVICE="cpu"; python ovl-code/simple/ovl.py verify --run . --weights conversation-model.pt
-# CMD:        set "OVL_DEVICE=cpu" && python ovl-code/simple/ovl.py verify --run . --weights conversation-model.pt
+# PowerShell: $env:OVL_DEVICE="cpu"; python ovl-code/simple/ovl.py verify --run . --weights conversation-model.pt --no-timestamps
+# CMD:        set "OVL_DEVICE=cpu" && python ovl-code/simple/ovl.py verify --run . --weights conversation-model.pt --no-timestamps
 # anchor anchor.json: chain head MATCH (38 entries)
 # anchor timestamp freetsa: OK (Oct 20 14:38:43 2026 GMT)
 # anchor timestamp digicert: OK (Oct 20 14:38:43 2026 GMT)
@@ -180,7 +180,8 @@ nothing to that proof or its `verify_cmd`.
 `verify` already does this. To do it yourself with `openssl`:
 
 ```bash
-# DigiCert. On macOS, use -CAfile /etc/ssl/cert.pem
+# DigiCert. On macOS, use -CAfile /etc/ssl/cert.pem.
+# On Windows (Git for Windows), use -CAfile "C:\Program Files\Git\mingw64\etc\ssl\certs\ca-bundle.crt" (or /mingw64/etc/ssl/certs/ca-bundle.crt in Git Bash).
 openssl ts -verify -in anchor.digicert.tsr -data anchor.json -CAfile /etc/ssl/certs/ca-certificates.crt
 # FreeTSA
 curl -sO https://freetsa.org/files/cacert.pem; curl -sO https://freetsa.org/files/tsa.crt
