@@ -113,7 +113,10 @@ llama.cpp uses a slightly different GELU and different kernels, so its generated
 from PyTorch's. To verify the FP32 weights and runtime settings against the release chain and its
 committed recipe, install `gguf` and run from a checkout that includes GGUF support.
 The verifier accepts a single complete file. It rejects any `split.*` metadata because it
-cannot verify a model distributed across multiple files.
+cannot verify a model distributed across multiple files. Under `general.*` it checks
+`general.architecture` and `general.file_type`, allows the text labels `general.name`
+and `general.description` to vary, and rejects all other keys, including sampling
+overrides such as `general.sampling.temp`.
 
 ```bash
 OVL_DEVICE=cpu python simple/ovl.py verify --run RUN --weights ovl-23m-chat-F32.gguf --tokenizer PREP/tokenizer/tokenizer.json

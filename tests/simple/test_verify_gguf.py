@@ -125,7 +125,7 @@ def write_custom_gguf(out_path, sd, *, model_kind="conversation", cfg=CFG, tok=T
                 w.add_bool(key, val)
             elif key in ("split.count", "split.no"):
                 w.add_uint16(key, val)
-            elif key == "split.tensors.count":
+            elif key in ("split.tensors.count", "general.sampling.top_k"):
                 w.add_int32(key, val)
             else:
                 w.add_float32(key, val)
@@ -190,6 +190,9 @@ def test_export_verify_round_trip(tmp_path, kind, entry, bos_source):
     (tmp_path / "anchor.json").write_text(json.dumps(anchor), encoding="utf-8")
     path = export_cli(tmp_path, kind)
     fields = gguf.GGUFReader(str(path)).fields
+    assert {k for k in fields if k.startswith("general.")} == {
+        "general.architecture", "general.file_type", "general.name", "general.description",
+    }
     assert fields["tokenizer.ggml.add_bos_token"].contents() is (kind == "base")
     if kind == "base":
         assert "tokenizer.chat_template" not in fields
@@ -289,6 +292,16 @@ def test_rebuilt_gguf_with_different_description_and_name_still_passes(tmp_path)
     out, rec = run_verify(tmp_path, b, tokenizer=tmp_path / "tokenizer.json")
     assert "MATCH chain entry 4" in out
     assert rec["result"] == "PASS"
+
+
+@pytest.mark.parametrize("label", ["name", "description"])
+def test_descriptive_metadata_must_be_text(tmp_path, monkeypatch, label):
+    _, conv_sd, _ = make_run(tmp_path)
+    key = f"general.{label}"
+    monkeypatch.setattr(gguf.GGUFWriter, f"add_{label}", lambda writer, value: writer.add_uint32(key, 1))
+    path = write_custom_gguf(tmp_path / "invalid-label.gguf", conv_sd)
+    with pytest.raises(SystemExit, match=f"{key} must be a string"):
+        run_verify(tmp_path, path)
 
 
 def test_modified_weight_fails(tmp_path):
@@ -566,6 +579,10 @@ def test_corrupt_gguf_missing_gguf_and_missing_dependency_fail_cleanly(tmp_path)
 @pytest.mark.parametrize("kv", [
     ("tokenizer.ggml.add_eos_token", True),
     ("gpt2.rope.freq_base", 10000.0),
+    ("general.sampling.top_k", 40),
+    ("general.sampling.top_p", 0.95),
+    ("general.name.extra", True),
+    ("general.unknown", True),
 ])
 def test_unexpected_runtime_or_tokenizer_override_key_fails(tmp_path, kv):
     _, conv_sd, _ = make_run(tmp_path)
@@ -574,17 +591,21 @@ def test_unexpected_runtime_or_tokenizer_override_key_fails(tmp_path, kv):
         run_verify(tmp_path, gguf_path)
 
 
-def test_split_gguf_cli_exits_nonzero_and_records_failure_after_pass(tmp_path):
+@pytest.mark.parametrize("extra_kv, error", [
+    ([("split.count", 2), ("split.no", 0)], "split metadata"),
+    ([("general.sampling.temp", 5.0)], "general.sampling.temp"),
+], ids=["split", "sampling"])
+def test_gguf_metadata_cli_exits_nonzero_and_records_failure_after_pass(tmp_path, extra_kv, error):
     _, conv_sd, _ = make_run(tmp_path)
     path = write_custom_gguf(tmp_path / "model.gguf", conv_sd)
     cmd = [sys.executable, str(ROOT / "simple" / "ovl.py"), "verify", "--run", str(tmp_path),
            "--weights", str(path), "--tokenizer", str(tmp_path / "tokenizer.json"), "--no-anchor"]
     subprocess.run(cmd, check=True)
-    # Keep all tensors intact. Only the metadata now claims this is part 0 of 2.
-    write_custom_gguf(path, conv_sd, extra_kv=[("split.count", 2), ("split.no", 0)])
+    # Keep all tensors intact and change only the metadata.
+    write_custom_gguf(path, conv_sd, extra_kv=extra_kv)
     rejected = subprocess.run(cmd, capture_output=True, text=True)
     assert rejected.returncode != 0
-    assert "split metadata" in rejected.stderr
+    assert error in rejected.stderr
     passed, failed = map(json.loads, (tmp_path / "local-verifications.jsonl").read_text().splitlines())
     assert passed["result"] == "PASS"
     assert passed["checks"][0]["metadata_verified"] is True
@@ -593,7 +614,7 @@ def test_split_gguf_cli_exits_nonzero_and_records_failure_after_pass(tmp_path):
     assert check["weights"] == str(path)
     assert check["match"] is False
     assert not check.get("metadata_verified")
-    assert "split." in check["error"]
+    assert extra_kv[0][0] in check["error"]
     assert check["error"] in rejected.stderr
 
 

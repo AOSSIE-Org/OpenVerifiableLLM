@@ -214,7 +214,12 @@ def _validate_gguf_metadata(reader, cfg):
     merges = _read_field(reader, "tokenizer.ggml.merges", string_array=True)
     if not isinstance(merges, list) or not all(isinstance(m, str) for m in merges):
         raise ValueError("GGUF metadata tokenizer.ggml.merges must be a list of strings")
-    allowed_keys = set(expected) | {
+    # Rebuilds may change the text labels. Other general.* fields can affect sampling.
+    labels = {"general.name", "general.description"}
+    for key in labels:
+        if key in reader.fields and not isinstance(_read_field(reader, key), str):
+            raise ValueError(f"GGUF metadata {key} must be a string")
+    allowed_keys = set(expected) | labels | {
         "tokenizer.ggml.add_bos_token",
         "tokenizer.ggml.tokens",
         "tokenizer.ggml.token_type",
@@ -223,7 +228,7 @@ def _validate_gguf_metadata(reader, cfg):
     }
     extra_runtime = sorted(
         k for k in reader.fields
-        if (k.startswith(("gpt2.", "tokenizer.")) or k == "general.quantization_version") and k not in allowed_keys
+        if k.startswith(("general.", "gpt2.", "tokenizer.")) and k not in allowed_keys
     )
     if extra_runtime:
         raise ValueError(f"unexpected GGUF runtime/tokenizer metadata key(s): {', '.join(extra_runtime[:5])}")
