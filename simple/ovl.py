@@ -484,21 +484,43 @@ def check_recipe_and_data(chain, data):
         sys.exit("prepared data differs from the data the chain trained on (the stream.json hashes in entry 0)")
 
 
-def load_checkpoint(run, entry, model):
-    """Load boundary checkpoint `entry` and prove it is the state the chain committed to."""
-    ck = torch.load(Path(run) / f"ckpt-{entry['index']:05d}.pt", map_location=DEV, weights_only=True)
+def _verify_checkpoint(ckpt_path, entry, model, map_location=DEV):
+    """Load and validate a boundary checkpoint against its chain entry."""
+    try:
+        ck = torch.load(ckpt_path, map_location=map_location, weights_only=True)
+    except Exception as err:
+        sys.exit(f"checkpoint {ckpt_path} could not be loaded: {err}")
+    if not isinstance(ck, dict) or not {"control", "model", "opt"} <= ck.keys():
+        sys.exit(f"checkpoint {ckpt_path} is malformed")
     if ck["control"] != entry["control"]:
         sys.exit(f"checkpoint {entry['index']} control differs from the chain")
+    if not isinstance(ck["model"], dict) or not all(torch.is_tensor(v) for v in ck["model"].values()):
+        sys.exit(f"checkpoint {ckpt_path} is malformed")
     if model_digest(ck["model"]) != entry["model"]:
         sys.exit(f"checkpoint {entry['index']} weights differ from the chain")
-    model.load_state_dict(ck["model"])
-    model.lm_head.weight = model.transformer["wte"].weight
+    try:
+        model.load_state_dict(ck["model"])
+        model.lm_head.weight = model.transformer["wte"].weight
+    except Exception as err:
+        sys.exit(f"checkpoint {ckpt_path} is malformed: {err}")
     if model_digest(model.state_dict()) != entry["model"]:  # load_state_dict casts, e.g. float64 to float32
         sys.exit(f"loaded checkpoint {entry['index']} weights differ from the chain")
     opt = optimizer(model)
-    opt.load_state_dict(ck["opt"])
+    if not isinstance(ck["opt"], dict):
+        sys.exit(f"checkpoint {ckpt_path} is malformed")
+    try:
+        opt.load_state_dict(ck["opt"])
+    except Exception as err:
+        sys.exit(f"checkpoint {ckpt_path} is malformed: {err}")
     if state_digest(model, opt) != entry["state"]:
         sys.exit(f"checkpoint {entry['index']} state differs from the chain")
+    return ck, opt
+
+
+def load_checkpoint(run, entry, model):
+    """Load boundary checkpoint `entry` and prove it is the state the chain committed to."""
+    ckpt_path = Path(run) / f"ckpt-{entry['index']:05d}.pt"
+    _, opt = _verify_checkpoint(ckpt_path, entry, model)
     return opt
 
 
@@ -586,11 +608,14 @@ def cmd_fork(a):
     start = chain[k]["control"]
     if start["phase"] != "wikipedia" or "exclude" in start:
         sys.exit("fork from an unforked Wikipedia boundary")
-    if not (src / f"ckpt-{k:05d}.pt").is_file():
-        sys.exit(f"checkpoint {src / f'ckpt-{k:05d}.pt'} not found")
+    ckpt_path = src / f"ckpt-{k:05d}.pt"
+    if not ckpt_path.is_file():
+        sys.exit(f"checkpoint {ckpt_path} not found")
     if not (src / "recipe.json").is_file():
         sys.exit(f"recipe {src / 'recipe.json'} not found")
     check_recipe_and_data(chain, a.data)
+    model, _ = fresh()
+    ck, _ = _verify_checkpoint(ckpt_path, chain[k], model, map_location="cpu")
     pages, ranges, docs = set(a.exclude_page), [], []
     with (Path(a.data) / "wikipedia" / "documents.jsonl").open("rb") as f:
         for line in f:
@@ -605,7 +630,6 @@ def cmd_fork(a):
     out.mkdir(parents=True, exist_ok=False)
     (out / "recipe.json").write_bytes((src / "recipe.json").read_bytes())
     lines = (src / "chain.jsonl").read_text(encoding="utf-8").splitlines()[:k + 1]
-    ck = torch.load(src / f"ckpt-{k:05d}.pt", map_location="cpu", weights_only=True)
     torch.save(ck, out / f"ckpt-{k:05d}.pt")
     ctl = {**start, "exclude": {"wikipedia": sorted(ranges)}}
     torch.save({**ck, "control": ctl}, out / f"ckpt-{k + 1:05d}.pt")
@@ -636,6 +660,7 @@ def verify_segment(data, run, chain, k):
     want = chain[k + 1]
     if want["kind"] == "fork":  # same state; the control only adds the recorded exclusion
         model, _ = fresh()
+        load_checkpoint(run, chain[k], model)
         load_checkpoint(run, want, model)
         added = {key: v for key, v in want["control"].items() if key != "exclude"}
         excl = want["control"].get("exclude")
@@ -702,7 +727,7 @@ def released(chain, hit):
     return next((i for i in reversed(hit) if chain[i]["kind"] in ("base", "final")), None)
 
 
-def check_anchor_timestamps(anchor, data):
+def check_anchor_timestamps(anchor, data, out=None):
     """Both RFC 3161 replies must cover anchor.json's exact bytes. Without them, anyone who can edit
     the download can rewrite chain.jsonl and anchor.json together, and the anchor check still passes.
     data is the bytes the chain head was compared with; openssl checks a private copy of them, so the
@@ -727,7 +752,7 @@ def check_anchor_timestamps(anchor, data):
                 sys.exit("openssl not found; it is needed to check the anchor's timestamps")
             if not ok:
                 sys.exit(f"timestamp {tsr} does not verify for {anchor}: the anchor was changed after it was stamped")
-            print(f"anchor timestamp {name}: OK ({when})", flush=True)
+            print(f"anchor timestamp {name}: OK ({when})", file=out or sys.stdout, flush=True)
             stamped[name] = when
     return stamped
 
@@ -749,6 +774,37 @@ def _fail_missing_data(run):
     sys.exit("--segment, --all and --random replay training and need --data")
 
 
+def check_anchor(run, chain, anchor=None, no_anchor=False, no_timestamps=False, out=None):
+    """Compare the chain with its timestamped anchor, the same way for verify and proof.py.
+    Exits if the anchor is missing (unless no_anchor), is not an anchor file, does not match the chain
+    head, or its timestamps don't verify (unless no_timestamps). Returns the check, or None with no_anchor.
+    out is where progress lines go (stdout by default); proof.py sends them to stderr to keep its JSON clean."""
+    out = out or sys.stdout
+    path = Path(anchor) if anchor else Path(run) / "anchor.json"
+    if path.exists():
+        data = path.read_bytes()
+        try:
+            want = json.loads(data)
+        except ValueError:
+            want = None
+        if not isinstance(want, dict) or not {"chain_entries", "chain_head_sha256"} <= want.keys():
+            sys.exit(f"{path} is not an anchor file: it needs chain_entries and chain_head_sha256")
+        head = hashlib.sha256(json.dumps(chain[-1], sort_keys=True).encode()).hexdigest()
+        if (len(chain), head) != (want["chain_entries"], want["chain_head_sha256"]):
+            sys.exit(f"chain head differs from {path}: {len(chain)} entries, head {head}")
+        print(f"anchor {path}: chain head MATCH ({len(chain)} entries)", file=out, flush=True)
+        if no_timestamps:
+            print("WARNING: --no-timestamps: the anchor itself is not checked against its timestamps",
+                  file=out, flush=True)
+        return {"anchor": str(path), "match": True,
+                "timestamps": None if no_timestamps else check_anchor_timestamps(path, data, out)}
+    if anchor or not no_anchor:
+        sys.exit(f"anchor {path} not found" + ("" if anchor else
+                 "; pass --no-anchor only to check a run that has no anchor yet"))
+    print("WARNING: --no-anchor: the chain is not compared with a timestamped anchor", file=out, flush=True)
+    return None
+
+
 def cmd_verify(a):
     random_count = 0 if a.random is None else a.random
     if random_count < 0:
@@ -767,29 +823,9 @@ def cmd_verify(a):
                  "--segment out of range: this chain has no segments")
     if a.data:
         check_recipe_and_data(chain, a.data)  # before the anchor's network checks
-    anchor = Path(a.anchor) if a.anchor else run / "anchor.json"
-    checks = []
-    if anchor.exists():
-        data = anchor.read_bytes()
-        try:
-            want = json.loads(data)
-        except ValueError:
-            want = None
-        if not isinstance(want, dict) or not {"chain_entries", "chain_head_sha256"} <= want.keys():
-            sys.exit(f"{anchor} is not an anchor file: it needs chain_entries and chain_head_sha256")
-        head = hashlib.sha256(json.dumps(chain[-1], sort_keys=True).encode()).hexdigest()
-        if (len(chain), head) != (want["chain_entries"], want["chain_head_sha256"]):
-            sys.exit(f"chain head differs from {anchor}: {len(chain)} entries, head {head}")
-        print(f"anchor {anchor}: chain head MATCH ({len(chain)} entries)", flush=True)
-        if a.no_timestamps:
-            print("WARNING: --no-timestamps: the anchor itself is not checked against its timestamps", flush=True)
-        checks.append({"anchor": str(anchor), "match": True,
-                       "timestamps": None if a.no_timestamps else check_anchor_timestamps(anchor, data)})
-    elif a.anchor or not a.no_anchor:
-        sys.exit(f"anchor {anchor} not found" + ("" if a.anchor else
-                 "; pass --no-anchor only to check a run that has no anchor yet"))
-    else:
-        print("WARNING: --no-anchor: the chain is not compared with a timestamped anchor", flush=True)
+    # getattr: callers that build their own Namespace may leave out flags that only matter with an anchor.
+    checked = check_anchor(run, chain, a.anchor, a.no_anchor, getattr(a, "no_timestamps", False))
+    checks = [] if checked is None else [checked]
     report = {"time": time.time(), "environment": environment(), "chain_head": chain[-1]["state"], "checks": checks}
     env = chain[0].get("environment", {})
     if a.data and env and env != report["environment"]:
@@ -915,7 +951,7 @@ def cmd_chat(a):
     model.lm_head.weight = model.transformer["wte"].weight
     model.eval()
     ids = [i + OFFSET for i in tok.encode(a.prompt, add_special_tokens=False).ids]
-    ids = ([USER] + ids + [EOS, ASSISTANT]) if a.model == "conversation" else ([BOS] + ids)
+    ids = ([BOS,USER] + ids + [EOS, ASSISTANT]) if a.model == "conversation" else ([BOS] + ids)
     g = torch.Generator(device=DEV).manual_seed(a.seed)
     out = []
     for _ in range(a.tokens):
