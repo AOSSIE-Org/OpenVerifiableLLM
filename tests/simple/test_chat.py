@@ -27,12 +27,26 @@ class ChatCommandTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.run = Path(self.tmp.name)
         self.tok_path = self.run / "tokenizer.json"
-        Tokenizer(models.BPE()).save(str(self.tok_path))
+        vocab_size = ovl.RECIPE["model"]["vocab_size"]
+        tokenizer_vocab = {"[UNK]": 0}
+        tokenizer_vocab.update(
+            {f"token_{token_id}": token_id for token_id in range(1, vocab_size - ovl.OFFSET)}
+        )
+        Tokenizer(models.WordLevel(tokenizer_vocab, unk_token="[UNK]")).save(str(self.tok_path))
         model = ovl.TinyGPT(**ovl.RECIPE["model"])
         torch.save(model.state_dict(), self.run / "conversation-model.pt")
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_tokenizer_covers_every_text_token_id(self):
+        tokenizer = Tokenizer.from_file(str(self.tok_path))
+        last_text_token_id = ovl.RECIPE["model"]["vocab_size"] - ovl.OFFSET
+
+        self.assertEqual(tokenizer.get_vocab_size(), last_text_token_id)
+        self.assertTrue(
+            all(tokenizer.id_to_token(token_id) is not None for token_id in range(last_text_token_id))
+        )
 
     def test_temperature_zero_uses_greedy_decoding(self):
         a = argparse.Namespace(
@@ -86,6 +100,47 @@ class ChatCommandTests(unittest.TestCase):
             else:
                 expected = torch.softmax(controlled_logits[0, -1] / temperature, dim=-1)
                 torch.testing.assert_close(probabilities, expected)
+
+    def test_default_temperature_matches_legacy_seeded_sampling(self):
+        vocab_size = ovl.RECIPE["model"]["vocab_size"]
+        token_count = 12
+        seed = 731
+        temperature = 0.8
+        controlled_logits = torch.zeros(1, 10, vocab_size)
+        controlled_logits[0, -1] = torch.sin(torch.arange(vocab_size) * 0.17) * 0.4
+        controlled_logits[0, -1, :ovl.OFFSET] = -1000.0
+        legacy_probs = torch.softmax(controlled_logits[0, -1] / temperature, -1)
+        legacy_generator = torch.Generator(device="cpu").manual_seed(seed)
+        expected_ids = [
+            int(torch.multinomial(legacy_probs, 1, generator=legacy_generator))
+            for _ in range(token_count)
+        ]
+        probabilities_seen = []
+        sampled_ids = []
+        real_multinomial = torch.multinomial
+
+        def record_sample(probabilities, *args, **kwargs):
+            probabilities_seen.append(probabilities.clone())
+            token = real_multinomial(probabilities, *args, **kwargs)
+            sampled_ids.append(int(token))
+            return token
+
+        a = argparse.Namespace(
+            run=str(self.run), tokenizer=str(self.tok_path), prompt="Hello",
+            model="conversation", tokens=token_count, temperature=temperature, seed=seed,
+        )
+        with mock.patch.object(ovl.TinyGPT, "forward", return_value=controlled_logits), \
+             mock.patch("torch.multinomial", side_effect=record_sample) as multinomial, \
+             mock.patch.object(Tokenizer, "decode", return_value="decoded") as decode, \
+             contextlib.redirect_stdout(io.StringIO()):
+            ovl.cmd_chat(a)
+
+        self.assertEqual(sampled_ids, expected_ids)
+        self.assertEqual(sampled_ids, [9551, 4677, 1796, 9178, 5805, 1895, 31060, 15878, 27871, 23094, 7003, 449])
+        self.assertEqual(multinomial.call_count, token_count)
+        self.assertEqual(len(probabilities_seen), token_count)
+        self.assertTrue(all(torch.equal(probabilities, legacy_probs) for probabilities in probabilities_seen))
+        self.assertEqual(decode.call_args[0][0], [token_id - ovl.OFFSET for token_id in expected_ids])
 
     def test_negative_or_non_finite_temperature_exits_cleanly(self):
         for temperature in (-0.5, float("nan"), float("inf")):

@@ -935,8 +935,10 @@ def cmd_chat(a):
         if a.temperature == 0:
             nxt = int(logits.argmax())
         else:
-            sampling_logits = logits.double() if a.temperature < torch.finfo(logits.dtype).tiny else logits
-            scaled_logits = (sampling_logits - sampling_logits.max()) / a.temperature
+            scaled_logits = logits / a.temperature
+            if not torch.isfinite(scaled_logits).all():
+                sampling_logits = logits.double()
+                scaled_logits = (sampling_logits - sampling_logits.max()) / a.temperature
             probs = torch.softmax(scaled_logits, -1)
             nxt = int(torch.multinomial(probs, 1, generator=g))
         if nxt == EOS:
