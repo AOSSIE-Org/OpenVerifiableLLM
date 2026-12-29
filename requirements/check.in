@@ -1,0 +1,9 @@
+# Packages that simple/check_release.sh installs for the laptop check of the release: no GPU.
+# Shared packages keep the pins of preparation.lock (-c in the command below), and the indexes are
+# the same as in preparation.in, for the same reason (#357).
+--index-url https://download.pytorch.org/whl/cpu
+--extra-index-url https://pypi.org/simple
+numpy
+huggingface_hub
+torch==2.14.0+cpu ; sys_platform != "darwin"
+torch==2.14.0 ; sys_platform == "darwin"

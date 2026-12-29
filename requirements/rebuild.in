@@ -1,0 +1,3 @@
+# The installer that simple/rebuild_prep.sh uses for Python 3.12.14 and for preparation.lock.
+# uv 0.9 cannot fetch Python 3.12.14.
+uv==0.12.5

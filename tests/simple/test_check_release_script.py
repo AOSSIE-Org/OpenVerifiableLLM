@@ -1,4 +1,5 @@
 """check_release.sh's install step, with stand-ins for python3 and uname: no network, no install."""
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -8,12 +9,14 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "simple" / "check_release.sh"
+LOCK = SCRIPT.parents[1] / "requirements" / "check.lock"
+INSTALL = f"-m pip install -q --require-hashes -r {LOCK}"
 # On macOS /bin/bash is always 3.2, even when a newer bash comes first on PATH.
 BASH = "/bin/bash" if os.path.exists("/bin/bash") else shutil.which("bash")
 
 # Logs its arguments. `-m venv DIR` puts a copy in DIR (using bin/python by default or
-# Scripts/python.exe when FAKE_VENV_LAYOUT=windows); installing torch fails while $FAKE_FAIL is
-# set; the download step (`python - ...`) exits 7, which ends the script right after the install.
+# Scripts/python.exe when FAKE_VENV_LAYOUT=windows); the install from check.lock fails while
+# $FAKE_FAIL is set; the lock is hashed by the real Python; the download step (`python - ...`) exits 7, which ends the script right after the install.
 # The CA check (`python -c "import ssl..."`) runs in the real Python, with $FAKE_CAFILE and $FAKE_CAPATH
 # as its default certificate file and directory.
 FAKE_PYTHON = """#!/bin/sh
@@ -27,7 +30,8 @@ case "$*" in
       mkdir -p "$3/bin"; cp "$0" "$3/bin/python"
     fi
     ;;
-  *" torch") [ -z "$FAKE_FAIL" ] || exit 9 ;;
+  "-c import hashlib"*) exec "$REAL_PYTHON" "$@" ;;
+  *"check.lock") [ -z "$FAKE_FAIL" ] || exit 9 ;;
   "-c import ssl"*) SSL_CERT_FILE=$FAKE_CAFILE SSL_CERT_DIR=$FAKE_CAPATH exec "$REAL_PYTHON" "$@" ;;
   "- "*) echo "SSL_CERT_FILE=$SSL_CERT_FILE" >> "$FAKE_LOG"; exit 7 ;;
 esac
@@ -65,22 +69,36 @@ class CheckReleaseInstall(unittest.TestCase):
     def logged_calls(self):
         return [x.removeprefix("CALL:") for x in (self.dir / "log").read_text().splitlines() if x.startswith("CALL:")]
 
-    def test_macos_installs_torch_without_an_index(self):
-        # Fails on macOS's bash 3.2 if the empty TORCH_INDEX is expanded unguarded.
-        code, err, pip = self.run_script("Darwin")
-        self.assertEqual(code, 7, err)
-        self.assertIn("-m pip install -q torch", pip)
+    def test_the_only_install_is_the_hash_lock(self):
+        # One pip call on every system, and it takes nothing that check.lock does not pin by sha256.
+        for system in ("Darwin", "Linux", "MINGW64_NT-10.0-26100"):
+            with self.subTest(system):
+                shutil.rmtree(self.dir / "work", ignore_errors=True)
+                code, err, pip = self.run_script(system)
+                self.assertEqual(code, 7, err)
+                self.assertEqual(pip, [INSTALL])
 
-    def test_linux_installs_cpu_only_torch(self):
-        code, err, pip = self.run_script("Linux")
-        self.assertEqual(code, 7, err)
-        self.assertIn("-m pip install -q --index-url https://download.pytorch.org/whl/cpu torch", pip)
+    def test_an_environment_from_another_lock_is_installed_again(self):
+        self.assertEqual(self.run_script("Linux")[0], 7)
+        marker = self.dir / "work" / "venv" / ".ovl-installed"
+        self.assertEqual(marker.read_text().strip(), hashlib.sha256(LOCK.read_bytes()).hexdigest())
+        for old in ("", "0" * 64 + "\n"):  # the marker of the unpinned install was empty
+            marker.write_text(old)
+            code, err, pip = self.run_script("Linux")
+            self.assertEqual(code, 7, err)
+            self.assertEqual(pip, [INSTALL])
+
+    def test_a_failed_install_stops_the_script_with_no_marker(self):
+        code, err, _ = self.run_script("Linux", fail="1")
+        self.assertEqual(code, 1, err)
+        self.assertIn("could not install requirements/check.lock", err)
+        self.assertFalse((self.dir / "work" / "venv" / ".ovl-installed").exists())
 
     def test_interrupted_install_is_redone_and_a_finished_one_is_kept(self):
-        self.assertEqual(self.run_script("Darwin", fail="1")[0], 9)
+        self.assertEqual(self.run_script("Darwin", fail="1")[0], 1)
         code, err, pip = self.run_script("Darwin")
         self.assertEqual(code, 7, err)
-        self.assertIn("-m pip install -q numpy huggingface_hub", pip)
+        self.assertEqual(pip, [INSTALL])
         code, err, pip = self.run_script("Darwin")
         self.assertEqual(code, 7, err)
         self.assertEqual(pip, [])
@@ -88,10 +106,10 @@ class CheckReleaseInstall(unittest.TestCase):
     def test_missing_python_is_rebuilt_and_a_failed_rebuild_is_retried(self):
         self.assertEqual(self.run_script("Darwin")[0], 7)
         (self.dir / "work" / "venv" / "bin" / "python").unlink()
-        self.assertEqual(self.run_script("Darwin", fail="1")[0], 9)
+        self.assertEqual(self.run_script("Darwin", fail="1")[0], 1)
         code, err, pip = self.run_script("Darwin")
         self.assertEqual(code, 7, err)
-        self.assertIn("-m pip install -q numpy huggingface_hub", pip)
+        self.assertEqual(pip, [INSTALL])
 
     def test_windows_venv_reuse_and_interrupted_retry(self):
         win_python = self.dir / "work" / "venv" / "Scripts" / "python.exe"
@@ -100,7 +118,7 @@ class CheckReleaseInstall(unittest.TestCase):
 
         # Fresh creation with interrupted install (no .ovl-installed written).
         code, err, pip = self.run_script("MINGW64_NT-10.0-26100", fail="1", FAKE_VENV_LAYOUT="windows")
-        self.assertEqual(code, 9, err)
+        self.assertEqual(code, 1, err)
         self.assertFalse(unix_python.exists())
         self.assertTrue(win_python.is_file())
         self.assertFalse(marker.exists())
@@ -110,7 +128,7 @@ class CheckReleaseInstall(unittest.TestCase):
         code, err, pip = self.run_script("MINGW64_NT-10.0-26100", FAKE_VENV_LAYOUT="windows")
         self.assertEqual(code, 7, err)
         self.assertFalse(unix_python.exists())
-        self.assertIn("-m pip install -q numpy huggingface_hub", pip)
+        self.assertEqual(pip, [INSTALL])
         self.assertTrue(marker.is_file())
         self.assertIn(str(win_python), self.logged_calls())
 
@@ -126,7 +144,7 @@ class CheckReleaseInstall(unittest.TestCase):
         code, err, pip = self.run_script("MINGW64_NT-10.0-26100", FAKE_VENV_LAYOUT="windows")
         self.assertEqual(code, 7, err)
         self.assertFalse(unix_python.exists())
-        self.assertIn("-m pip install -q torch", pip)
+        self.assertEqual(pip, [INSTALL])
         self.assertIn(str(win_python), self.logged_calls())
 
     def cert_file(self, **extra):
