@@ -118,6 +118,7 @@ Method, results, cost and lessons: [docs/how-it-works.md](docs/how-it-works.md).
 | [`audit/`](audit/README.md) | Outside reviews and our responses |
 | [`security-reviews/`](security-reviews/) | Security reviews and their fixes |
 | `requirements/preparation.lock` | The hash-locked CPU environment that CI installs |
+| `requirements/check.lock` | The hash-locked packages that `simple/check_release.sh` installs |
 | [`brand/`](brand/Brand.md) | Logo, colours and typography |
 | [`.github/workflows/`](.github/workflows/) | GitHub Actions workflows: CI, CodeQL and Scorecard |
 | [`MAINTAINERS.md`](MAINTAINERS.md) | Project maintainers, mentors and vulnerability reporting |

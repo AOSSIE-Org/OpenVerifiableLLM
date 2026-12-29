@@ -4,7 +4,8 @@
 #   git clone --depth 1 https://github.com/AOSSIE-Org/OpenVerifiableLLM
 #   bash OpenVerifiableLLM/simple/check_release.sh            # works in ./ovl-check
 #
-# It makes a Python environment (CPU-only PyTorch), downloads the release without its
+# It makes a Python environment (CPU-only PyTorch; every package pinned by sha256 in
+# requirements/check.lock), downloads the release without its
 # checkpoints, checks the four required files against the anchored hash list, then runs
 # `ovl.py verify`: the record's hash chain, its two timestamps, and the released weights.
 # Takes about 2 minutes. Needs Python 3.12 or newer, git, openssl and network access. Set OVL_PYTHON to use an existing
@@ -34,20 +35,22 @@ else
   BASE=$(command -v python3 || command -v python) || fail "Python 3.12 or newer not found"
   "$BASE" -c 'import sys; sys.exit(sys.version_info < (3, 12))' || fail "needs Python 3.12 or newer, found $("$BASE" -V)"
   PY=$(venv_python "$WORK/venv")
-  # The marker is written last, so an install that stopped halfway is redone, not skipped.
-  if [ -z "$PY" ] || [ ! -f "$WORK/venv/.ovl-installed" ]; then
+  # Every package is pinned by version and sha256 in requirements/check.lock (check.in lists them).
+  # The marker holds the lock's hash and is written last. An install that stopped halfway, or one
+  # made from another lock, is redone, not skipped.
+  LOCK=$CODE/requirements/check.lock
+  LOCK_ID=$("$BASE" -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$LOCK") \
+    || fail "$LOCK not found; run this script from a checkout of the repository"
+  [ -n "$LOCK_ID" ] || fail "could not hash $LOCK"
+  if [ -z "$PY" ] || [ "$(cat "$WORK/venv/.ovl-installed" 2>/dev/null)" != "$LOCK_ID" ]; then
     echo "== Python environment in $WORK/venv"
     rm -f "$WORK/venv/.ovl-installed"
     "$BASE" -m venv "$WORK/venv"
     PY=$(venv_python "$WORK/venv")
     [ -n "$PY" ] || fail "venv created in $WORK/venv, but no Python interpreter was found"
-    "$PY" -m pip install -q --upgrade pip
-    # On Linux the default PyTorch download includes CUDA (several GB); this check needs only the CPU.
-    [ "$(uname -s)" = Linux ] && TORCH_INDEX=(--index-url https://download.pytorch.org/whl/cpu) || TORCH_INDEX=()
-    # macOS has bash 3.2, where "${TORCH_INDEX[@]}" alone is an unbound variable when the array is empty.
-    "$PY" -m pip install -q ${TORCH_INDEX[@]+"${TORCH_INDEX[@]}"} torch
-    "$PY" -m pip install -q numpy huggingface_hub
-    touch "$WORK/venv/.ovl-installed"
+    # CPU-only PyTorch: the lock takes it from the PyTorch CPU index, except on macOS (PyPI).
+    "$PY" -m pip install -q --require-hashes -r "$CODE/requirements/check.lock" || fail "could not install requirements/check.lock; set OVL_PYTHON to use your own environment"
+    printf '%s\n' "$LOCK_ID" > "$WORK/venv/.ovl-installed"
   fi
 fi
 # python.org's Python on macOS has no CA certificates until its "Install Certificates" step is run, and
