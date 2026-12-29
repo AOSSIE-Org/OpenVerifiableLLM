@@ -1057,7 +1057,8 @@ class AtomicSaveTests(unittest.TestCase):
                 raise OSError("interrupted")
             return real_save(obj, path, *args, **kwargs)
 
-        def invoke_final_boundary(_data, _model, o, on_boundary, *_rest):
+        def invoke_final_boundary(_data, _model, o, on_boundary, *_rest, check_boundary_loss=False):
+            self.assertTrue(check_boundary_loss)
             on_boundary("final", ovl.initial_control(), o)
 
         args = argparse.Namespace(data=str(self.run), out=str(self.run))

@@ -29,6 +29,14 @@ data directory, `prepared/8de1d600…` in the
 [release dataset](https://huggingface.co/datasets/AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence).
 On a CPU, set `OVL_DEVICE=cpu`.
 
+Training rejects non-finite loss at reporting updates and update-driven checkpoint boundaries,
+before writing the checkpoint or its chain entry. The optimizer has already updated in memory
+at this point. This check does not validate every intermediate update, gradient, model parameter
+or optimizer tensor. Boundaries without a training update do not check a loss.
+During segment verification, MATCH/MISMATCH describes comparison with the recorded boundary
+and state digests, not numerical loss validity. The additional checkpoint-boundary loss check
+applies only when training saves checkpoints. Replay retains its original immediate-exit
+behavior for non-finite loss at every 1,000-update reporting interval.
 `run_full.sh` determines training completion from the last validated entry in `chain.jsonl`.
 An incomplete record resumes from its last committed checkpoint even if `conversation-model.pt`
 was already installed. A missing or empty record starts training normally; an invalid record

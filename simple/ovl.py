@@ -385,9 +385,10 @@ def initial_control():
             "batches": hashlib.sha256(b"ovl.simple.batches.v2").hexdigest()}
 
 
-def run_phases(data, model, opt, on_boundary, start=None, start_kind=None):
+def run_phases(data, model, opt, on_boundary, start=None, start_kind=None, *, check_boundary_loss=False):
     """Drive every stage from `start`; call on_boundary(kind, control, opt) at each boundary.
-    on_boundary may return STOP to end early (segment verification)."""
+    on_boundary may return STOP to end early (segment verification).
+    Training enables check_boundary_loss before persisting checkpoints."""
     ctl = start or initial_control()
     if start is None and on_boundary("initial", ctl, opt) == STOP:
         return ctl
@@ -412,14 +413,17 @@ def run_phases(data, model, opt, on_boundary, start=None, start_kind=None):
             ctl = {**ctl, "global_step": ctl["global_step"] + 1, "phase_step": ctl["phase_step"] + 1,
                    "cursor": cursor, "pos": after,
                    "batches": hashlib.sha256(bytes.fromhex(ctl["batches"]) + bh).hexdigest()}
-            if ctl["phase_step"] % 1000 == 0:
+            end = next_target(ctl["cursor"], ranges) == total
+            should_report = ctl["phase_step"] % 1000 == 0
+            should_checkpoint = end or ctl["phase_step"] % RECIPE["boundary_every"] == 0
+            if should_report or (should_checkpoint and check_boundary_loss):
                 lv = loss.item()
                 if not math.isfinite(lv):
                     raise SystemExit(f"nonfinite loss at step {ctl['global_step']}")
+            if should_report:
                 rate = ctl["phase_step"] / (time.time() - t0)
                 print(f"{phase} step {ctl['phase_step']} loss {lv:.4f} {1000 / rate:.1f} ms/update", flush=True)
-            end = next_target(ctl["cursor"], ranges) == total
-            if end or ctl["phase_step"] % RECIPE["boundary_every"] == 0:
+            if should_checkpoint:
                 kind = ("final" if (phase, epoch) == plan[-1] else "base" if phase == "wikipedia" else "epoch") \
                     if end else "progress"
                 if on_boundary(kind, ctl, opt) == STOP:
@@ -595,7 +599,8 @@ def _run_train(a, out):
         if TIMESTAMP:
             stamping.append(stamp.stamp_async(out, entry))
 
-    run_phases(a.data, model, opt, boundary, start, chain[-1]["kind"] if start is not None else None)
+    run_phases(a.data, model, opt, boundary, start, chain[-1]["kind"] if start is not None else None,
+               check_boundary_loss=True)
     for t in stamping:
         t.join(timeout=120)
     print("training complete", flush=True)
@@ -662,7 +667,7 @@ def cmd_fork(a):
 
 
 def verify_segment(data, run, chain, k):
-    """Recompute boundary k -> k+1 from checkpoint k; True if it matches bit for bit."""
+    """Replay k -> k+1 and compare the recorded boundary and state digests."""
     want = chain[k + 1]
     if want["kind"] == "fork":  # same state; the control only adds the recorded exclusion
         model, _ = fresh()
