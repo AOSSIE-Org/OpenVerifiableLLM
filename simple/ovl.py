@@ -601,6 +601,16 @@ def _run_train(a, out):
     print("training complete", flush=True)
 
 
+def valid_exclusion_range(pair, cursor):
+    """True if pair is [target_start, targets] with int (not bool) values, start >= cursor, targets > 0."""
+    return (
+        type(cursor) is int
+        and isinstance(pair, (list, tuple)) and len(pair) == 2
+        and type(pair[0]) is int and type(pair[1]) is int
+        and pair[0] >= cursor and pair[1] > 0
+    )
+
+
 def cmd_fork(a):
     """Fork a published run at boundary K without some Wikipedia documents it had not reached.
 
@@ -653,9 +663,12 @@ def cmd_fork(a):
         sys.exit(f"cannot read wikipedia/documents.jsonl: {e}")
     if digest.hexdigest() != expected:
         sys.exit("wikipedia/documents.jsonl sha256 mismatch against wikipedia/stream.json")
-    for identity, (target_start, _) in zip(docs, ranges):
-        if target_start < start["cursor"]:
+    for identity, pair in zip(docs, ranges):
+        target_start, target_count = pair
+        if type(start["cursor"]) is int and type(target_start) is int and target_start < start["cursor"]:
             sys.exit(f"page {identity[1]} was already trained before boundary {k}")
+        if not valid_exclusion_range(pair, start["cursor"]):
+            sys.exit(f"page {identity[1]} has invalid target range [{target_start!r}, {target_count!r}]")
     if len(docs) != len(pages):
         sys.exit("not every requested page is in the Wikipedia stream")
     out.mkdir(parents=True, exist_ok=False)
@@ -699,12 +712,7 @@ def verify_segment(data, run, chain, k):
         ranges = excl.get("wikipedia") if isinstance(excl, dict) and set(excl) == {"wikipedia"} else None
         ok_ranges = (
             type(cursor) is int and isinstance(ranges, list) and bool(ranges)
-            and all(
-                isinstance(r, (list, tuple)) and len(r) == 2
-                and type(r[0]) is int and type(r[1]) is int
-                and r[0] >= cursor and r[1] > 0
-                for r in ranges
-            )
+            and all(valid_exclusion_range(r, cursor) for r in ranges)
         )
         ok = (want["state"] == chain[k]["state"] and want["model"] == chain[k]["model"] and
               added == chain[k]["control"] and "exclude" not in chain[k]["control"] and
