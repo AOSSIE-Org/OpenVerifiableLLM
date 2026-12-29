@@ -102,7 +102,8 @@ class CheckerPodTests(unittest.TestCase):
             exec(compile(self.before_script, str(CHECKER_POD), "exec"), ns)
         return tuple(int(x) for x in buf.getvalue().split())
 
-    def _exec_report(self, verify_rc, before_local, before_verif, digi_ok=True, free_ok=True, free_fetch_ok=True):
+    def _exec_report(self, verify_rc, before_local, before_verif, digi_ok=True, free_ok=True, free_fetch_ok=True,
+                     failed_exit_prints_ok=False):
         argv = [
             "checker_pod.py",
             str(self.run_dir),
@@ -125,7 +126,8 @@ class CheckerPodTests(unittest.TestCase):
             tsr = cmd[cmd.index("-in") + 1]
             ok = digi_ok if tsr.endswith("anchor.digicert.tsr") else free_ok
             return subprocess.CompletedProcess(
-                cmd, 0 if ok else 1, stdout="Verification: OK\n" if ok else "Verification: FAILED\n", stderr=""
+                cmd, 0 if ok else 1,
+                stdout="Verification: OK\n" if ok or failed_exit_prints_ok else "Verification: FAILED\n", stderr=""
             )
 
         def fake_urlopen(url, timeout=30):
@@ -182,6 +184,18 @@ class CheckerPodTests(unittest.TestCase):
         code2, out2 = self._exec_report(verify_rc=0, before_local=0, before_verif=0, digi_ok=True, free_fetch_ok=False)
         self.assertEqual(code2, 1)
         self.assertIn("OVL check FAIL:", out2)
+
+    def test_openssl_nonzero_exit_fails_even_with_the_ok_line(self):
+        (self.run_dir / "local-verifications.jsonl").write_text(
+            json.dumps(self.pass_record) + "\n", encoding="utf-8"
+        )
+        for failing in ("digi_ok", "free_ok"):
+            with self.subTest(failing):
+                code, out = self._exec_report(verify_rc=0, before_local=0, before_verif=0,
+                                              failed_exit_prints_ok=True, **{failing: False})
+                self.assertEqual(code, 1)
+                self.assertIn("timestamp FAILED", out)
+                self.assertIn("OVL check FAIL:", out)
 
     def test_pass_when_fresh_record_and_both_timestamps_ok(self):
         (self.run_dir / "local-verifications.jsonl").write_text(

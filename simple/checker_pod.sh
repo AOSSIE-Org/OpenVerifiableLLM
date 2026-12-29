@@ -95,7 +95,8 @@ def verify_tsr(tsr_path, trust_args):
         ["openssl", "ts", "-verify", "-in", tsr_path, "-data", f"{pub}/anchor.json", *trust_args],
         capture_output=True, text=True,
     )
-    ok = "Verification: OK" in v.stdout
+    # Both are required: a nonzero exit is a failure even if the output has the OK line (as in stamp.py).
+    ok = v.returncode == 0 and "Verification: OK" in v.stdout
     return ok, ("timestamp OK" if ok else "timestamp FAILED")
 
 digi_tsr = f"{pub}/anchor.digicert.tsr"
