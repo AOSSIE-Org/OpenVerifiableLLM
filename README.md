@@ -87,7 +87,7 @@ To run each step yourself, pinned to the v1.1.0 code, see [docs/verify.md](docs/
 the last line of the log. Then terminate the pod. Post the line in Discord: every independent check
 counts.
 
-All the details, including macOS and checking by hand: [docs/verify.md](docs/verify.md).
+All the details, including Windows, macOS and checking by hand: [docs/verify.md](docs/verify.md).
 
 ## How it works
 

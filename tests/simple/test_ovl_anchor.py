@@ -162,6 +162,35 @@ class AnchorHead(unittest.TestCase):
         self.assertEqual(record["result"], "PASS")
 
 
+class SystemCaTests(unittest.TestCase):
+    def test_falls_back_to_certifi_when_system_bundle_is_missing(self):
+        fake_certifi = mock.Mock()
+        fake_certifi.where.return_value = "/certifi/cacert.pem"
+
+        with mock.patch.object(ovl.stamp.Path, "is_file", return_value=False):
+            with mock.patch.dict("sys.modules", {"certifi": fake_certifi}):
+                self.assertEqual(
+                    ovl.stamp.system_ca(),
+                    "/certifi/cacert.pem",
+                )
+
+        fake_certifi.where.assert_called_once_with()
+
+    def test_verify_reply_fails_without_ca_bundle_before_openssl(self):
+        with mock.patch.object(ovl.stamp.Path, "is_file", return_value=False):
+            with mock.patch.dict("sys.modules", {"certifi": None}):
+                with mock.patch.object(ovl.stamp.subprocess, "run") as openssl_run:
+                    result = ovl.stamp.verify_reply(
+                        "reply.tsr",
+                        "digicert",
+                        ["-data", "anchor.json"],
+                        (None, None),
+                    )
+
+        self.assertEqual(result, (False, "CA bundle unavailable"))
+        openssl_run.assert_not_called()
+
+
 class AnchorTimestamps(unittest.TestCase):
     """A rewritten anchor.json still matches a rewritten chain; only its timestamps catch that."""
 
@@ -203,6 +232,26 @@ class AnchorTimestamps(unittest.TestCase):
         self.assertIn("anchor timestamp digicert: OK", out)
         record = json.loads((self.run / "local-verifications.jsonl").read_text().splitlines()[-1])
         self.assertEqual(set(record["checks"][0]["timestamps"]), set(ovl.stamp.TSA))
+
+    def test_freetsa_is_checked_when_system_ca_is_unavailable(self):
+        """Missing DigiCert system CA must not prevent independent FreeTSA verification."""
+        checked = []
+
+        def verify_one(tsr, name, imprint, certs):
+            checked.append(name)
+            if name == "freetsa":
+                return True, "Oct 20 14:38:43 2026 GMT"
+            return False, "CA bundle unavailable"
+
+        with mock.patch.object(ovl.stamp, "system_ca", return_value=None), \
+             mock.patch.object(ovl.stamp, "verify_reply", side_effect=verify_one), \
+             mock.patch.object(ovl.stamp, "verify_failure_detail", return_value="CA bundle unavailable"), \
+             mock.patch.object(ovl.stamp, "reply_imprint", return_value=None), \
+             mock.patch.object(ovl.stamp, "is_libressl", return_value=False):
+            with self.assertRaisesRegex(SystemExit, "anchor.digicert.tsr.*CA bundle unavailable"):
+                self.verify()
+
+        self.assertEqual(checked, ["freetsa", "digicert"])
 
     def test_edited_anchor_fails_its_timestamps(self):
         # Same chain head, so the head check passes; any other byte change breaks the stamp.

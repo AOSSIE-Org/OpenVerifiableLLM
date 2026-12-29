@@ -81,9 +81,21 @@ def stamp_async(run, entry):
 
 
 def system_ca():
-    """The system CA bundle that holds DigiCert's root: Linux, then macOS."""
-    return next((p for p in ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
-                             "/etc/ssl/cert.pem") if Path(p).exists()), None)
+    """Return a CA bundle that can verify the DigiCert timestamp."""
+    paths = (
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/cert.pem",
+    )
+    for p in paths:
+        if Path(p).is_file():
+            return p
+    try:
+        import certifi
+
+        return certifi.where()
+    except ImportError:
+        return None
 
 
 def freetsa_certs(d):
@@ -95,7 +107,7 @@ def freetsa_certs(d):
 
 def openssl():
     """The openssl to use. OVL_OPENSSL lets macOS users point at Homebrew's openssl@3,
-    since /usr/bin/openssl is LibreSSL and cannot build DigiCert's chain (#364)."""
+    since /usr/bin/openssl is LibreSSL and cannot build DigiCert's chain."""
     return os.environ.get("OVL_OPENSSL", "openssl")
 
 
@@ -116,24 +128,31 @@ def ts_verify(path, name, imprint, certs):
     else:
         bundle = system_ca()
         if bundle is None:
-            # No bundle to verify DigiCert against: fail closed with a named reason instead of
-            # passing a missing file to openssl as the literal path "None".
+            # No bundle to verify DigiCert against: fail closed with a named reason.
             return subprocess.CompletedProcess([], 1, "", "CA bundle unavailable")
         trust = ["-CAfile", str(bundle)]
-    return subprocess.run([openssl(), "ts", "-verify", *imprint, "-in", str(path)] + trust,
-                          capture_output=True, text=True)
+    return subprocess.run(
+        [openssl(), "ts", "-verify", *imprint, "-in", str(path)] + trust,
+        capture_output=True,
+        text=True,
+    )
 
 
 def verify_reply(path, name, imprint, certs):
-    """Check one saved reply with openssl. imprint is ["-digest", hex] or ["-data", file]; returns (ok, time).
-
-    A nonzero exit is a failure even if stdout happens to contain 'Verification: OK'; fail closed.
-    """
+    """Check one saved reply with openssl. Returns (ok, time)."""
     if name != "freetsa" and system_ca() is None:
         return False, "CA bundle unavailable"
     r = ts_verify(path, name, imprint, certs)
-    when = subprocess.run([openssl(), "ts", "-reply", "-in", str(path), "-text"], capture_output=True, text=True).stdout
-    when = next((l.split(":", 1)[1].strip() for l in when.splitlines() if l.startswith("Time stamp:")), "?")
+    when = subprocess.run(
+        [openssl(), "ts", "-reply", "-in", str(path), "-text"],
+        capture_output=True,
+        text=True,
+    ).stdout
+    when = next(
+        (l.split(":", 1)[1].strip() for l in when.splitlines()
+         if l.startswith("Time stamp:")),
+        "?",
+    )
     return r.returncode == 0 and "Verification: OK" in r.stdout, when
 
 

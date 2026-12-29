@@ -750,8 +750,6 @@ def check_anchor_timestamps(anchor, data, out=None):
     the download can rewrite chain.jsonl and anchor.json together, and the anchor check still passes.
     data is the bytes the chain head was compared with; openssl checks a private copy of them, so the
     file can't be swapped between the two checks."""
-    if not stamp.system_ca():
-        sys.exit("no system CA bundle found for the DigiCert timestamp; pass --no-timestamps to skip it")
     digest = hashlib.sha256(data).hexdigest()
     stamped = {}
     with tempfile.TemporaryDirectory() as d:
