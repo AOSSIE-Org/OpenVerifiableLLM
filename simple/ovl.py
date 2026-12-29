@@ -722,11 +722,17 @@ def load_weights(path, chain=None):
     RECIPE builds, when entry 0 records that RECIPE (as the release does)."""
     if str(path).endswith(".safetensors"):
         from safetensors.torch import load_file
-        sd = load_file(path)
+        try:
+            sd = load_file(path)
+        except Exception as err:
+            sys.exit(f"weights {path} could not be loaded: {err}")
     else:
-        sd = torch.load(path, map_location="cpu", weights_only=True)
-        if not isinstance(sd, dict) or not sd or not all(torch.is_tensor(v) for v in sd.values()):
-            sys.exit(f"{path} is not a model state dict")
+        try:
+            sd = torch.load(path, map_location="cpu", weights_only=True)
+        except Exception as err:
+            sys.exit(f"weights {path} could not be loaded: {err}")
+    if not isinstance(sd, dict) or not sd or not all(torch.is_tensor(v) for v in sd.values()):
+        sys.exit(f"{path} is not a model state dict")
     # model_digest hashes each tensor's name, dtype, element count and bytes, but not its shape, and the
     # released digests can't change. A tensor reshaped to the same element count hashes the same, so check
     # the shapes when the chain was trained with this RECIPE. Other tensor names already change the digest.

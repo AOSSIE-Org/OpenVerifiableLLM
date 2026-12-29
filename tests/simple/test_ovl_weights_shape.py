@@ -114,6 +114,27 @@ class WeightsShapeTests(unittest.TestCase):
         chain = [{"recipe": ovl.recipe_digest()}]  # entry 0 records this RECIPE, so the shape check runs
         self.assertEqual(set(ovl.load_weights(self.run / "other.pt", chain)), {"linear.weight"})
 
+    def test_corrupt_pt_is_rejected_cleanly(self):
+        bad = self.run / "corrupt.pt"
+        bad.write_bytes(b"not a valid checkpoint")
+        with self.assertRaisesRegex(SystemExit, "could not be loaded"):
+            self.verify(bad)
+        self.assertFalse((self.run / "local-verifications.jsonl").exists())
+
+    def test_corrupt_safetensors_is_rejected_cleanly(self):
+        bad = self.run / "corrupt.safetensors"
+        bad.write_bytes(b"not a valid safetensors")
+        with self.assertRaisesRegex(SystemExit, "could not be loaded"):
+            self.verify(bad)
+        self.assertFalse((self.run / "local-verifications.jsonl").exists())
+
+    def test_empty_safetensors_is_rejected_cleanly(self):
+        empty = self.run / "empty.safetensors"
+        save_file({}, str(empty))
+        with self.assertRaisesRegex(SystemExit, "is not a model state dict"):
+            self.verify(empty)
+        self.assertFalse((self.run / "local-verifications.jsonl").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
