@@ -63,14 +63,13 @@ timestamps and training steps are left to `ovl.py verify`.
 the question asked to the conversation models. Both default to prompts about the
 removed 3I/ATLAS articles, so pass your own when a fork removes other pages.
 
-`loo_eval.py` reports `base_weight_relative_distance`: the norm of the difference between
-the two base models' weights, divided by the original's norm. It assumes both state dicts
-are tied, as training and `load()` make them: the embedding is stored twice, as
-`transformer.wte.weight` and `lm_head.weight`, so `lm_head.weight` is skipped and the
-embedding counts once in both norms. Outputs from before
-[#437](https://github.com/AOSSIE-Org/OpenVerifiableLLM/pull/437) counted it twice, so they
-are not comparable: they read high when a fork mostly changes the embedding and low when
-it mostly changes other layers.
+`loo_eval.py` reports `base_weight_relative_distance`, the norm of the difference between
+the two base models' learned parameters divided by the original model's parameter norm.
+The tied embedding counts once, and fixed buffers such as the causal attention masks
+are excluded. Earlier results include those masks, which increased the denominator
+without contributing to the difference for the released models. Results from before
+[#437](https://github.com/AOSSIE-Org/OpenVerifiableLLM/pull/437) also counted the embedding
+twice. Recompute older distances with the current evaluator for a like-for-like comparison.
 
 ## Files
 
