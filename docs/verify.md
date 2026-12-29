@@ -30,10 +30,10 @@ and network access.
 On macOS, the system `openssl` is LibreSSL, which cannot build the DigiCert timestamp
 chain. Install Homebrew OpenSSL 3 (`brew install openssl@3`) and export
 `OVL_OPENSSL="$(brew --prefix openssl@3)/bin/openssl"` before running the current verifier.
-The manual commands below use the pinned v1.1.0 verifier, which ignores `OVL_OPENSSL`;
-for those commands and the by-hand `openssl ts -verify` commands, put Homebrew OpenSSL 3
-first on PATH instead (`export PATH="$(brew --prefix openssl@3)/bin:$PATH"`). If you use
-a python.org Python on macOS and the FreeTSA certificate download fails with a certificate
+The legacy v1.1.0 verification command below does not honor `OVL_OPENSSL`. For that
+command and the by-hand `openssl ts -verify` commands, put Homebrew OpenSSL 3 first on
+PATH instead (`export PATH="$(brew --prefix openssl@3)/bin:$PATH"`). If you use a
+python.org Python on macOS and the FreeTSA certificate download fails with a certificate
 error, export `SSL_CERT_FILE=/etc/ssl/cert.pem` as well.
 
 On macOS, install `sha256sum` with `brew install coreutils`; the command is named
