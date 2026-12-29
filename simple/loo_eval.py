@@ -6,7 +6,6 @@ greedy completions for a few prompts. Prints one JSON object.
     python simple/loo_eval.py --data PREP --original RUN --fork FORK [--prompt "3I/ATLAS is"] [--chat-prompt "What is 3I/ATLAS?"]
 """
 import argparse
-import hashlib
 import json
 import pickle
 import random
@@ -74,29 +73,13 @@ def check_data(label, chain, data):
         fail(label, str(err))
 
 
-WIKIPEDIA_FILES = ("documents.jsonl", "tokens.u16", "mask.u8")
+WIKIPEDIA_FILES = ovl.STREAM_FILES
 
 
 def check_files(data):
-    """Hash the Wikipedia files this script reads against the sha256 table in their stream.json.
-
-    The chain records only the stream.json hashes, so this is what ties the local documents,
-    tokens and mask to the chain (the same check as check_prep in fetch.sh)."""
-    directory = Path(data) / "wikipedia"
-    try:
-        files = json.loads((directory / "stream.json").read_text(encoding="utf-8"))["files"]
-        table = {f["path"]: f["sha256"] for f in files}
-    except (ValueError, KeyError, TypeError) as err:
-        sys.exit(f"prepared data: wikipedia/stream.json has no valid files table ({err})")
-    for name in WIKIPEDIA_FILES:
-        if name not in table:
-            sys.exit(f"prepared data: wikipedia/stream.json does not list {name}")
-        path = directory / name
-        if not path.is_file():
-            sys.exit(f"prepared data: {path} not found")
-        with path.open("rb") as f:
-            if hashlib.file_digest(f, "sha256").hexdigest() != table[name]:
-                sys.exit(f"prepared data: wikipedia/{name} differs from the sha256 in wikipedia/stream.json")
+    """Hash the Wikipedia files this script reads against the sha256 table in their stream.json
+    (the same rule as `ovl.py verify` before a replay)."""
+    ovl.check_stream_files(data, ("wikipedia",))
 
 
 def check_base(label, chain, after=None):

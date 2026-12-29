@@ -584,6 +584,73 @@ class ForkBoundaryTests(unittest.TestCase):
         for k in range(2):
             torch.save({"control": self.chain[k]["control"], "model": self.model_state, "opt": self.opt_state},
                        self.run / f"ckpt-{k:05d}.pt")
+        self.bind_stream_files()
+
+    def bind_stream_files(self):
+        """List each phase's stream files with their sha256 in stream.json, and record the new
+        stream.json hashes in entry 0, as a prepared release does."""
+        for phase in ("wikipedia", "conversation"):
+            files = []
+            for name in ovl.STREAM_FILES:
+                path = self.data / phase / name
+                if not path.exists():
+                    path.write_bytes(f"{phase} {name}".encode())
+                files.append({"path": name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+            (self.data / phase / "stream.json").write_text(json.dumps({"files": files}))
+            self.chain[0]["data"][phase] = hashlib.sha256((self.data / phase / "stream.json").read_bytes()).hexdigest()
+        self.chain[1]["previous"] = link(self.chain[0])
+        write_chain(self.run, self.chain)
+
+    def replay_args(self):
+        return argparse.Namespace(run=str(self.run), data=str(self.data), weights=None, segment=[0], random=None,
+                                  all=False, anchor=None, no_anchor=True, no_timestamps=False)
+
+    def test_replay_runs_when_the_stream_files_match_stream_json(self):
+        with mock.patch.object(ovl, "verify_segment", return_value=True) as replay:
+            ovl.cmd_verify(self.replay_args())
+        self.assertEqual(replay.call_count, 1)
+
+    def test_replay_stops_when_a_stream_file_differs_from_stream_json(self):
+        # The stream.json files are unchanged, so entry 0 still matches them; only a stream file differs.
+        for phase in ("wikipedia", "conversation"):
+            for name in ovl.STREAM_FILES:
+                with self.subTest(phase=phase, name=name):
+                    path = self.data / phase / name
+                    honest = path.read_bytes()
+                    path.write_bytes(honest + b"x")
+                    with mock.patch.object(ovl, "verify_segment", return_value=True) as replay, \
+                            self.assertRaisesRegex(SystemExit, f"{phase}/{name} differs from the sha256"):
+                        ovl.cmd_verify(self.replay_args())
+                    replay.assert_not_called()
+                    path.write_bytes(honest)
+                    path.unlink()
+                    with mock.patch.object(ovl, "verify_segment", return_value=True) as replay, \
+                            self.assertRaisesRegex(SystemExit, f"{name} not found"):
+                        ovl.cmd_verify(self.replay_args())
+                    replay.assert_not_called()
+                    path.write_bytes(honest)
+        self.assertFalse((self.run / "local-verifications.jsonl").exists())
+
+    def test_replay_stops_when_stream_json_does_not_list_every_stream_file(self):
+        for label, change, pattern in (
+            ("entry removed", lambda files: files[1:], "does not list documents.jsonl"),
+            ("no table", lambda files: None, "has no valid files table"),
+            ("entry without sha256", lambda files: [{"path": f["path"]} for f in files], "has no valid files table"),
+        ):
+            with self.subTest(label):
+                manifest = self.data / "conversation" / "stream.json"
+                honest = manifest.read_bytes()
+                files = change(json.loads(honest)["files"])
+                manifest.write_text(json.dumps({} if files is None else {"files": files}))
+                self.chain[0]["data"]["conversation"] = hashlib.sha256(manifest.read_bytes()).hexdigest()
+                self.chain[1]["previous"] = link(self.chain[0])
+                write_chain(self.run, self.chain)
+                with mock.patch.object(ovl, "verify_segment", return_value=True) as replay, \
+                        self.assertRaisesRegex(SystemExit, f"conversation/stream.json {pattern}"):
+                    ovl.cmd_verify(self.replay_args())
+                replay.assert_not_called()
+                manifest.write_bytes(honest)
+        self.assertFalse((self.run / "local-verifications.jsonl").exists())
 
     def tearDown(self):
         self.tmp.cleanup()
