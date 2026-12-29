@@ -1170,7 +1170,7 @@ class OptimizerStateReleaseTests(unittest.TestCase):
             def clear(self):
                 pass
 
-        def run_until(data, model, opt, on_boundary, stop_index, clear_state, **kwargs):
+        def run_until(data, model, opt, on_boundary, stop_index, clear_state, start=None, start_kind=None, **kwargs):
             seen = {"n": -1}
 
             def wrapped(kind, ctl, o):
@@ -1181,18 +1181,18 @@ class OptimizerStateReleaseTests(unittest.TestCase):
             if not clear_state:
                 preserved = NoClearState(dict, opt.state)
                 opt.state = preserved
-            return real_run(data, model, opt, wrapped, **kwargs)
+            return real_run(data, model, opt, wrapped, start, start_kind, **kwargs)
 
         for stop_index in range(7):
             with self.subTest(stop_index=stop_index):
                 base_dir = self.root / f"base_{stop_index}"
                 new_dir = self.root / f"new_{stop_index}"
                 with mock.patch.object(
-                    ovl, "run_phases", lambda d, m, o, cb, start=None, start_kind=None, *, i=stop_index, **kwargs: run_until(d, m, o, cb, i, False, **kwargs)
+                    ovl, "run_phases", lambda d, m, o, cb, start=None, start_kind=None, *, i=stop_index, **kwargs: run_until(d, m, o, cb, i, False, start, start_kind, **kwargs)
                 ):
                     ovl.cmd_train(argparse.Namespace(data=str(self.data), out=str(base_dir)))
                 with mock.patch.object(
-                    ovl, "run_phases", lambda d, m, o, cb, start=None, start_kind=None, *, i=stop_index, **kwargs: run_until(d, m, o, cb, i, True, **kwargs)
+                    ovl, "run_phases", lambda d, m, o, cb, start=None, start_kind=None, *, i=stop_index, **kwargs: run_until(d, m, o, cb, i, True, start, start_kind, **kwargs)
                 ):
                     ovl.cmd_train(argparse.Namespace(data=str(self.data), out=str(new_dir)))
                 self.assertEqual(len(ovl.read_chain(base_dir)), stop_index + 1)
