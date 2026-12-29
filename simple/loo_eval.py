@@ -177,6 +177,8 @@ def load_state(path, label):
     path = Path(path)
     try:
         state = ovl.load_weights(path)
+    except SystemExit as err:
+        fail(label, f"cannot read {path}: {err}")
     except (OSError, RuntimeError, EOFError, pickle.UnpicklingError) as err:
         fail(label, f"cannot read {path}: {err}")
     if not isinstance(state, dict) or not all(torch.is_tensor(v) for v in state.values()):
