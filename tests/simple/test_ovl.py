@@ -576,12 +576,10 @@ class ForkBoundaryTests(unittest.TestCase):
         a = self.args(1)
         if not Path(a.out).exists():
             ovl.cmd_fork(a)
-        fork = ovl.read_chain(a.out)
         v = argparse.Namespace(run=a.out, data=str(self.data), weights=None, segment=segment, random=random,
                                all=all_, anchor=None, no_anchor=True)
+        # The initialization check runs for real: setUp builds entry 0 with fresh() under TINY_RECIPE.
         with mock.patch.object(ovl, "check_recipe_and_data"), \
-                mock.patch.object(ovl, "fresh", return_value=(mock.Mock(**{"state_dict.return_value": self.model_state}), None)), \
-                mock.patch.object(ovl, "state_digest", return_value=fork[0]["state"]), \
                 mock.patch.object(ovl, "verify_segment", return_value=True) as replay:
             ovl.cmd_verify(v)
         return [c.args[3] for c in replay.call_args_list]
