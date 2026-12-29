@@ -4,10 +4,13 @@ model_digest hashes each tensor's name, dtype, element count and bytes, but not 
 reshaped to the same element count has the same digest as the released one. Such a file is not the
 released model (it does not even load into it). When entry 0 records this ovl.py's RECIPE, as the
 release does, load_weights checks each of the model's tensors against the shape that RECIPE builds.
+When it can't (entry 0 records no recipe, or another one), verify says so with a WARNING and
+"shapes_checked": false in its report, instead of a PASS that looks like the shapes were checked (#549).
 """
 import argparse
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -71,7 +74,8 @@ class WeightsShapeTests(unittest.TestCase):
         torch.save(self.honest, self.run / "model.pt")
         report = self.verify(self.run / "model.pt")
         self.assertEqual(report["result"], "PASS")
-        self.assertEqual(report["checks"], [{"weights": str(self.run / "model.pt"), "chain_entry": 1, "match": True}])
+        self.assertEqual(report["checks"], [{"weights": str(self.run / "model.pt"), "chain_entry": 1, "match": True,
+                                             "shapes_checked": True}])
 
     def test_honest_safetensors_still_match(self):
         save_file(self.honest, str(self.run / "model.safetensors"))
@@ -113,6 +117,43 @@ class WeightsShapeTests(unittest.TestCase):
         torch.save(sd, self.run / "other.pt")
         chain = [{"recipe": ovl.recipe_digest()}]  # entry 0 records this RECIPE, so the shape check runs
         self.assertEqual(set(ovl.load_weights(self.run / "other.pt", chain)), {"linear.weight"})
+
+    def run_with_recipe(self, recipe):
+        """Rewrite entry 0 (and the link to it) to record another recipe, or none when recipe is None."""
+        first, final = [json.loads(line) for line in (self.run / "chain.jsonl").read_text().splitlines()]
+        first.pop("recipe")
+        if recipe is not None:
+            first["recipe"] = recipe
+        final["previous"] = link(first)
+        (self.run / "chain.jsonl").write_text(json.dumps(first) + "\n" + json.dumps(final) + "\n")
+
+    def verify_skipped(self, weights, reason):
+        # The verdict is still the digest's, but it says the shapes were not checked, on screen and in the report.
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            report = self.verify(weights)
+        self.assertIn(f"WARNING: {weights}: tensor shapes not checked ({reason})", out.getvalue())
+        self.assertFalse(report["checks"][0]["shapes_checked"])
+        return report
+
+    def test_missing_recipe_warns_that_shapes_were_not_checked(self):
+        self.run_with_recipe(None)
+        rows, cols = self.honest[ATTN].shape
+        torch.save(self.reshaped(ATTN, (cols, rows)), self.run / "model.pt")
+        report = self.verify_skipped(self.run / "model.pt", "entry 0 records no recipe")
+        self.assertEqual(report["result"], "PASS")  # only the digest applies, as before, but now it is visible
+
+    def test_different_recipe_warns_that_shapes_were_not_checked(self):
+        self.run_with_recipe("f" * 64)
+        torch.save(self.honest, self.run / "model.pt")
+        report = self.verify_skipped(self.run / "model.pt",
+                                     "entry 0 records a different recipe from this ovl.py's RECIPE")
+        self.assertEqual(report["result"], "PASS")
+
+    def test_checked_shapes_print_no_warning(self):
+        torch.save(self.honest, self.run / "model.pt")
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.verify(self.run / "model.pt")
+        self.assertNotIn("shapes not checked", out.getvalue())
 
 
 if __name__ == "__main__":
