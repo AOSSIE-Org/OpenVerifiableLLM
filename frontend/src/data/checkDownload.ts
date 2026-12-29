@@ -5,7 +5,7 @@
 import type { EvidenceData } from './contracts';
 import { sha256Bytes, sha256Hex } from './sha256';
 import { sameJson } from './validate';
-import { canonicalRecord } from './canonicalRecord';
+import { canonicalRecord, supportsCanonicalNumberTokens } from './canonicalRecord';
 
 export const CHECKED_FILES = ['chain.jsonl', 'anchor.json', 'release-hashes.txt'] as const;
 export type CheckedFile = (typeof CHECKED_FILES)[number];
@@ -126,6 +126,11 @@ function chainLinkFindings(evidence: EvidenceData, lines: string[]): string[] {
   // A legitimate release chain is small. Avoid hashing millions of tiny malicious entries.
   if (!lines.length) return ['The chain is empty; its links and head cannot be checked.'];
   if (lines.length > 10_000) return ['Too many entries to check the chain links and head in this page.'];
+  // Published records already have known hashes. Changed records require the
+  // original JSON number tokens to reproduce Python's canonical encoding.
+  if (lines.some((line, i) => line !== evidence.chain[i]?.record) && !supportsCanonicalNumberTokens()) {
+    return ['This browser cannot verify chain links and head for changed records; the exact-byte comparison is still valid.'];
+  }
   for (let i = 0; i < lines.length; i++) {
     const record = parseJson(lines[i]);
     if (!isObject(record) || record.index !== i || (previous !== undefined && record.previous !== previous)) {

@@ -27,6 +27,16 @@ function numberText(value: number, source: string | undefined): string {
   return text.includes('.') ? text : text + '.0';
 }
 
+// Older browsers may support a reviver but not its original number token context.
+export function supportsCanonicalNumberTokens(): boolean {
+  let supported = false;
+  JSON.parse('1.0', (_key, value: unknown, context?: { source?: string }) => {
+    supported = context?.source === '1.0';
+    return value;
+  });
+  return supported;
+}
+
 export function canonicalRecord(line: string): string {
   // The reviver serializes children first. Using the source token avoids
   // silently treating an integer written as a float as the same hashed value.

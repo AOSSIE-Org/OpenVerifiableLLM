@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { checkFile, expectedHashes, identifyFile } from '../src/data/checkDownload';
 import { canonicalRecord } from '../src/data/canonicalRecord';
 import { sha256Bytes, sha256Hex } from '../src/data/sha256';
@@ -108,6 +108,32 @@ describe('checkFile on changed files', () => {
     expect(check.findings).toEqual([
       'Boundary 3: same values, written differently (spacing or key order), which changes its hash.',
     ]);
+  });
+
+  it('reports unavailable chain verification once when the browser lacks JSON number token context', () => {
+    const lines = evidence.chain.map(entry => entry.record);
+    const edited = JSON.parse(lines[3]);
+    edited.model = 'a'.repeat(64);
+    lines[3] = JSON.stringify(edited);
+    lines[4] = JSON.stringify(JSON.parse(lines[4]));
+    const originalParse = JSON.parse;
+    const parse = vi.spyOn(JSON, 'parse').mockImplementation((text, reviver) =>
+      originalParse(text, reviver ? function (this: unknown, key: string, value: unknown) {
+        return reviver.call(this, key, value);
+      } : undefined),
+    );
+    try {
+      const check = checkFile(evidence, 'chain.jsonl', encode(lines.join('\n') + '\n'));
+      expect(check.match).toBe(false);
+      expect(check.findings).toEqual([
+        'Boundary 3: model differs from the release.',
+        'Boundary 4: same values, written differently (spacing or key order), which changes its hash.',
+        'This browser cannot verify chain links and head for changed records; the exact-byte comparison is still valid.',
+      ]);
+      expect(checkFile(evidence, 'chain.jsonl', encode(chainText)).match).toBe(true);
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it('points at Windows line endings and nothing else', () => {
