@@ -603,7 +603,7 @@ def test_conversation_models_are_asked_the_chat_prompt(evaluation, monkeypatch, 
     assert result["fork_conversation"] == {"completions": {"chat": "fork answer"}}
 
 
-def test_weight_distance_counts_the_tied_embedding_once(evaluation, monkeypatch, capsys):
+def test_weight_distance_uses_unique_parameters_without_buffers(evaluation, monkeypatch, capsys):
     _, fork, original, args = evaluation
     recipe = {**loo.ovl.RECIPE, "context": 64,
               "model": {"vocab_size": 16, "embed_dim": 8, "num_heads": 2, "num_layers": 1,
@@ -612,16 +612,16 @@ def test_weight_distance_counts_the_tied_embedding_once(evaluation, monkeypatch,
     torch.manual_seed(0)
     model = loo.ovl.TinyGPT(**recipe["model"])
     model.lm_head.weight = model.transformer["wte"].weight  # tied, as in training
+    original_weights = torch.nn.utils.parameters_to_vector(model.parameters()).detach().double()
     torch.save(model.state_dict(), original / "base-model.pt")
     with torch.no_grad():
         model.transformer["wte"].weight.add_(0.01)  # the fork differs only in the embedding
+    fork_weights = torch.nn.utils.parameters_to_vector(model.parameters()).detach().double()
     torch.save(model.state_dict(), fork / "base-model.pt")
     for run in (original, fork):  # record the new weights in each base entry, as training would
         digest = loo.ovl.model_digest(torch.load(run / "base-model.pt", weights_only=True))
         rewrite_chain(run, lambda chain, digest=digest: chain[-1].__setitem__("model", digest))
-    ob = torch.load(original / "base-model.pt", weights_only=True)
-    once = [k for k in ob if k != "lm_head.weight"]
-    expected = 0.01 * ob["transformer.wte.weight"].numel() ** 0.5 / sum(float(ob[k].norm() ** 2) for k in once) ** 0.5
+    expected = float((original_weights - fork_weights).norm() / original_weights.norm())
     monkeypatch.setattr(sys, "argv", args + ["--controls", "1"])
     loo.main()
     assert json.loads(capsys.readouterr().out)["base_weight_relative_distance"] == round(expected, 6)

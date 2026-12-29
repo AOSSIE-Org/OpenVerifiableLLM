@@ -308,6 +308,9 @@ def main():
                         "anchor.json and timestamps, and the training steps themselves (use ovl.py verify)"]}
     for name, label in (("original_base", "original"), ("fork_base", "fork")):
         model = build_model(base_states[label])
+        if label == "original":
+            # After tying the embedding, named_parameters lists it once and omits fixed masks.
+            weight_names = [key for key, _ in model.named_parameters()]
         result[name] = {"removed_loss": [round(doc_loss(model, tok, mask, d)[0], 4) for d in gone],
                         "control_loss_mean": round(sum(doc_loss(model, tok, mask, d)[0] for d in controls) / len(controls), 4),
                         "completions": {q: complete(model, tokenizer, q, chat=False) for q in a.prompt}}
@@ -318,12 +321,8 @@ def main():
             result[name] = {"completions": {"chat": complete(model, tokenizer, a.chat_prompt, chat=True)}}
             del model
     ob, fb = base_states["original"], base_states["fork"]
-    # Both state dicts are assumed tied: training ties lm_head.weight to transformer.wte.weight and load()
-    # above does the same, so each file stores the embedding twice. Skip lm_head.weight so the embedding
-    # counts once in both norms. Outputs from before this change counted it twice (see simple/README.md).
-    keys = [k for k in ob if k != "lm_head.weight"]
-    diff = sum(float((ob[k].float() - fb[k].float()).norm() ** 2) for k in keys) ** 0.5
-    norm = sum(float(ob[k].float().norm() ** 2) for k in keys) ** 0.5
+    diff = sum(float((ob[k].float() - fb[k].float()).norm() ** 2) for k in weight_names) ** 0.5
+    norm = sum(float(ob[k].float().norm() ** 2) for k in weight_names) ** 0.5
     result["base_weight_relative_distance"] = round(diff / norm, 6)
     for name in ("original_base", "fork_base"):
         result[name]["removed_minus_control"] = [round(x - result[name]["control_loss_mean"], 4) for x in result[name]["removed_loss"]]
