@@ -282,6 +282,9 @@ def test_export_reports_non_contiguous_tokenizer_ids(tmp_path):
 @pytest.mark.parametrize("damage, message", [
     ("changed", "differs from tokenizer_sha256"),
     ("no-hash", "cannot read tokenizer_sha256"),
+    ("null-hash", "missing or invalid tokenizer_sha256"),
+    ("empty-hash", "missing or invalid tokenizer_sha256"),
+    ("non-string-hash", "missing or invalid tokenizer_sha256"),
     ("no-stream", "cannot read tokenizer_sha256"),
 ])
 def test_export_refuses_an_unverified_tokenizer(tmp_path, damage, message):
@@ -291,9 +294,17 @@ def test_export_refuses_an_unverified_tokenizer(tmp_path, damage, message):
         path.write_bytes(path.read_bytes() + b" ")  # still valid JSON, different bytes
     elif damage == "no-hash":
         (tmp_path / "conversation" / "stream.json").write_text("{}", encoding="utf-8")
+    elif damage == "null-hash":
+        (tmp_path / "conversation" / "stream.json").write_text('{"tokenizer_sha256": null}', encoding="utf-8")
+    elif damage == "empty-hash":
+        (tmp_path / "conversation" / "stream.json").write_text('{"tokenizer_sha256": ""}', encoding="utf-8")
+    elif damage == "non-string-hash":
+        (tmp_path / "conversation" / "stream.json").write_text('{"tokenizer_sha256": 123}', encoding="utf-8")
     else:
         (tmp_path / "wikipedia" / "stream.json").unlink()
     r = run_export(tmp_path)
     assert r.returncode != 0 and message in r.stderr, r.stderr
+    if damage == "no-stream":
+        assert "PREP/tokenizer/tokenizer.json" in r.stderr, r.stderr
     assert "Traceback" not in r.stderr
     assert not (tmp_path / "out.gguf").exists()

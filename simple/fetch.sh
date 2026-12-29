@@ -19,7 +19,7 @@ for phase in wikipedia conversation; do
 done
 # check_prep DIR: every prepared stream file matches the sha256 in its stream.json, and
 # tokenizer.json matches the tokenizer_sha256 recorded there.
-SIMPLE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+SIMPLE_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd)
 check_prep() {
   # Before the .verified shortcut: folders marked by older code never had the tokenizer checked.
   python3 - "$1" "$SIMPLE_DIR" <<'PY' || return 1
