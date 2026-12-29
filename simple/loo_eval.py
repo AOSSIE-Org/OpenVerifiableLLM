@@ -19,6 +19,7 @@ import torch.nn.functional as F
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ovl  # noqa: E402
 from data import BOS, EOS, USER, ASSISTANT, OFFSET, stream_arrays  # noqa: E402
+from tokenizer_check import check_tokenizer  # noqa: E402
 
 
 def fail(label, message):
@@ -257,8 +258,10 @@ def main():
         fail("fork", f"base entry excludes different documents than fork entry {fork_index}")
     check_origin(original_chain, fork_chain, k)
     check_files(a.data)
+    tokenizer_path = Path(a.data) / "tokenizer" / "tokenizer.json"
+    check_tokenizer(tokenizer_path)
     from tokenizers import Tokenizer
-    tokenizer = Tokenizer.from_file(str(Path(a.data) / "tokenizer" / "tokenizer.json"))
+    tokenizer = Tokenizer.from_file(str(tokenizer_path))
     removed = dict(entry["control"]["exclude"]["wikipedia"])
     lo = entry["control"]["cursor"]
     hi = min(original_base["control"]["cursor"], fork_base["control"]["cursor"])  # controls trained by both
@@ -299,13 +302,13 @@ def main():
                     "recipe digest in entry 0 of both chains",
                     "wikipedia/stream.json and conversation/stream.json against entry 0 of both chains",
                     "wikipedia/" + ", ".join(WIKIPEDIA_FILES) + " against wikipedia/stream.json",
+                    "tokenizer/tokenizer.json against tokenizer_sha256 in both stream.json files",
                     f"fork entries 0..{k} equal the original's",
                     "original has no fork entry or exclusions",
                     "fork base entry keeps the fork entry's exclusions",
                     "base-model.pt of both runs against their base entries"]
                    + [f"{label} conversation-model.pt against its final entry" for label in conversation_states],
-        "not_checked": ["tokenizer/tokenizer.json (recorded in neither the chain nor stream.json)",
-                        "anchor.json and timestamps, and the training steps themselves (use ovl.py verify)"]}
+        "not_checked": ["anchor.json and timestamps, and the training steps themselves (use ovl.py verify)"]}
     for name, label in (("original_base", "original"), ("fork_base", "fork")):
         model = build_model(base_states[label])
         result[name] = {"removed_loss": [round(doc_loss(model, tok, mask, d)[0], 4) for d in gone],

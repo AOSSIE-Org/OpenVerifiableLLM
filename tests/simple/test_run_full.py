@@ -40,7 +40,8 @@ def fixture(tmp_path_factory):
         (directory / "documents.jsonl").write_text("".join(json.dumps(d) + "\n" for d in docs))
         files = [{"path": name, "sha256": hashlib.sha256((directory / name).read_bytes()).hexdigest()}
                  for name in ("documents.jsonl", "tokens.u16", "mask.u8")]
-        (directory / "stream.json").write_text(json.dumps({"targets": sum(mask) * 3, "files": files}))
+        (directory / "stream.json").write_text(json.dumps({"targets": sum(mask) * 3, "files": files,
+                        "tokenizer_sha256": hashlib.sha256((prep / "tokenizer/tokenizer.json").read_bytes()).hexdigest()}))
     binary.mkdir()
     # Route only the recipe/hardware environment. The CLI, reader, training, writer,
     # verifier and chat handlers all execute the checkout's production code.

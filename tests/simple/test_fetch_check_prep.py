@@ -15,13 +15,16 @@ BASH = shutil.which("bash")
 
 def make_prep(root):
     """Write a prepared folder whose stream.json files list the sha256 of each stream file."""
+    (root / "tokenizer").mkdir(parents=True)
+    (root / "tokenizer" / "tokenizer.json").write_bytes(b"{}")
+    tokenizer_sha256 = hashlib.sha256(b"{}").hexdigest()
     for phase in ("wikipedia", "conversation"):
         (root / phase).mkdir(parents=True)
         files = []
         for name, data in (("tokens.u16", b"\x01\x00\x02\x00"), ("mask.u8", b"\x00\x01")):
             (root / phase / name).write_bytes(data)
             files.append({"path": name, "sha256": hashlib.sha256(data).hexdigest()})
-        (root / phase / "stream.json").write_text(json.dumps({"files": files}), encoding="utf-8")
+        (root / phase / "stream.json").write_text(json.dumps({"files": files, "tokenizer_sha256": tokenizer_sha256}), encoding="utf-8")
 
 
 def run_check_prep(prep, tmp, **env):
@@ -58,6 +61,19 @@ class CheckPrepTests(unittest.TestCase):
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn("hash mismatch: conversation/mask.u8", r.stderr)
                 self.assertFalse((prep / ".verified").exists())
+
+    def test_changed_tokenizer_fails_even_if_already_marked_verified(self):
+        for marked in (False, True):
+            with self.subTest(marked=marked), tempfile.TemporaryDirectory() as tmp:
+                prep = Path(tmp) / "prep"
+                make_prep(prep)
+                if marked:
+                    (prep / ".verified").touch()
+                (prep / "tokenizer" / "tokenizer.json").write_bytes(b'{"changed": 1}')
+                r = run_check_prep(prep, tmp)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("differs from tokenizer_sha256", r.stderr)
+                self.assertEqual((prep / ".verified").exists(), marked)
 
 
 if __name__ == "__main__":
