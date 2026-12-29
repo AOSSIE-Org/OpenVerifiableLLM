@@ -131,6 +131,13 @@ class WeightsShapeTests(unittest.TestCase):
             self.verify(trunc)
         self.assertFalse((self.run / "local-verifications.jsonl").exists())
 
+    def test_truncated_pickle_header_pt_is_rejected_cleanly(self):
+        bad = self.run / "truncated-header.pt"
+        bad.write_bytes(b"\x80")
+        with self.assertRaisesRegex(SystemExit, "could not be loaded"):
+            self.verify(bad)
+        self.assertFalse((self.run / "local-verifications.jsonl").exists())
+
     def test_corrupted_safetensors_is_rejected_cleanly(self):
         bad = self.run / "corrupt.safetensors"
         bad.write_bytes(b"not a valid safetensors file")

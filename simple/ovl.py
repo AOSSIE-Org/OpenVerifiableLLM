@@ -732,7 +732,14 @@ def load_weights(path, chain=None):
     else:
         try:
             sd = torch.load(path, map_location="cpu", weights_only=True)
-        except (OSError, RuntimeError, EOFError, pickle.UnpicklingError, zipfile.BadZipFile) as err:
+        except (
+            OSError,
+            RuntimeError,
+            EOFError,
+            IndexError,
+            pickle.UnpicklingError,
+            zipfile.BadZipFile,
+        ) as err:
             sys.exit(f"weights {path} could not be loaded: {err}")
     if not isinstance(sd, dict) or not sd or not all(isinstance(k, str) and torch.is_tensor(v) for k, v in sd.items()):
         sys.exit(f"{path} is not a model state dict")
