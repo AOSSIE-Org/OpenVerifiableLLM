@@ -39,6 +39,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import pickle
 import queue
 import secrets
 import shutil
@@ -46,6 +47,7 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -721,12 +723,26 @@ def load_weights(path, chain=None):
     With the chain it is checked against, the model's tensors must also have the shapes this ovl.py's
     RECIPE builds, when entry 0 records that RECIPE (as the release does)."""
     if str(path).endswith(".safetensors"):
+        from safetensors import SafetensorError
         from safetensors.torch import load_file
-        sd = load_file(path)
+        try:
+            sd = load_file(path)
+        except (OSError, SafetensorError) as err:
+            sys.exit(f"weights {path} could not be loaded: {err}")
     else:
-        sd = torch.load(path, map_location="cpu", weights_only=True)
-        if not isinstance(sd, dict) or not sd or not all(torch.is_tensor(v) for v in sd.values()):
-            sys.exit(f"{path} is not a model state dict")
+        try:
+            sd = torch.load(path, map_location="cpu", weights_only=True)
+        except (
+            OSError,
+            RuntimeError,
+            EOFError,
+            IndexError,
+            pickle.UnpicklingError,
+            zipfile.BadZipFile,
+        ) as err:
+            sys.exit(f"weights {path} could not be loaded: {err}")
+    if not isinstance(sd, dict) or not sd or not all(isinstance(k, str) and torch.is_tensor(v) for k, v in sd.items()):
+        sys.exit(f"{path} is not a model state dict")
     # model_digest hashes each tensor's name, dtype, element count and bytes, but not its shape, and the
     # released digests can't change. A tensor reshaped to the same element count hashes the same, so check
     # the shapes when the chain was trained with this RECIPE. Other tensor names already change the digest.

@@ -114,6 +114,55 @@ class WeightsShapeTests(unittest.TestCase):
         chain = [{"recipe": ovl.recipe_digest()}]  # entry 0 records this RECIPE, so the shape check runs
         self.assertEqual(set(ovl.load_weights(self.run / "other.pt", chain)), {"linear.weight"})
 
+    def test_corrupted_pt_is_rejected_cleanly(self):
+        bad = self.run / "corrupt.pt"
+        bad.write_bytes(b"not a valid torch checkpoint")
+        with self.assertRaisesRegex(SystemExit, "could not be loaded"):
+            self.verify(bad)
+        self.assertFalse((self.run / "local-verifications.jsonl").exists())
+
+    def test_truncated_pt_is_rejected_cleanly(self):
+        good = self.run / "good.pt"
+        torch.save(self.honest, good)
+        raw = good.read_bytes()
+        trunc = self.run / "truncated.pt"
+        trunc.write_bytes(raw[:len(raw) // 2])
+        with self.assertRaisesRegex(SystemExit, "could not be loaded"):
+            self.verify(trunc)
+        self.assertFalse((self.run / "local-verifications.jsonl").exists())
+
+    def test_truncated_pickle_header_pt_is_rejected_cleanly(self):
+        bad = self.run / "truncated-header.pt"
+        bad.write_bytes(b"\x80")
+        with self.assertRaisesRegex(SystemExit, "could not be loaded"):
+            self.verify(bad)
+        self.assertFalse((self.run / "local-verifications.jsonl").exists())
+
+    def test_corrupted_safetensors_is_rejected_cleanly(self):
+        bad = self.run / "corrupt.safetensors"
+        bad.write_bytes(b"not a valid safetensors file")
+        with self.assertRaisesRegex(SystemExit, "could not be loaded"):
+            self.verify(bad)
+        self.assertFalse((self.run / "local-verifications.jsonl").exists())
+
+    def test_empty_safetensors_is_rejected_as_invalid_state_dict(self):
+        empty = self.run / "empty.safetensors"
+        save_file({}, str(empty))
+        with self.assertRaisesRegex(SystemExit, "is not a model state dict"):
+            self.verify(empty)
+        self.assertFalse((self.run / "local-verifications.jsonl").exists())
+
+    def test_empty_and_non_dict_pt_are_rejected_as_invalid_state_dict(self):
+        empty = self.run / "empty.pt"
+        torch.save({}, empty)
+        with self.assertRaisesRegex(SystemExit, "is not a model state dict"):
+            self.verify(empty)
+        non_dict = self.run / "list.pt"
+        torch.save([1, 2, 3], non_dict)
+        with self.assertRaisesRegex(SystemExit, "is not a model state dict"):
+            self.verify(non_dict)
+        self.assertFalse((self.run / "local-verifications.jsonl").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
