@@ -75,10 +75,10 @@ export function checkFile(evidence: EvidenceData, file: CheckedFile, bytes: Uint
   // Even if diagnostics cannot be computed, the exact-byte verdict is already known.
   try {
     result.findings = file === 'chain.jsonl'
-      ? chainFindings(evidence, text)
+      ? chainFindings(evidence, normalized)
       : file === 'anchor.json'
-        ? anchorFindings(evidence, text)
-        : hashListFindings(evidence, text);
+        ? anchorFindings(evidence, normalized)
+        : hashListFindings(evidence, normalized);
     if (hasBom) result.findings.unshift('The file starts with a UTF-8 byte order mark (BOM).');
     if (!result.findings.length) result.findings.push('The bytes differ from the release, but no single line or field explains it.');
   } catch {
@@ -96,12 +96,15 @@ function chainFindings(evidence: EvidenceData, text: string): string[] {
     if (lines[i] === records[i]) continue;
     count++;
     if (differing.length >= MAX_LISTED) continue;
-    const parsed = parseJson(lines[i]);
+    const { record: parsed, nonIntegerIndex } = parseChainEntry(lines[i]);
     if (!isObject(parsed)) {
       differing.push(`Line ${i + 1} is not a JSON chain entry.`);
       continue;
     }
     const changed = changedFields(JSON.parse(records[i]), parsed);
+    // Python distinguishes integer and float tokens even when JS values agree.
+    if (nonIntegerIndex && !changed.includes('index')) changed.push('index');
+    changed.sort();
     differing.push(
       changed.length
         ? `Boundary ${i}: ${list(changed)} ${changed.length === 1 ? 'differs' : 'differ'} from the release.`
@@ -132,8 +135,8 @@ function chainLinkFindings(evidence: EvidenceData, lines: string[]): string[] {
     return ['This browser cannot verify chain links and head for changed records; the exact-byte comparison is still valid.'];
   }
   for (let i = 0; i < lines.length; i++) {
-    const record = parseJson(lines[i]);
-    if (!isObject(record) || record.index !== i || (previous !== undefined && record.previous !== previous)) {
+    const { record, nonIntegerIndex } = parseChainEntry(lines[i]);
+    if (!isObject(record) || nonIntegerIndex || record.index !== i || (previous !== undefined && record.previous !== previous)) {
       if (broken++ < MAX_LISTED) findings.push(`Broken chain link or index at boundary ${i}.`);
     }
     if (!isObject(record)) {
@@ -220,6 +223,24 @@ function decode(bytes: Uint8Array): string | null {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch {
     return null;
+  }
+}
+
+// Retain the token kind for the top-level index rather than inferring its
+// type from JavaScript's Number. Nested index properties are unrelated.
+function parseChainEntry(text: string): { record: unknown; nonIntegerIndex: boolean } {
+  const nonIntegerIndexes = new WeakSet<object>();
+  try {
+    const record: unknown = JSON.parse(text, function (this: object, key, value: unknown, context?: { source?: string }) {
+      if (key === 'index' && typeof value === 'number' && context?.source !== undefined &&
+          !/^-?(?:0|[1-9]\d*)$/.test(context.source)) {
+        nonIntegerIndexes.add(this);
+      }
+      return value;
+    });
+    return { record, nonIntegerIndex: isObject(record) && nonIntegerIndexes.has(record) };
+  } catch {
+    return { record: undefined, nonIntegerIndex: false };
   }
 }
 

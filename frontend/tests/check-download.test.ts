@@ -95,6 +95,44 @@ describe('checkFile on changed files', () => {
     expect(check.findings).toContain('Broken chain link or index at boundary 0.');
   });
 
+  it.each(['0.0', '0e0', '0E+0'])('rejects a non-integer index token %s', token => {
+    const lines = evidence.chain.map(entry => entry.record);
+    lines[0] = lines[0].replace(/"index": 0(?=,|})/, '"index": ' + token);
+    const check = checkFile(evidence, 'chain.jsonl', encode(lines.join('\n') + '\n'));
+    expect(check.match).toBe(false);
+    expect(check.findings).toContain('Boundary 0: index differs from the release.');
+    expect(check.findings).toContain('Broken chain link or index at boundary 0.');
+  });
+
+  it('accepts an integer negative zero index for chain-link diagnostics', () => {
+    const lines = evidence.chain.map(entry => entry.record);
+    lines[0] = lines[0].replace(/"index": 0(?=,|})/, '"index": -0');
+    const check = checkFile(evidence, 'chain.jsonl', encode(lines.join('\n') + '\n'));
+    expect(check.match).toBe(false);
+    expect(check.findings).toEqual([
+      'Boundary 0: same values, written differently (spacing or key order), which changes its hash.',
+    ]);
+  });
+
+  it('identifies the changed field in a chain with CRLF line endings', () => {
+    const lines = evidence.chain.map(entry => entry.record);
+    const record = JSON.parse(lines[12]);
+    lines[12] = lines[12].replace(record.model, '0'.repeat(64));
+    const check = checkFile(evidence, 'chain.jsonl', encode(lines.join('\r\n') + '\r\n'));
+    expect(check.match).toBe(false);
+    expect(check.findings).toEqual([
+      'Boundary 12: model differs from the release.',
+      'Broken chain link or index at boundary 13.',
+    ]);
+  });
+
+  it('identifies a changed hash in a hash list with CRLF line endings', () => {
+    const changed = hashListText.replace(evidence.releaseHashes['chain.jsonl'], 'a'.repeat(64));
+    const check = checkFile(evidence, 'release-hashes.txt', encode(changed.replaceAll('\n', '\r\n')));
+    expect(check.match).toBe(false);
+    expect(check.findings).toEqual(['Different hash for chain.jsonl.']);
+  });
+
   it('reports a truncated chain', () => {
     const lines = evidence.chain.map(entry => entry.record).slice(0, -1);
     const check = checkFile(evidence, 'chain.jsonl', encode(`${lines.join('\n')}\n`));
