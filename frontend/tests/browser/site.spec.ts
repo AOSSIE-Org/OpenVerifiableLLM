@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
-import { loadEvidence, withMismatch, withoutChecks } from '../evidence-cases';
+import { loadEvidence, withMismatch, withoutChecks, withMixedMatchingHardware, withTrainingPodOnly } from '../evidence-cases';
 
 const PINNED_EVIDENCE = 'https://huggingface.co/datasets/AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence/tree/96dc282a';
 const THEME_BUTTON = /switch to (dark|light) theme/i;
@@ -18,7 +18,7 @@ test.describe('OpenVerifiableLLM Site', () => {
 
     // Check Overview text clarifying checker attribution
     await expect(
-      page.locator('#overview').getByText('Recomputed bit for bit on a second RTX 5090 by the project; 0 independent checks so far.')
+      page.locator('#overview').getByText('Recomputed bit for bit by the project; 0 independent checks so far. Matching project checks used RTX 5090.')
     ).toBeVisible();
 
     // Check Overview numbers
@@ -121,6 +121,21 @@ test.describe('OpenVerifiableLLM Site', () => {
     expect(unpinned).toEqual([]);
     await expect(page.locator('#check pre', { hasText: 'hf download' })).toContainText('--revision 96dc282a9803616c6b30bb31bfc3a0b91a7191e6');
   });
+
+  for (const { name, evidence, summary, hardware } of [
+    { name: 'disjoint GPU coverage', evidence: withMixedMatchingHardware, summary: 'Project: 37 / 37 matched', hardware: 'RTX 5090 / RTX 4090' },
+    { name: 'training-pod-only matches', evidence: withTrainingPodOnly, summary: 'Project: 8 / 37 matched (29 not checked)', hardware: 'RTX 5090' },
+  ]) {
+    test(`describes matching hardware accurately with ${name}`, async ({ page }) => {
+      await page.route('**/data/evidence.json', route => route.fulfill({ json: evidence() }));
+      await page.goto('/');
+      await expect(page.locator('#overview')).toContainText(summary);
+      await expect(page.locator('#overview .sub')).toContainText(`Matching project checks used ${hardware}.`);
+      await expect(page.locator('#overview .sub')).not.toContainText('on a second');
+      await expect(page.locator('#how')).toContainText(`Rerun a segment and compare the bytes. Matching project checks used ${hardware}.`);
+      await expect(page.locator('#check')).toContainText(`Matching project checks used ${hardware}`);
+    });
+  }
 
   test('a mismatch shows on the page and removes the all-matched claims', async ({ page }) => {
     await page.route('**/data/evidence.json', route => route.fulfill({ json: withMismatch(5) }));
