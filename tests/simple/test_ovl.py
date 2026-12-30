@@ -627,6 +627,19 @@ class ForkBoundaryTests(unittest.TestCase):
                 self.assertEqual((out / f"ckpt-{k:05d}.pt").read_bytes(),
                                  (self.run / f"ckpt-{k:05d}.pt").read_bytes())
 
+    def test_fork_preserves_unicode_line_separator_in_inherited_entries(self):
+        self.chain[0]["comment"] = "before\u2028after"
+        self.chain[1]["previous"] = link(self.chain[0])
+        write_chain(self.run, self.chain)
+
+        a = self.args(1)
+        ovl.cmd_fork(a)
+
+        out = Path(a.out)
+        fork = ovl.read_chain(out)
+        self.assertEqual(fork[:2], self.chain[:2])
+        self.assertTrue((out / "chain.jsonl").read_bytes().endswith(b"\n"))
+
     def test_valid_index_still_requires_unforked_wikipedia_boundary(self):
         for change in ({"phase": "conversation"}, {"exclude": {"wikipedia": []}}):
             with self.subTest(change=change):
