@@ -536,6 +536,100 @@ class TestMembershipProof(unittest.TestCase):
         self.assertEqual(proof_obj["article"]["targets"]["count"], 0)
         self.assertEqual(proof_obj["article"]["targets"]["end"], 0)
 
+    def test_zero_target_doc_adjacent_to_excluded_range_is_not_excluded(self):
+        doc = {
+            "identity": ["src", "99", "1"],
+            "target_start": 100,
+            "targets": 0,
+        }
+        fork_chain = [
+            {
+                "index": 0,
+                "kind": "initial",
+                "control": {
+                    "phase": "wikipedia",
+                    "cursor": 0,
+                    "exclude": {"wikipedia": [[0, 100]]},
+                },
+                "state": "s0",
+            },
+        ]
+        proof_obj = mp.build_membership_proof(doc, fork_chain, True, self.stream_hash)
+        self.assertEqual(proof_obj["membership_status"], "unreached")
+        self.assertNotIn("exclusion_proof", proof_obj)
+
+    def test_zero_target_doc_at_empty_excluded_range_is_not_excluded(self):
+        doc = {
+            "identity": ["src", "99", "1"],
+            "target_start": 100,
+            "targets": 0,
+        }
+        fork_chain = [
+            {
+                "index": 0,
+                "kind": "initial",
+                "control": {
+                    "phase": "wikipedia",
+                    "cursor": 0,
+                    "exclude": {"wikipedia": [[100, 0]]},
+                },
+                "state": "s0",
+            },
+        ]
+        proof_obj = mp.build_membership_proof(doc, fork_chain, True, self.stream_hash)
+        self.assertEqual(proof_obj["membership_status"], "unreached")
+        self.assertNotIn("exclusion_proof", proof_obj)
+
+    def test_zero_target_doc_inside_excluded_range_is_excluded(self):
+        for start in (0, 50):
+            with self.subTest(target_start=start):
+                doc = {
+                    "identity": ["src", "99", "1"],
+                    "target_start": start,
+                    "targets": 0,
+                }
+                fork_chain = [
+                    {
+                        "index": 0,
+                        "kind": "initial",
+                        "control": {
+                            "phase": "wikipedia",
+                            "cursor": 0,
+                            "exclude": {"wikipedia": [[0, 100]]},
+                        },
+                        "state": "s0",
+                    },
+                ]
+                proof_obj = mp.build_membership_proof(
+                    doc, fork_chain, True, self.stream_hash
+                )
+                self.assertEqual(proof_obj["membership_status"], "excluded")
+                self.assertEqual(
+                    proof_obj["exclusion_proof"]["excluded_range"], [0, 100]
+                )
+
+    def test_zero_target_doc_matches_following_excluded_range(self):
+        doc = {
+            "identity": ["src", "99", "1"],
+            "target_start": 100,
+            "targets": 0,
+        }
+        fork_chain = [
+            {
+                "index": 0,
+                "kind": "initial",
+                "control": {
+                    "phase": "wikipedia",
+                    "cursor": 0,
+                    "exclude": {"wikipedia": [[0, 100], [100, 50]]},
+                },
+                "state": "s0",
+            },
+        ]
+        proof_obj = mp.build_membership_proof(doc, fork_chain, True, self.stream_hash)
+        self.assertEqual(proof_obj["membership_status"], "excluded")
+        self.assertEqual(proof_obj["exclusion_proof"]["excluded_range"], [100, 150])
+
     def test_main_malformed_row_exits_nonzero(self):
         bad_doc = {
             "identity": [

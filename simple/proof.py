@@ -146,7 +146,7 @@ def build_membership_proof(doc, chain, data_bound, data_hash, verify_flags=""):
         for ex_start, ex_len in exclude_ranges:
             if (
                 not is_excluded
-                and ex_start <= target_start
+                and ex_start <= target_start < (ex_start + ex_len)
                 and (ex_start + ex_len) >= target_end
             ):
                 # An exclusion only shows the run never saw the article if it was in force
