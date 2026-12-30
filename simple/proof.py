@@ -289,15 +289,14 @@ def main():
     anchor = check_anchor(
         a.run, chain, a.anchor, a.no_anchor, a.no_timestamps, out=sys.stderr
     )
+    bound, data_hash = verify_data_commitment(a.data, chain[0])
+    if not bound:
+        sys.exit(f"data commitment check failed: {data_hash}")
     doc = find_article(a.data, a.article)
     if not doc:
         sys.exit(
             f"Article page ID '{a.article}' not found in {Path(a.data) / 'wikipedia' / 'documents.jsonl'}"
         )
-
-    bound, data_hash = verify_data_commitment(a.data, chain[0])
-    if not bound:
-        sys.exit(f"data commitment check failed: {data_hash}")
     # Each segment's verify command checks the anchor the same way as this proof did.
     # --anchor=FILE, not --anchor FILE, so that a file name starting with "-" is not read as an option.
     verify_flags = f" --anchor={shlex.quote(a.anchor)}" if a.anchor else " --no-anchor" if anchor is None else ""

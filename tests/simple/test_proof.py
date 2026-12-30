@@ -742,6 +742,36 @@ class TestMembershipProof(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "does not verify"):
                 self.run_main()
 
+    def test_main_verifies_data_commitment_before_scanning_documents(self):
+        # Even if the requested article is absent from a tampered documents.jsonl or a
+        # mismatched stream.json, main() must fail on the data commitment first.
+        (self.wiki_dir / "documents.jsonl").write_text("", encoding="utf-8")
+        with mock.patch.object(mp, "find_article", wraps=mp.find_article) as spy:
+            with self.assertRaisesRegex(SystemExit, "data commitment check failed"):
+                self.run_main("--no-anchor")
+        spy.assert_not_called()
+
+        (self.wiki_dir / "stream.json").write_bytes(b'{"tampered": true}')
+        with mock.patch.object(mp, "find_article", wraps=mp.find_article) as spy:
+            with self.assertRaisesRegex(SystemExit, "data commitment check failed"):
+                self.run_main("--no-anchor")
+        spy.assert_not_called()
+
+    def test_main_missing_article_reports_not_found_when_data_matches(self):
+        argv = [
+            "proof.py",
+            "--data",
+            str(self.data_dir),
+            "--run",
+            str(self.run_dir),
+            "--article",
+            "99999999",
+            "--no-anchor",
+        ]
+        with mock.patch.object(sys, "argv", argv), redirect_stderr(StringIO()):
+            with self.assertRaisesRegex(SystemExit, "Article page ID '99999999' not found"):
+                mp.main()
+
 
 if __name__ == "__main__":
     unittest.main()
