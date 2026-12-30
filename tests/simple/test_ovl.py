@@ -27,6 +27,24 @@ _spec.loader.exec_module(ovl)
 from model import TinyGPT  # noqa: E402
 
 
+class CudaDeviceDetectionTests(unittest.TestCase):
+    def test_recognises_cuda_device_variants(self):
+        for device in ("cuda", "cuda:0", "cuda:1", "cuda:12"):
+            with self.subTest(device=device):
+                self.assertTrue(ovl.is_cuda(device))
+
+    def test_rejects_cpu_and_invalid_devices(self):
+        for device in ("cpu", "mps", "cuda:", "cuda:abc", "invalid"):
+            with self.subTest(device=device):
+                self.assertFalse(ovl.is_cuda(device))
+
+    def test_uses_current_configured_device_by_default(self):
+        with mock.patch.object(ovl, "DEV", "cuda:0"):
+            self.assertTrue(ovl.is_cuda())
+        with mock.patch.object(ovl, "DEV", "cpu"):
+            self.assertFalse(ovl.is_cuda())
+
+
 def link(entry):
     return hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
 
@@ -493,6 +511,48 @@ class NextTargetAndExclusionTests(unittest.TestCase):
         self.assertEqual(ovl.next_target(10, ranges), 20)
         self.assertEqual(ovl.next_target(15, ranges), 20)
 
+class FastBatchesTests(unittest.TestCase):
+    def test_indexed_cuda_device_pins_fast_batches(self):
+        import tempfile
+        from pathlib import Path
+        import numpy as np
+
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            doc = {
+                "tokens": 8,
+                "offset": 0,
+                "target_start": 0,
+            }
+            (directory / "documents.jsonl").write_text(
+                json.dumps(doc) + "\n"
+            )
+
+            tokens = np.arange(8, dtype=np.uint16)
+            mask = np.ones(8, dtype=np.uint8)
+
+            with mock.patch.object(ovl, "DEV", "cuda:0"), \
+                 mock.patch.object(ovl, "RECIPE", {
+                     **ovl.RECIPE,
+                     "context": 4,
+                     "batch_size": 2,
+                 }), \
+                 mock.patch.object(ovl, "stream_arrays", return_value=(tokens, mask)), \
+                 mock.patch.object(
+                     torch.Tensor,
+                     "pin_memory",
+                     return_value=None,
+                 ) as pin_memory:
+
+                batches = list(ovl.fast_batches(directory, [0, 0]))
+
+            self.assertEqual(len(batches), 1)
+            batch, _ = batches[0]
+            self.assertEqual(
+                set(batch),
+                {"inputs", "targets", "mask", "target_ids"},
+            )
+            self.assertEqual(pin_memory.call_count, 4)
 
 class BenchTests(unittest.TestCase):
     def test_stream_exhausted_before_51_updates_exits(self):
@@ -519,6 +579,26 @@ class BenchTests(unittest.TestCase):
             self.assertEqual(report["updates_timed"], 2)
             self.assertAlmostEqual(report["loss"], 1.23, places=2)
             self.assertIn("ms_per_update", report)
+
+    def test_indexed_cuda_device_synchronizes_benchmark(self):
+        batches = [(torch.zeros(1), None) for _ in range(52)]
+        with mock.patch.object(ovl, "DEV", "cuda:0"), \
+             mock.patch.object(ovl, "require_gpu"), \
+             mock.patch.object(ovl, "fresh", return_value=(mock.MagicMock(), mock.MagicMock())), \
+             mock.patch.object(ovl, "step", return_value=(torch.tensor(1.23), [0, 0], None)), \
+             mock.patch.object(ovl, "prefetch", return_value=iter(batches)), \
+             mock.patch.object(ovl.torch.cuda, "synchronize") as synchronize, \
+             mock.patch.object(ovl.torch.cuda, "get_device_name", return_value="mock CUDA GPU"), \
+             mock.patch("sys.stdout", new_callable=io.StringIO):
+            ovl.cmd_bench(argparse.Namespace(data="unused", seconds=60))
+
+            synchronize.assert_has_calls([
+                mock.call("cuda:0"),
+                mock.call("cuda:0"),
+            ])
+        self.assertEqual(synchronize.call_count, 2)
+
+
 
     def test_zero_seconds_times_one_update_after_warmup(self):
         batches = [(torch.zeros(1), None) for _ in range(52)]
