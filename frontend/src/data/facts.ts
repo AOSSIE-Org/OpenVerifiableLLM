@@ -86,6 +86,7 @@ export interface Facts {
   evidenceUrl: string;
   dataset: string;
   releaseTag: string;
+  ggufAsset: string;
   releaseDate: string;
   stampDate: string;
   stampDateShort: string;
@@ -142,6 +143,7 @@ export function summarize(evidence: EvidenceData): Facts {
     evidenceUrl: datasetUrl(dataset, revision),
     dataset,
     releaseTag: release.tag,
+    ggufAsset: release.ggufAsset,
     releaseDate: longDate(release.publishedAt),
     stampDate: longDate(stampTime),
     stampDateShort: shortDate(stampTime),

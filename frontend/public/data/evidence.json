@@ -22,7 +22,8 @@
   },
   "release": {
     "tag": "v1.1.0",
-    "publishedAt": "2026-10-31T16:21:50Z"
+    "publishedAt": "2026-10-31T16:21:50Z",
+    "ggufAsset": "ovl-23m-chat.gguf"
   },
   "preparation": {
     "articles": 7232582,

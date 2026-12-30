@@ -34,7 +34,8 @@ const RUN_HASHES = 'release/simple-run/release-hashes.txt';
 // exact expected shape gets through: no spaces, newlines or shell characters.
 const DATASET_ID_REGEX = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,94}[A-Za-z0-9])?\/[A-Za-z0-9](?:[A-Za-z0-9._-]{0,94}[A-Za-z0-9])?$/;
 const RELEASE_TAG_REGEX = /^v\d+\.\d+\.\d+$/;
-const DOWNLOADED_FILES = ['ovl-23m-chat.gguf', 'Modelfile', 'conversation-model.pt'];
+// The GGUF asset's name is version-specific, so it comes from release.ggufAsset, not this list.
+const DOWNLOADED_FILES = ['Modelfile', 'conversation-model.pt'];
 
 const isFields = (value: unknown): value is Fields =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -205,7 +206,9 @@ function validateHashes(root: Fields, chainLength: number): Fields {
   for (const [file, hash] of Object.entries(root.releaseHashes)) {
     assert(isHash(hash), `Invalid SHA-256 hash in releaseHashes for ${file}: ${hash}`);
   }
-  for (const file of DOWNLOADED_FILES) {
+  const release = fields(root.release, 'release');
+  assert(isText(release.ggufAsset), 'Missing or invalid release.ggufAsset');
+  for (const file of [release.ggufAsset, ...DOWNLOADED_FILES]) {
     assert(isHash(root.releaseHashes[file]), `releaseHashes has no hash for ${file}`);
   }
   // One checkpoint per boundary, and the fetched record is the one the release lists
@@ -345,6 +348,7 @@ export function validateEvidence(data: unknown): EvidenceData {
     `Invalid release tag, expected a version like v1.2.3: ${JSON.stringify(release.tag)}`,
   );
   assert(isDate(release.publishedAt), `Invalid release date: ${release.publishedAt}`);
+  assert(isText(release.ggufAsset), `Invalid release GGUF asset name: ${JSON.stringify(release.ggufAsset)}`);
 
   const chain = validateChain(root);
   const segmentCount = chain.length - 1;
