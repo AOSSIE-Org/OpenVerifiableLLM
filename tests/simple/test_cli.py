@@ -107,11 +107,35 @@ class MissingInputTests(unittest.TestCase):
 
 
 class HelpTests(unittest.TestCase):
+    def help_output(self, script, *args):
+        return subprocess.run([sys.executable, str(ROOT / "simple" / script), *args, "--help"],
+                              capture_output=True, text=True, check=True).stdout
+
     def test_verify_options_are_described(self):
-        out = subprocess.run([sys.executable, str(ROOT / "simple" / "ovl.py"), "verify", "--help"],
-                             capture_output=True, text=True, check=True).stdout
-        for words in ("the run directory", "recompute every segment", "this model file", "file to append the JSON report to"):
+        out = self.help_output("ovl.py", "verify")
+        for words in ("the run directory", "recompute every segment", "this model file"):
             self.assertIn(words, out)
+
+    def test_other_options_are_described(self):
+        cases = [
+            (("ovl.py", "fork"), ["the source run directory", "the prepared data directory",
+                                  "the boundary index to fork from", "Wikipedia page IDs",
+                                  "new directory for the fork"]),
+            (("ovl.py", "bench"), ["the prepared data directory", "50 warm-up updates"]),
+            (("ovl.py", "chat"), ["run directory with recipe.json", "tokenizer JSON file",
+                                  "prompt text to continue", "model to load", "maximum new tokens",
+                                  "sampling temperature", "random seed for sampling"]),
+            (("export_gguf.py",), ["run directory with recipe.json", "tokenizer JSON file",
+                                   "model to export", "destination .gguf file"]),
+            (("export_safetensors.py",), ["released model .pt files", "model to export", "destination file"]),
+            (("bench_sizes.py",), ["prepared data directory", "30 warm-up updates", "GPU price in USD per hour"]),
+            (("stamp.py",), ["run directory containing chain.jsonl", "verify saved timestamps"]),
+        ]
+        for (script, *args), phrases in cases:
+            with self.subTest(script=script, args=args):
+                out = self.help_output(script, *args)
+                for phrase in phrases:
+                    self.assertIn(phrase, out)
 
 
 if __name__ == "__main__":

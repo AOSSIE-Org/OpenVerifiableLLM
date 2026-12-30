@@ -216,7 +216,62 @@ class SimpleVerifyZeroCheckTests(unittest.TestCase):
             self.assertNotEqual(code, 0)
             self.assertIn("--random must not be negative", err)
 
+    def _setup_data_and_initial_run(self, root):
+        sys.path.insert(0, str(ROOT / "simple"))
+        import ovl
+        run_dir = root / "run"
+        data_dir = root / "data"
+        run_dir.mkdir()
+        data_hashes = {}
+        for phase in ("wikipedia", "conversation"):
+            (data_dir / phase).mkdir(parents=True)
+            (data_dir / phase / "stream.json").write_text("{}")
+            data_hashes[phase] = hashlib.sha256(b"{}").hexdigest()
+        model, opt = ovl.fresh()
+        e0 = {
+            "index": 0, "kind": "initial", "control": ovl.initial_control(),
+            "state": ovl.state_digest(model, opt), "model": ovl.model_digest(model.state_dict()),
+            "previous": None, "time": 0,
+            "recipe": hashlib.sha256(json.dumps(ovl.RECIPE, sort_keys=True).encode()).hexdigest(),
+            "data": data_hashes,
+        }
+        h0 = hashlib.sha256(json.dumps(e0, sort_keys=True).encode()).hexdigest()
+        e1 = {
+            "index": 1, "kind": "final",
+            "control": {**ovl.initial_control(), "global_step": 1, "phase_step": 1},
+            "state": "f" * 64, "model": "f" * 64, "previous": h0, "time": 1,
+        }
+        (run_dir / "chain.jsonl").write_text(json.dumps(e0) + "\n" + json.dumps(e1) + "\n")
+        return run_dir, data_dir
+
+    def test_bare_segment_with_data_fails_closed(self):
+        """Passing bare --segment with --data must fail closed instead of skipping replay and returning PASS."""
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir, data_dir = self._setup_data_and_initial_run(Path(tmp))
+            for use_cpu_env in (False, True):
+                with self.subTest(OVL_DEVICE="cpu" if use_cpu_env else "unset"):
+                    env = {k: v for k, v in os.environ.items() if k != "OVL_DEVICE"}
+                    env["PYTHONPATH"] = f"{ROOT / 'simple'}"
+                    if use_cpu_env:
+                        env["OVL_DEVICE"] = "cpu"
+                    res = subprocess.run(
+                        [PYTHON, str(ROOT / "simple" / "ovl.py"), "verify",
+                         "--run", str(run_dir), "--data", str(data_dir), "--segment", "--no-anchor"],
+                        capture_output=True, text=True, env=env,
+                    )
+                    self.assertNotEqual(res.returncode, 0, "bare --segment with --data must exit nonzero")
+                    self.assertNotIn("verify PASS", res.stdout)
+                    self.assertIn("--segment requires at least one segment index", res.stderr)
+                    self.assertFalse((run_dir / "local-verifications.jsonl").exists())
+
+            # Control: omitting --segment with --data still checks initialization and passes.
+            code, out, err = self._run_verify(run_dir, ["--data", str(data_dir)])
+            self.assertEqual(code, 0, f"init check without --segment should pass. out={out}, err={err}")
+            self.assertIn("initialization: MATCH", out)
+            self.assertIn("verify PASS", out)
+
     def _setup_weights_run(self, run_dir):
+        import sys
         import torch
         sys.path.insert(0, str(ROOT / "simple"))
         from ovl import model_digest
@@ -234,32 +289,14 @@ class SimpleVerifyZeroCheckTests(unittest.TestCase):
         (run_dir / "chain.jsonl").write_text("\n".join(chain_lines) + "\n")
         return weights_file, wrong_weights
 
-    def test_report_flag_writes_to_custom_file_for_pass_and_fail(self):
-        """--report writes PASS and FAIL reports to the specified path without modifying RUN."""
+    def test_unwritable_report_via_cli_prints_verdict_and_json_report(self):
+        """An OSError when writing local-verifications.jsonl must still print the verdict and report JSON."""
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            d = root / "run"
+            d = Path(tmp) / "run"
             weights_file, wrong_weights = self._setup_weights_run(d)
-            custom_report = root / "reports" / "custom.jsonl"
-            custom_report.parent.mkdir()
-
-            for path, want_code, verdict in ((weights_file, 0, "PASS"), (wrong_weights, 1, "FAIL")):
-                code, out, err = self._run_verify(d, ["--weights", str(path), "--report", str(custom_report)])
-                self.assertEqual(code, want_code, f"out={out!r} err={err!r}")
-                self.assertIn(f"verify {verdict}: 1 checks", out)
-                self.assertFalse((d / "local-verifications.jsonl").exists())
-
-            records = [json.loads(line) for line in custom_report.read_text(encoding="utf-8").splitlines()]
-            self.assertEqual([r["result"] for r in records], ["PASS", "FAIL"])
-
-    def test_unwritable_report_path_via_cli_prints_verdict_and_json_report(self):
-        """An OSError when writing the report must still print the verdict and report JSON."""
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            d = root / "run"
-            weights_file, wrong_weights = self._setup_weights_run(d)
-            unwritable = root / "report_dir"
-            unwritable.mkdir()
+            report_path = d / "local-verifications.jsonl"
+            report_path.unlink(missing_ok=True)
+            report_path.mkdir()
 
             cases = (
                 (["--weights", str(weights_file)], 0, "verify PASS: 1 checks", "PASS", ""),
@@ -269,7 +306,7 @@ class SimpleVerifyZeroCheckTests(unittest.TestCase):
             )
             for extra, want_code, verdict_line, verdict, err_sub in cases:
                 with self.subTest(extra=extra):
-                    code, out, err = self._run_verify(d, [*extra, "--report", str(unwritable)])
+                    code, out, err = self._run_verify(d, extra)
                     self.assertEqual(code, want_code, f"out={out!r} err={err!r}")
                     self.assertIn(verdict_line, out)
                     self.assertIn("WARNING: could not record the result in", out)
