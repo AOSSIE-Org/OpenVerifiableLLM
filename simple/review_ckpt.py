@@ -3,8 +3,9 @@
 For every ckpt-XXXXX.pt in RUN: exact sha256, zip member names, restricted load
 (weights_only=True), exact structure (control/model/opt), every string in the decoded
 object against an allowlist of field names, and the binding to chain.jsonl (control and
-state digest equal the committed entry). Prints one JSON line per file; exit 1 on any
-finding, or when there was nothing to review.
+state digest equal the committed entry). Fails closed on any .pt or leftover .pt.tmp /
+ckpt.tmp file that no chain entry covers, and on leftover recipe.json.tmp. Prints one JSON
+line per file; exit 1 on any finding, or when there was nothing to review.
     OVL_DEVICE=cpu python simple/review_ckpt.py RUN
 """
 import hashlib
@@ -139,6 +140,17 @@ def review_model(path, entry, model_keys):
             "result": "PASS" if not problems else "FAIL", "problems": problems}
 
 
+def uncovered_problem(path, covered_names):
+    """Return the failure reason for an uncovered checkpoint or leftover temp file in RUN, or None."""
+    if not path.is_file() or path.name in covered_names:
+        return None
+    if path.suffix == ".pt" or path.name.endswith(".pt.tmp") or path.name == "ckpt.tmp":
+        return "file not covered by any chain entry"
+    if path.name == "recipe.json.tmp":
+        return "leftover temporary file"
+    return None
+
+
 def main():
     run = Path(sys.argv[1])
     chain = ovl.read_chain(run)
@@ -149,6 +161,22 @@ def main():
                                                                    "wikipedia", "conversation", "exclude"})
     failed = False
     reviewed = 0
+    covered_names = {f"ckpt-{e['index']:05d}.pt" for e in chain}
+    if any(e["kind"] == "base" for e in chain):
+        covered_names.add("base-model.pt")
+    if any(e["kind"] == "final" for e in chain):
+        covered_names.add("conversation-model.pt")
+    for path in sorted(run.iterdir()):
+        problem = uncovered_problem(path, covered_names)
+        if problem is None:
+            continue
+        with path.open("rb") as fh:
+            sha = hashlib.file_digest(fh, "sha256").hexdigest()
+        r = {"file": path.name, "sha256": sha, "bytes": path.stat().st_size,
+             "result": "FAIL", "problems": [problem]}
+        reviewed += 1
+        failed = True
+        print(json.dumps(r, sort_keys=True), flush=True)
     for entry in chain:
         path = run / f"ckpt-{entry['index']:05d}.pt"
         if not path.exists():

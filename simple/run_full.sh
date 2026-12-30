@@ -11,7 +11,8 @@ RUN=$WORK/run
 export CUBLAS_WORKSPACE_CONFIG=:4096:8 TOKENIZERS_PARALLELISM=false
 source simple/fetch.sh
 
-pip install --break-system-packages -q numpy rfc8785==0.1.4 tokenizers==0.23.2 mwparserfromhell==0.7.2 "safetensors>=0.4.5,<1.0" "pynacl>=1.5,<2.0"
+# Hash-pinned on top of the image (which has torch and numpy): see requirements/pod.in.
+pip install --break-system-packages -q --require-hashes -r requirements/pod.lock
 
 # 1. Public prepared inputs (G01/G02), checked against the hashes in each stream.json.
 if [ ! -f "$PREP/.verified" ]; then
@@ -25,7 +26,19 @@ nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader | 
 
 # 3. Full training: one Wikipedia pass, then the conversation epochs. Resumes automatically.
 #    Every boundary checkpoint is kept; each one starts an independently checkable segment.
-[ -f "$RUN/conversation-model.pt" ] || python simple/ovl.py train --data "$PREP" --out "$RUN" 2>&1 | tee -a "$WORK/train.log"
+# Read outside a shell condition so an invalid chain stops the script.
+LAST_KIND=$(python - "$RUN" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, "simple")
+from ovl import read_chain
+run = Path(sys.argv[1])
+chain_file = run / "chain.jsonl"
+chain = read_chain(run) if chain_file.exists() and chain_file.stat().st_size else []
+print(chain[-1]["kind"] if chain else "")
+PY
+)
+[ "$LAST_KIND" = final ] || python simple/ovl.py train --data "$PREP" --out "$RUN" 2>&1 | tee -a "$WORK/train.log"
 
 # 4. Quick checks on this pod: seeded init, final weights, every conversation segment
 #    (minutes) and one random Wikipedia segment. Others verify more segments in parallel

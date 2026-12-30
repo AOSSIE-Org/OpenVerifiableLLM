@@ -79,9 +79,32 @@ step is caught by a cheap independent check.
 | Training | 560,177 Wikipedia + 441 conversation updates (batch 32 × 512 tokens) |
 | Segments recomputed by the project on a second RTX 5090 | **37 / 37 MATCH** |
 | Recomputed from public files only, on fresh machines | segments 8 and 21 MATCH |
-| Starting weights regenerated from the seed | MATCH on every device tested, including CPU |
+| Starting weights regenerated from the seed | MATCH on Linux x86-64 with torch's AVX2 CPU path; MISMATCH on Windows, Apple Silicon and x86-64 without AVX2 (table below) |
 | Release anchor timestamped | FreeTSA and DigiCert, 2026-10-20 14:38:43 UTC |
 | Rebuild of the training data from the raw dump | byte-identical `preparation.json` (sha256 `8de1d600…ba68`) |
+
+**Starting weights by configuration.** `fresh()` initializes on the CPU, so the CPU path decides the
+result, whatever the GPU. Entry 0's model digest starts with `2b167bcb407f94ac`.
+
+| OS and CPU | PyTorch build | CPU capability | Initial model digest | Entry 0 |
+|---|---|---|---|---|
+| Linux x86-64, the training pod | 2.8.0+cu128 | not recorded | `2b167bcb407f94ac` | is entry 0 |
+| Linux x86-64 (WSL), Intel i5-12450HX | 2.8.0+cu128, 2.9.0+cu128, 2.14.0+cpu | `AVX2` | `2b167bcb407f94ac` | MATCH |
+| Same machine, `ATEN_CPU_CAPABILITY=default` | 2.8.0+cu128, 2.14.0+cpu | `NO AVX`, `DEFAULT` | `56e6e26dd92083ee` | MISMATCH |
+| Windows 11 x86-64, same CPU | 2.8.0+cpu, 2.8.0+cu126 | `AVX2` | `38835a3d8ef9919d` | MISMATCH |
+| Windows 11, `ATEN_CPU_CAPABILITY=default` | 2.8.0+cu126 | `NO AVX` | `066f2eaf2f95999f` | MISMATCH |
+| macOS, Apple M4 Pro | 2.8.0 | `NO AVX` | `5fd99716ab296a28` | MISMATCH |
+| macOS, Apple M5 | 2.8.0, 2.14.0 | `NO AVX`, `DEFAULT` | `5fd99716ab296a28` | MISMATCH |
+
+A MISMATCH in this table means that machine regenerates different starting weights, not that entry 0
+is wrong, and `verify` still reports it as a failure. On the Linux and Windows setups the difference
+starts in torch's CPU `normal_`, whose `log`, `sin` and `cos` round differently on each CPU path and
+compiler (issue #438). Machines not in the table haven't been tested, including x86-64 CPUs with
+AVX-512. To add a row, run this from the repository root with `OVL_DEVICE=cpu`:
+
+```sh
+python -c "import sys; sys.path.insert(0, 'simple'); import torch, ovl; m, _ = ovl.fresh(); print(torch.__version__, torch.backends.cpu.get_cpu_capability(), ovl.model_digest(m.state_dict())[:16])"
+```
 
 **Unplanned events that the method survived:**
 
@@ -193,6 +216,7 @@ All times UTC.
 | 28 Oct | v1.0.1: `verify` fails without the anchor. Peer evaluation of the release |
 | 31 Oct | v1.0.2: `verify` checks the timestamps itself, accepts the released base model, and ties each entry's model digest to its weights. The old pipeline is removed from `main`. The exclusion fork is anchored and timestamped |
 | 1 Nov | v1.1.0: all the code in `simple/`, the docs in five pages, safetensors. The model gets its own Hugging Face repository |
+| November | Article-to-segment mapping against genesis stream commitments (`simple/proof.py`); static project site for evidence inspection (`frontend/`) |
 
 ## Things to avoid
 
