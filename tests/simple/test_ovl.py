@@ -456,7 +456,7 @@ class TrainResumeTests(unittest.TestCase):
 
         for strip_newline in (True, False):
             with self.subTest(strip_newline=strip_newline):
-                chain_file.write_bytes(original.rstrip(b"\n") if strip_newline else original)
+                chain_file.write_bytes(original.rstrip(b"\r\n") if strip_newline else original)
                 with mock.patch.object(ovl, "fresh", return_value=(fake_model, fake_opt)), \
                      mock.patch.object(ovl, "load_checkpoint", return_value=fake_opt), \
                      mock.patch.object(ovl, "state_digest", return_value="2" * 64), \
@@ -465,7 +465,7 @@ class TrainResumeTests(unittest.TestCase):
                      mock.patch.object(ovl, "run_phases", side_effect=invoke_progress_boundary):
                     ovl._run_train(args, self.run)
                 raw = chain_file.read_bytes()
-                self.assertTrue(raw.endswith(b"\n"))
+                self.assertTrue(raw.endswith(os.linesep.encode("utf-8")))
                 self.assertEqual(len(raw.splitlines()), 3)
                 entries = ovl.read_chain(self.run)
                 self.assertEqual(len(entries), 3)

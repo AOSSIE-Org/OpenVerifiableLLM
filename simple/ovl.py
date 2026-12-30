@@ -590,13 +590,14 @@ def _run_train(a, out):
         # Ensure a resumed chain.jsonl without a trailing newline stays valid JSONL.
         with chain_file.open("a+b") as f:
             f.seek(0, os.SEEK_END)
+            newline = os.linesep.encode("utf-8")
             prefix = b""
             if f.tell():
                 f.seek(-1, os.SEEK_END)
                 if f.read(1) != b"\n":
-                    prefix = b"\n"
+                    prefix = newline
             f.seek(0, os.SEEK_END)
-            f.write(prefix + (json.dumps(entry, sort_keys=True) + "\n").encode("utf-8"))
+            f.write(prefix + json.dumps(entry, sort_keys=True).encode("utf-8") + newline)
             f.flush()
             os.fsync(f.fileno())
         print(f"boundary {entry['index']} {kind} step {ctl['global_step']} state {entry['state'][:16]}", flush=True)
