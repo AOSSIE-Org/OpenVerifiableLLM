@@ -4,7 +4,6 @@ from collections import defaultdict
 import hashlib
 import io
 import importlib.util
-import io
 import json
 import os
 import shutil
@@ -408,7 +407,8 @@ class VerifySegmentSelectionTests(unittest.TestCase):
         a = argparse.Namespace(run=str(self.run), data=str(self.run / "data"), weights=None, segment=segment,
                                random=random, all=False, anchor=None, no_anchor=True)
         with mock.patch.object(ovl, "check_recipe_and_data"), \
-             mock.patch.object(ovl, "fresh", return_value=(None, None)), \
+             mock.patch.object(ovl, "fresh", return_value=(mock.MagicMock(), mock.MagicMock())), \
+             mock.patch.object(ovl, "model_digest", return_value=self.chain[0]["model"]), \
              mock.patch.object(ovl, "state_digest", return_value=self.chain[0]["state"]), \
              mock.patch.object(ovl, "verify_segment", return_value=match) as replay, \
              mock.patch("sys.stdout", new_callable=io.StringIO) as out:
@@ -436,6 +436,22 @@ class VerifySegmentSelectionTests(unittest.TestCase):
         replayed, out, _ = self.verify([0, 0], random=2)
         self.assertEqual(replayed, [0, 1, 2])
         self.assertIn("3 of 3 segments", out)
+
+    def test_mixed_repeated_indices_and_random_draw_count_each_replay_once(self):
+        # #399: repeated explicit indices alongside a random draw, in the console and the report.
+        kinds = ("initial", "progress", "progress", "progress", "progress", "final")
+        self.chain = fake_chain([(k, tiny_state(i)) for i, k in enumerate(kinds)])  # 5 segments
+        write_chain(self.run, self.chain)
+        replayed, out, report = self.verify([1, 1, 3, 3], random=1)
+        self.assertEqual(len(replayed), 3, f"expected segments 1, 3 and one random draw, got {replayed}")
+        self.assertEqual(len(set(replayed)), len(replayed), f"a segment was replayed twice: {replayed}")
+        self.assertLessEqual({1, 3}, set(replayed))
+        self.assertEqual(replayed, sorted(replayed))
+        self.assertIn("segment 1 given 2 times; checking it once", out)
+        self.assertIn("segment 3 given 2 times; checking it once", out)
+        self.assertIn("3 of 5 segments", out)
+        self.assertEqual([c["segment"] for c in report["checks"] if "segment" in c],
+                         [[k, k + 1] for k in replayed])
 
     def test_repeated_segment_that_mismatches_still_fails(self):
         replayed, out, report = self.verify([1, 1], match=False)
