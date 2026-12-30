@@ -791,12 +791,17 @@ def check_anchor_timestamps(anchor, data, out=None):
 
 
 def _write_verification_report(run, chain, report):
-    with (run / "local-verifications.jsonl").open("a", encoding="utf-8") as f:
-        f.write(json.dumps(report, sort_keys=True) + "\n")
     replayed = sum("segment" in c for c in report["checks"])
     if report["result"] == "PASS" and not replayed:
         print("No training was recomputed. See docs/verify.md to check a segment on an RTX 5090.", flush=True)
     print(f"verify {report['result']}: {len(report['checks'])} checks; {replayed} of {len(chain) - 1} segments", flush=True)
+    out = run / "local-verifications.jsonl"
+    try:
+        with out.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(report, sort_keys=True) + "\n")
+    except OSError as err:
+        print(f"WARNING: could not record the result in {out} ({err}); the report follows:", flush=True)
+        print(json.dumps(report, sort_keys=True), flush=True)
 
 
 def _fail_missing_data(run):

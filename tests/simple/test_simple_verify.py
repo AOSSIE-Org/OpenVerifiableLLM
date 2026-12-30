@@ -270,6 +270,50 @@ class SimpleVerifyZeroCheckTests(unittest.TestCase):
             self.assertIn("initialization: MATCH", out)
             self.assertIn("verify PASS", out)
 
+    def _setup_weights_run(self, run_dir):
+        import sys
+        import torch
+        sys.path.insert(0, str(ROOT / "simple"))
+        from ovl import model_digest
+
+        self._setup_run_dir(run_dir)
+        sd = {"linear.weight": torch.randn(4, 4)}
+        weights_file = run_dir / "weights.pt"
+        wrong_weights = run_dir / "wrong.pt"
+        torch.save(sd, weights_file)
+        torch.save({"linear.weight": sd["linear.weight"] + 1.0}, wrong_weights)
+        chain_lines = (run_dir / "chain.jsonl").read_text().splitlines()
+        last_entry = json.loads(chain_lines[-1])
+        last_entry["model"] = model_digest(sd)
+        chain_lines[-1] = json.dumps(last_entry)
+        (run_dir / "chain.jsonl").write_text("\n".join(chain_lines) + "\n")
+        return weights_file, wrong_weights
+
+    def test_unwritable_report_via_cli_prints_verdict_and_json_report(self):
+        """An OSError when writing local-verifications.jsonl must still print the verdict and report JSON."""
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp) / "run"
+            weights_file, wrong_weights = self._setup_weights_run(d)
+            report_path = d / "local-verifications.jsonl"
+            report_path.unlink(missing_ok=True)
+            report_path.mkdir()
+
+            cases = (
+                (["--weights", str(weights_file)], 0, "verify PASS: 1 checks", "PASS", ""),
+                (["--weights", str(wrong_weights)], 1, "verify FAIL: 1 checks", "FAIL", ""),
+                (["--segment", "0"], 1, "verify FAIL: 0 checks", "FAIL", "need --data"),
+                (["--random", "0"], 1, "verify FAIL: 0 checks", "FAIL", "need --data"),
+            )
+            for extra, want_code, verdict_line, verdict, err_sub in cases:
+                with self.subTest(extra=extra):
+                    code, out, err = self._run_verify(d, extra)
+                    self.assertEqual(code, want_code, f"out={out!r} err={err!r}")
+                    self.assertIn(verdict_line, out)
+                    self.assertIn("WARNING: could not record the result in", out)
+                    self.assertEqual(json.loads(out.splitlines()[-1])["result"], verdict)
+                    if err_sub:
+                        self.assertIn(err_sub, err)
+
 
 if __name__ == "__main__":
     unittest.main()
