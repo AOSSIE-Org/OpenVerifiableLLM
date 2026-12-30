@@ -43,7 +43,6 @@ import queue
 import secrets
 import shutil
 import sys
-import tempfile
 import threading
 import time
 
@@ -55,6 +54,7 @@ import torch.nn.functional as F
 from data import PAD, BOS, EOS, USER, ASSISTANT, OFFSET, _collate, stream_arrays, configure
 from model import TinyGPT
 import stamp
+import release_verification
 
 RECIPE = {"batch_size": 32, "boundary_every": 18080, "context": 512, "init": "normal-0.02-tied-v1",
           "seed": 1234, "weight_decay": "0.01", "conversation_epochs": 3,
@@ -430,28 +430,9 @@ def run_phases(data, model, opt, on_boundary, start=None, start_kind=None):
 
 
 def read_chain(run):
-    path = Path(run) / "chain.jsonl"
-    if not path.is_file():
-        sys.exit(f"{path} not found")
-    chain = []
-    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        try:
-            entry = json.loads(line)
-        except json.JSONDecodeError as err:
-            sys.exit(f"{path}: line {n} is not valid JSON ({err.msg}); the file is cut off or damaged")
-        if not isinstance(entry, dict) or not {"index", "previous"} <= entry.keys():
-            sys.exit(f"{path}: line {n} is not a chain entry: it must be a JSON object with index and previous")
-        if type(entry["index"]) is not int:
-            sys.exit(f"{path}: line {n} index must be an integer")
-        chain.append(entry)
-    if not chain:
-        sys.exit(f"{path} has no chain entries")
-    for i, e in enumerate(chain):
-        want = hashlib.sha256(json.dumps(chain[i - 1], sort_keys=True).encode()).hexdigest() if i else None
-        if e["index"] != i or e["previous"] != want:
-            sys.exit(f"chain link broken at entry {i}")
-    return chain
-
+    return release_verification.read_chain_file(
+        Path(run) / "chain.jsonl", error_type=SystemExit
+    )
 
 def _atomic_replace(path, write_fn, tmp_name=None):
     tmp = path.with_name(tmp_name or f"{path.name}.tmp")
@@ -746,49 +727,14 @@ def released(chain, hit):
 
 
 def check_anchor_timestamps(anchor, data, out=None):
-    """Both RFC 3161 replies must cover anchor.json's exact bytes. Without them, anyone who can edit
-    the download can rewrite chain.jsonl and anchor.json together, and the anchor check still passes.
-    data is the bytes the chain head was compared with; openssl checks a private copy of them, so the
-    file can't be swapped between the two checks."""
-    if not stamp.system_ca():
-        sys.exit("no system CA bundle found for the DigiCert timestamp; pass --no-timestamps to skip it")
-    digest = hashlib.sha256(data).hexdigest()
-    stamped = {}
-    with tempfile.TemporaryDirectory() as d:
-        snapshot = Path(d) / "anchor.json"
-        snapshot.write_bytes(data)
-        try:
-            certs = stamp.freetsa_certs(d)
-        except OSError as e:
-            sys.exit(f"could not download the FreeTSA certificates ({e}); pass --no-timestamps to skip the check")
-        for name in stamp.TSA:
-            tsr = anchor.with_name(f"{anchor.stem}.{name}.tsr")
-            if not tsr.exists():
-                sys.exit(f"timestamp {tsr} not found; pass --no-timestamps only to check an unstamped anchor")
-            try:
-                ok, when = stamp.verify_reply(tsr, name, ["-data", str(snapshot)], certs)
-            except FileNotFoundError:
-                sys.exit("openssl not found; it is needed to check the anchor's timestamps")
-            except OSError as e:
-                sys.exit(f"could not run openssl ({e}); check OVL_OPENSSL")
-            if not ok:
-                # Only blame the anchor when the reply's imprint really differs from these bytes.
-                # Otherwise openssl failed for its own reason (e.g. LibreSSL cannot build the
-                # DigiCert chain on macOS); say so, and still fail closed.
-                imprint = stamp.reply_imprint(tsr)
-                if imprint is not None and imprint != digest:
-                    reason = "the anchor was changed after it was stamped"
-                else:
-                    detail = stamp.verify_failure_detail(tsr, name, ["-data", str(snapshot)], certs)
-                    reason = f"openssl could not verify the timestamp: {detail}"
-                    if imprint is not None and name == "digicert" and stamp.is_libressl():
-                        reason += ("; LibreSSL cannot verify this DigiCert chain, install openssl@3 "
-                                   "and set OVL_OPENSSL to its path")
-                sys.exit(f"timestamp {tsr} does not verify for {anchor}: {reason}")
-            print(f"anchor timestamp {name}: OK ({when})", file=out or sys.stdout, flush=True)
-            stamped[name] = when
-    return stamped
-
+    """Verify the anchor timestamps using the shared verification helper."""
+    return release_verification.verify_anchor_timestamps(
+        anchor,
+        data,
+        out=out,
+        allow_certifi=False,
+        error_type=SystemExit,
+    )
 
 def _write_verification_report(run, chain, report):
     with (run / "local-verifications.jsonl").open("a", encoding="utf-8") as f:
@@ -820,11 +766,12 @@ def check_anchor(run, chain, anchor=None, no_anchor=False, no_timestamps=False, 
             want = json.loads(data)
         except ValueError:
             want = None
-        if not isinstance(want, dict) or not {"chain_entries", "chain_head_sha256"} <= want.keys():
-            sys.exit(f"{path} is not an anchor file: it needs chain_entries and chain_head_sha256")
-        head = hashlib.sha256(json.dumps(chain[-1], sort_keys=True).encode()).hexdigest()
-        if (len(chain), head) != (want["chain_entries"], want["chain_head_sha256"]):
-            sys.exit(f"chain head differs from {path}: {len(chain)} entries, head {head}")
+        release_verification.validate_anchor(
+            chain,
+            want,
+            error_type=SystemExit,
+            anchor_path=path,
+        )
         print(f"anchor {path}: chain head MATCH ({len(chain)} entries)", file=out, flush=True)
         if no_timestamps:
             print("WARNING: --no-timestamps: the anchor itself is not checked against its timestamps",
