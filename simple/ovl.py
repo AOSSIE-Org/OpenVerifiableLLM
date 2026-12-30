@@ -124,10 +124,18 @@ def cpu_threads():
     return max(1, min(n, 4))
 
 
-def environment():
+def _environment(gpu):
     return {"torch": torch.__version__, "cuda": torch.version.cuda, "cudnn": torch.backends.cudnn.version(),
-            "gpu": torch.cuda.get_device_name(DEV) if is_cuda() else "cpu",
-            "cublas_workspace": os.environ.get("CUBLAS_WORKSPACE_CONFIG")}
+            "gpu": gpu, "cublas_workspace": os.environ.get("CUBLAS_WORKSPACE_CONFIG")}
+
+
+def environment():
+    return _environment(torch.cuda.get_device_name(DEV) if is_cuda() else "cpu")
+
+
+def chain_environment():
+    """Return the historical chain.jsonl environment metadata for DEV."""
+    return _environment(torch.cuda.get_device_name() if DEV == "cuda" else "cpu")
 
 
 def learning_rate(ctl):
@@ -584,7 +592,7 @@ def _run_train(a, out):
                  "previous": hashlib.sha256(json.dumps(chain[-1], sort_keys=True).encode()).hexdigest() if chain else None,
                  "time": time.time()}
         if kind == "initial":
-            entry["environment"] = environment()
+            entry["environment"] = chain_environment()
             entry["recipe"] = recipe_digest()
             entry["data"] = {p: hashlib.sha256((Path(a.data) / p / "stream.json").read_bytes()).hexdigest()
                              for p in ("wikipedia", "conversation")}
@@ -874,7 +882,7 @@ def cmd_verify(a):
     checks = [] if checked is None else [checked]
     report = {"time": time.time(), "environment": environment(), "chain_head": chain[-1]["state"], "checks": checks}
     env = chain[0].get("environment", {})
-    if a.data and env and env != report["environment"]:
+    if a.data and env and env not in (report["environment"], chain_environment()):
         print(f"WARNING: environment differs from training: {env} vs {report['environment']}", flush=True)
     if a.weights:
         sd = load_weights(a.weights, chain)

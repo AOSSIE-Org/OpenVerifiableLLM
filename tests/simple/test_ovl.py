@@ -1154,5 +1154,119 @@ class AtomicSaveTests(unittest.TestCase):
         self.assertTrue((self.run / "ckpt-00000.pt").is_file())
 
 
+class EnvironmentCompatibilityTests(unittest.TestCase):
+    TINY_RECIPE = {
+        **ovl.RECIPE,
+        "context": 4,
+        "batch_size": 2,
+        "model": {"attn_impl": "manual", "dropout": 0, "embed_dim": 8,
+                  "max_seq_len": 4, "num_heads": 2, "num_layers": 1, "vocab_size": 16},
+    }
+
+    def test_environment_reports_gpu_name_for_indexed_cuda_device(self):
+        with mock.patch.object(ovl, "DEV", "cuda:0"), \
+             mock.patch.object(ovl.torch.cuda, "get_device_name", return_value="mock CUDA GPU") as get_name:
+            env = ovl.environment()
+        get_name.assert_called_once_with("cuda:0")
+        self.assertEqual(env["gpu"], "mock CUDA GPU")
+
+    def test_chain_environment_preserves_historical_gpu_field(self):
+        with mock.patch.object(ovl, "DEV", "cuda:0"), \
+             mock.patch.object(ovl.torch.cuda, "get_device_name") as get_name:
+            indexed_env = ovl.chain_environment()
+        get_name.assert_not_called()
+        self.assertEqual(indexed_env["gpu"], "cpu")
+
+        with mock.patch.object(ovl, "DEV", "cuda"), \
+             mock.patch.object(ovl.torch.cuda, "get_device_name", return_value="mock CUDA GPU") as get_name:
+            default_env = ovl.chain_environment()
+        get_name.assert_called_once_with()
+        self.assertEqual(default_env["gpu"], "mock CUDA GPU")
+
+    def test_run_train_writes_historical_chain_environment_for_indexed_cuda_device(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / "data"
+            run_dir = root / "run"
+            for phase in ("wikipedia", "conversation"):
+                (data_dir / phase).mkdir(parents=True)
+                (data_dir / phase / "stream.json").write_text("{}")
+            with mock.patch.object(ovl, "RECIPE", self.TINY_RECIPE):
+                model, opt = ovl.fresh()
+
+            def invoke_initial_boundary(_data, _model, o, on_boundary, *_rest):
+                on_boundary("initial", ovl.initial_control(), o)
+
+            args = argparse.Namespace(data=str(data_dir), out=str(run_dir))
+            with mock.patch.object(ovl, "RECIPE", self.TINY_RECIPE), \
+                 mock.patch.object(ovl, "DEV", "cuda:0"), \
+                 mock.patch.object(ovl, "TIMESTAMP", False), \
+                 mock.patch.object(ovl, "fresh", return_value=(model, opt)), \
+                 mock.patch.object(ovl, "run_phases", side_effect=invoke_initial_boundary), \
+                 mock.patch.object(ovl.torch.cuda, "get_device_name", return_value="mock CUDA GPU"):
+                ovl.cmd_train(args)
+
+            entry0 = ovl.read_chain(run_dir)[0]
+            self.assertEqual(entry0["environment"]["gpu"], "cpu")
+
+    def test_cmd_verify_environment_warning_handling_for_indexed_cuda(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / "data"
+            run_dir = root / "run"
+            run_dir.mkdir()
+            data_hashes = {}
+            for phase in ("wikipedia", "conversation"):
+                (data_dir / phase).mkdir(parents=True)
+                (data_dir / phase / "stream.json").write_text("{}")
+                data_hashes[phase] = hashlib.sha256(b"{}").hexdigest()
+            with mock.patch.object(ovl, "RECIPE", self.TINY_RECIPE):
+                model, opt = ovl.fresh()
+            base_entry = {
+                "index": 0,
+                "kind": "initial",
+                "control": ovl.initial_control(),
+                "state": ovl.state_digest(model, opt),
+                "model": ovl.model_digest(model.state_dict()),
+                "previous": None,
+                "time": 0,
+                "recipe": hashlib.sha256(json.dumps(self.TINY_RECIPE, sort_keys=True).encode()).hexdigest(),
+                "data": data_hashes,
+            }
+            with mock.patch.object(ovl, "DEV", "cuda:0"), \
+                 mock.patch.object(ovl.torch.cuda, "get_device_name", return_value="mock CUDA GPU"):
+                runtime_env = ovl.environment()
+                compat_env = ovl.chain_environment()
+            mismatch_env = {**runtime_env, "gpu": "Other GPU"}
+
+            cases = [
+                ("historical indexed cuda chain", compat_env, False),
+                ("default cuda chain", runtime_env, False),
+                ("different gpu chain", mismatch_env, True),
+            ]
+            for label, recorded_env, expect_warning in cases:
+                with self.subTest(label=label):
+                    write_chain(run_dir, [{**base_entry, "environment": recorded_env}])
+                    args = argparse.Namespace(
+                        run=str(run_dir), data=str(data_dir), weights=None,
+                        segment=None, random=0, all=False, anchor=None, no_anchor=True,
+                    )
+                    out = io.StringIO()
+                    with mock.patch.object(ovl, "RECIPE", self.TINY_RECIPE), \
+                         mock.patch.object(ovl, "DEV", "cuda:0"), \
+                         mock.patch.object(ovl, "fresh", return_value=(model, opt)), \
+                         mock.patch.object(ovl.torch.cuda, "get_device_name", return_value="mock CUDA GPU"), \
+                         mock.patch("sys.stdout", out):
+                        ovl.cmd_verify(args)
+                    stdout = out.getvalue()
+                    if expect_warning:
+                        self.assertIn("WARNING: environment differs from training", stdout)
+                    else:
+                        self.assertNotIn("WARNING: environment differs from training", stdout)
+                    report = json.loads((run_dir / "local-verifications.jsonl").read_text().splitlines()[-1])
+                    self.assertEqual(report["environment"]["gpu"], "mock CUDA GPU")
+                    self.assertEqual(report["result"], "PASS")
+
+
 if __name__ == "__main__":
     unittest.main()
