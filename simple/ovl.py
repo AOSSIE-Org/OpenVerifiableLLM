@@ -67,6 +67,17 @@ RECIPE = {"batch_size": 32, "boundary_every": 18080, "context": 512, "init": "no
 # The GPU when there is one. Training and segment checks need it (see require_gpu); checking
 # a release's weights and record works on a CPU.
 DEV = os.environ.get("OVL_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
+
+
+def is_cuda(device=None):
+    """Return whether the configured device uses the CUDA backend."""
+    device = DEV if device is None else device
+    try:
+        return torch.device(device).type == "cuda"
+    except (RuntimeError, TypeError, ValueError):
+        return False
+
+
 if os.environ.get("OVL_BOUNDARY_EVERY"):  # smoke tests only
     RECIPE["boundary_every"] = int(os.environ["OVL_BOUNDARY_EVERY"])
     RECIPE["schedule"].update(warmup=2, wikipedia_updates=4)
@@ -113,10 +124,18 @@ def cpu_threads():
     return max(1, min(n, 4))
 
 
-def environment():
+def _environment(gpu):
     return {"torch": torch.__version__, "cuda": torch.version.cuda, "cudnn": torch.backends.cudnn.version(),
-            "gpu": torch.cuda.get_device_name() if DEV == "cuda" else "cpu",
-            "cublas_workspace": os.environ.get("CUBLAS_WORKSPACE_CONFIG")}
+            "gpu": gpu, "cublas_workspace": os.environ.get("CUBLAS_WORKSPACE_CONFIG")}
+
+
+def environment():
+    return _environment(torch.cuda.get_device_name(DEV) if is_cuda() else "cpu")
+
+
+def chain_environment():
+    """Return the historical chain.jsonl environment metadata for DEV."""
+    return _environment(torch.cuda.get_device_name() if DEV == "cuda" else "cpu")
 
 
 def learning_rate(ctl):
@@ -255,7 +274,7 @@ def fast_batches(directory, pos, skip=frozenset()):
         ids = np.where(valid, base[:, None] + np.cumsum(valid, axis=1) - 1, -1)
         out = {"inputs": x, "targets": y, "mask": valid, "target_ids": ids}
         out = {k: torch.from_numpy(np.ascontiguousarray(v)) for k, v in out.items()}
-        return {k: v.pin_memory() for k, v in out.items()} if DEV == "cuda" else out
+        return {k: v.pin_memory() for k, v in out.items()} if is_cuda() else out
 
     with path.open("rb") as f:
         f.seek(pos[0])
@@ -573,7 +592,7 @@ def _run_train(a, out):
                  "previous": hashlib.sha256(json.dumps(chain[-1], sort_keys=True).encode()).hexdigest() if chain else None,
                  "time": time.time()}
         if kind == "initial":
-            entry["environment"] = environment()
+            entry["environment"] = chain_environment()
             entry["recipe"] = recipe_digest()
             entry["data"] = {p: hashlib.sha256((Path(a.data) / p / "stream.json").read_bytes()).hexdigest()
                              for p in ("wikipedia", "conversation")}
@@ -863,7 +882,7 @@ def cmd_verify(a):
     checks = [] if checked is None else [checked]
     report = {"time": time.time(), "environment": environment(), "chain_head": chain[-1]["state"], "checks": checks}
     env = chain[0].get("environment", {})
-    if a.data and env and env != report["environment"]:
+    if a.data and env and env not in (report["environment"], chain_environment()):
         print(f"WARNING: environment differs from training: {env} vs {report['environment']}", flush=True)
     if a.weights:
         sd = load_weights(a.weights, chain)
@@ -902,13 +921,13 @@ def cmd_bench(a):
         loss, ctl["cursor"], _ = step(model, opt, b, ctl)
         n += 1
         if n == 50:
-            if DEV == "cuda": torch.cuda.synchronize()
+            if is_cuda(): torch.cuda.synchronize(DEV)
             t0 = time.time()
         elif t0 and time.time() - t0 >= a.seconds:
             break
     if n < 51:
         sys.exit(f"stream ended after {n} updates; need at least 51 to time after 50 warm-up steps")
-    if DEV == "cuda": torch.cuda.synchronize()
+    if is_cuda(): torch.cuda.synchronize(DEV)
     ms = 1000 * (time.time() - t0) / (n - 50)
     total = RECIPE["schedule"]["wikipedia_updates"]
     print(json.dumps({"ms_per_update": round(ms, 2), "updates_timed": n - 50, "loss": loss.item(),

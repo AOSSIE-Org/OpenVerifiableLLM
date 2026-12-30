@@ -21,6 +21,7 @@ import ovl  # noqa: E402
 import torch  # noqa: E402
 
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
+CUDA_STORAGE = re.compile(r"cuda:(?:0|[1-9][0-9]*)\Z")
 CONTROL = {"phase": str, "epoch": int, "global_step": int, "phase_step": int, "cursor": int, "pos": list, "batches": str}
 ADAM_STATE = {"step", "exp_avg", "exp_avg_sq"}
 ADAM_GROUP = {"lr", "betas", "eps", "weight_decay", "amsgrad", "foreach", "maximize", "capturable",
@@ -90,8 +91,15 @@ def review(path, entry, model_keys):
     for op, arg, _ in pickletools.genops(pkl):
         if op.name == "GLOBAL" and arg not in GLOBALS:
             problems.append(f"pickle global {arg}")
-        elif isinstance(arg, str) and op.name != "GLOBAL" and arg not in raw_ok and arg not in allowed_fields \
-                and not HEX64.match(arg) and not arg.isdigit():
+        elif (
+            isinstance(arg, str)
+            and op.name != "GLOBAL"
+            and arg not in raw_ok
+            and arg not in allowed_fields
+            and not CUDA_STORAGE.fullmatch(arg)
+            and not HEX64.match(arg)
+            and not arg.isdigit()
+        ):
             problems.append(f"raw pickle string {arg[:40]!r}")
             break
     found = strings(ck, set())
@@ -128,7 +136,13 @@ def review_model(path, entry, model_keys):
     for op, arg, _ in pickletools.genops(pkl):
         if op.name == "GLOBAL" and arg not in GLOBALS:
             problems.append(f"pickle global {arg}")
-        elif isinstance(arg, str) and op.name != "GLOBAL" and arg not in raw_ok and not arg.isdigit():
+        elif (
+            isinstance(arg, str)
+            and op.name != "GLOBAL"
+            and arg not in raw_ok
+            and not CUDA_STORAGE.fullmatch(arg)
+            and not arg.isdigit()
+        ):
             problems.append(f"raw pickle string {arg[:40]!r}")
             break
     if ovl.model_digest(sd) != entry["model"]:

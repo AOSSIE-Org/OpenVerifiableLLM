@@ -4,6 +4,8 @@ import hashlib
 import io
 import json
 import os
+import pickletools
+import zipfile
 import sys
 import tempfile
 import unittest
@@ -44,6 +46,39 @@ class NothingToReviewTests(unittest.TestCase):
         self.assertIn("nothing to review", str(code))
 
 
+def _rewrite_storage_tag(path, device):
+    """Rewrite serialized CPU storage tags without changing other pickle data."""
+    with zipfile.ZipFile(path, "r") as source:
+        members = [(info, source.read(info.filename)) for info in source.infolist()]
+
+    rewritten = 0
+    for index, (info, contents) in enumerate(members):
+        if info.filename.endswith("/data.pkl"):
+            data = bytearray(contents)
+            positions = [
+                pos for op, arg, pos in pickletools.genops(contents)
+                if op.name == "BINUNICODE" and arg == "cpu"
+            ]
+            replacement = device.encode("utf-8")
+            for pos in reversed(positions):
+                if data[pos] != ord("X"):
+                    raise AssertionError("Unexpected pickle opcode for storage tag")
+                data[pos + 1:pos + 5] = len(replacement).to_bytes(4, "little")
+                data[pos + 5:pos + 8] = replacement
+            rewritten = len(positions)
+            members[index] = (info, bytes(data))
+            break
+
+    if not rewritten:
+        raise AssertionError("No serialized CPU storage tags found")
+
+    temporary = path.with_name(path.name + ".rewrite")
+    with zipfile.ZipFile(temporary, "w") as target:
+        for info, contents in members:
+            target.writestr(info, contents)
+    temporary.replace(path)
+
+
 class CheckpointReviewTests(unittest.TestCase):
     """A real (seeded, untrained) boundary checkpoint: honest input passes, tampered input fails."""
 
@@ -71,6 +106,34 @@ class CheckpointReviewTests(unittest.TestCase):
     def test_honest_checkpoint_passes(self):
         code, result = self.review()
         self.assertEqual((code, result["result"], result["problems"]), (0, "PASS", []))
+
+    def test_indexed_cuda_storage_tag_passes_checkpoint_review(self):
+        path = self.run / "ckpt-00000.pt"
+        torch.save(self.ck, path)
+        _rewrite_storage_tag(path, "cuda:1")
+        write_chain(self.run, [self.entry])
+        code, out = run_main(self.run)
+        result = json.loads(out)
+        self.assertEqual((code, result["result"], result["problems"]), (0, "PASS", []))
+
+    def test_indexed_cuda_storage_tag_passes_model_review(self):
+        path = self.run / "base-model.pt"
+        torch.save(self.ck["model"], path)
+        _rewrite_storage_tag(path, "cuda:12")
+        write_chain(self.run, [{**self.entry, "kind": "base"}])
+        code, out = run_main(self.run)
+        result = json.loads(out)
+        self.assertEqual((code, result["result"], result["problems"]), (0, "PASS", []))
+
+    def test_noncanonical_cuda_storage_tag_fails_checkpoint_review(self):
+        path = self.run / "ckpt-00000.pt"
+        torch.save(self.ck, path)
+        _rewrite_storage_tag(path, "cuda:01")
+        write_chain(self.run, [self.entry])
+        code, out = run_main(self.run)
+        result = json.loads(out)
+        self.assertEqual((code, result["result"]), (1, "FAIL"))
+        self.assertTrue(any("raw pickle string" in p for p in result["problems"]))
 
     def test_model_file_alone_is_reviewed_and_passes(self):
         torch.save(self.ck["model"], self.run / "base-model.pt")

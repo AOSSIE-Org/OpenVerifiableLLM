@@ -33,3 +33,66 @@ def test_times_on_cpu_and_stops_cleanly_on_a_short_stream(tmp_path, monkeypatch,
     else:
         with pytest.raises(SystemExit, match=f"ended after {batches} updates"):
             bench_sizes.main()
+
+
+def test_indexed_cuda_device_uses_cuda_benchmark_operations(monkeypatch, capsys):
+    class FakeParameter:
+        def numel(self):
+            return 100
+
+    class FakeModel:
+        def parameters(self):
+            return [FakeParameter()]
+
+    monkeypatch.setattr(ovl, "DEV", "cuda:0")
+    monkeypatch.setattr(ovl, "RECIPE", {
+        **ovl.RECIPE,
+        "model": dict(ovl.RECIPE["model"]),
+        "schedule": dict(ovl.RECIPE["schedule"]),
+    })
+    monkeypatch.setattr(bench_sizes, "SIZES", [(64, 1)])
+    monkeypatch.setattr(ovl, "fresh", lambda: (FakeModel(), object()))
+    monkeypatch.setattr(ovl, "initial_control", lambda: {"cursor": 0})
+    monkeypatch.setattr(
+        ovl, "step",
+        lambda model, opt, batch, ctl: (None, ctl["cursor"] + 1, None),
+    )
+    monkeypatch.setattr(
+        ovl, "prefetch",
+        lambda *args: iter([(None, None) for _ in range(31)]),
+    )
+    monkeypatch.setattr(sys, "argv", [
+        "bench_sizes.py", "--data", "unused", "--seconds", "0",
+    ])
+
+    sync_calls = []
+    memory_calls = []
+    reset_calls = []
+    cache_calls = []
+
+    monkeypatch.setattr(
+        bench_sizes.torch.cuda, "synchronize",
+        lambda device: sync_calls.append(device),
+    )
+    monkeypatch.setattr(
+        bench_sizes.torch.cuda, "max_memory_allocated",
+        lambda device: memory_calls.append(device) or 2_000_000_000,
+    )
+    monkeypatch.setattr(
+        bench_sizes.torch.cuda, "empty_cache",
+        lambda: cache_calls.append(True),
+    )
+    monkeypatch.setattr(
+        bench_sizes.torch.cuda, "reset_peak_memory_stats",
+        lambda device: reset_calls.append(device),
+    )
+
+    bench_sizes.main()
+
+    report = json.loads(capsys.readouterr().out)
+
+    assert sync_calls == ["cuda:0", "cuda:0"]
+    assert memory_calls == ["cuda:0"]
+    assert reset_calls == ["cuda:0"]
+    assert cache_calls == [True]
+    assert report["peak_mem_gb"] == 2.0
