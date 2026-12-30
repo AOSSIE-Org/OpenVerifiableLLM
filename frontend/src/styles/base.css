@@ -747,6 +747,246 @@ table.sr-only {
   color: var(--ink-3);
 }
 
+/* Interactive boundary inspector */
+.bi {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+  padding-top: 24px;
+  border-top: 1px solid var(--rule);
+}
+
+.bi-selector {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.bi-selector-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.bi-selector-head h3 {
+  margin: 0;
+}
+
+.bi-sub {
+  margin: 2px 0 0;
+}
+
+.bi-step-btns {
+  display: flex;
+  gap: 8px;
+}
+
+.bi-step-btns .btn {
+  min-height: 28px;
+  padding: 4px 10px;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.bi-step-btns .btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.bi-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.bi-chip {
+  min-width: 30px;
+  min-height: 28px;
+  padding: 2px 7px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 3px;
+  background: var(--paper);
+  color: var(--ink);
+  font: 13px/1.2 var(--mono);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.bi-chip:hover {
+  background: var(--sheet);
+}
+
+.bi-chip.selected {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+  font-weight: 700;
+}
+
+.bi-panel {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+  animation: bi-panel-enter 160ms ease-out;
+}
+
+@keyframes bi-panel-enter {
+  from {
+    opacity: 0.72;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.tl-node circle,
+.tl-node line {
+  transition: opacity 140ms ease, stroke 140ms ease, fill 140ms ease;
+}
+
+.bi-meta {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 16px;
+  padding: 12px 0;
+  border-block: 1px solid var(--rule);
+}
+
+.bi-meta > div {
+  min-width: 0;
+}
+
+.bi-meta dt,
+.bi-hash-list dt,
+.bi-outcomes dt {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.bi-meta dd {
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.bi-hashes,
+.bi-coverage,
+.bi-compare {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.bi > * {
+  min-width: 0;
+}
+
+.bi-hashes .more,
+.bi-hashes .code {
+  min-width: 0;
+}
+
+.bi-hashes .code pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.bi-hashes h4,
+.bi-coverage h4,
+.bi-compare h4 {
+  margin: 0;
+}
+
+.bi-hash-list {
+  display: grid;
+  gap: 8px;
+}
+
+.bi-hash-list > div {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px 12px;
+  min-width: 0;
+}
+
+.bi-hash-list dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.bi-hash-list .copy-btn.inline {
+  margin-left: 0;
+}
+
+.bi-seg-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+}
+
+.bi-seg {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+}
+
+.bi-seg-head {
+  margin: 0 0 8px;
+  font-size: var(--fs-sm);
+}
+
+.bi-outcomes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  margin-bottom: 6px;
+}
+
+.bi-check-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+  list-style: none;
+  font-size: var(--fs-xs);
+}
+
+.bi-check-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.bi-table td,
+.bi-table th {
+  overflow-wrap: anywhere;
+}
+
+.bi-diff {
+  background: var(--sheet);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bi-panel,
+  .bi-chip,
+  .bi-step-btns .btn,
+  .tl-node circle,
+  .tl-node line {
+    animation: none;
+    transition: none;
+  }
+}
+
 /* Exclusion fork: both bars share one scale */
 #exclusion {
   padding-top: 32px;
@@ -1237,6 +1477,53 @@ table.sr-only {
 
   .milestones li:last-child {
     padding-bottom: 0;
+  }
+
+  .bi-meta {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .bi-hash-list > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  .bi-seg-grid,
+  .bi-outcomes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .bi-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .bi-table tr {
+    display: grid;
+    gap: 4px;
+    padding-block: 8px;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .bi-table th,
+  .bi-table td {
+    display: block;
+    padding: 0;
+    border: 0;
+  }
+
+  .bi-table th {
+    font-weight: 600;
+  }
+
+  .bi-table td::before {
+    content: attr(data-label) ": ";
+    color: var(--ink-3);
+    font-size: var(--fs-xs);
   }
 
   .files li {

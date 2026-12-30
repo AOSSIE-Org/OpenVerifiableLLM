@@ -8,6 +8,7 @@ import { CopyButton } from '../src/components/CopyButton';
 import { Outcome } from '../src/components/Outcome';
 import { Results } from '../src/components/Results';
 import { TrainingHistory } from '../src/components/TrainingHistory';
+import { BoundaryInspector } from '../src/components/BoundaryInspector';
 import { deriveCoverage, summarize } from '../src/data/facts';
 import type { EvidenceData } from '../src/data/contracts';
 import { loadEvidence, withMismatch, withoutChecks } from './evidence-cases';
@@ -290,5 +291,245 @@ describe('Training history', () => {
     evidence.exclusion.forkChecks[2].result = 'MISMATCH';
     renderHistory(evidence);
     expect(screen.getByText(/7 of the 8 segments from the split onward matched/)).toBeInTheDocument();
+  });
+});
+
+describe('Boundary inspector', () => {
+  beforeEach(() => {
+    Object.assign(navigator, {
+      clipboard: {
+        writeText: vi.fn().mockResolvedValue(undefined),
+      },
+    });
+  });
+
+  it('defaults to boundary 0 metadata with empty-predecessor notice', () => {
+    const evidence = loadEvidence();
+    const boundary0 = evidence.chain[0];
+    renderHistory(evidence);
+
+    const inspector = screen.getByRole('region', { name: 'Training boundary inspector' });
+    expect(within(inspector).getByRole('heading', { level: 3 })).toHaveTextContent('Inspect boundary 0');
+    expect(within(inspector).getByRole('button', { name: /^Boundary 0:/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(inspector).getByText('None (initial boundary)')).toBeInTheDocument();
+    expect(within(inspector).getByText(boundary0.model)).toBeInTheDocument();
+    expect(within(inspector).getByText(boundary0.state)).toBeInTheDocument();
+    expect(within(inspector).getByText(boundary0.entryHash)).toBeInTheDocument();
+    expect(within(inspector).getByText(new Date(boundary0.time * 1000).toISOString())).toBeInTheDocument();
+    expect(within(inspector).getByText(/has no preceding boundary to compare/)).toBeInTheDocument();
+    expect(within(inspector).getByRole('button', { name: 'Previous boundary' })).toBeDisabled();
+  });
+
+  it('selects boundaries via selector buttons, SVG nodes, and Previous/Next controls', () => {
+    const evidence = loadEvidence();
+    const { container } = renderHistory(evidence);
+    const inspector = screen.getByRole('region', { name: 'Training boundary inspector' });
+
+    fireEvent.click(within(inspector).getByRole('button', { name: /^Boundary 5:/ }));
+    expect(within(inspector).getByRole('heading', { level: 3 })).toHaveTextContent('Inspect boundary 5');
+    expect(within(inspector).getByRole('button', { name: /^Boundary 5:/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(container.querySelectorAll('.tl-chart .tl-node')[5]).toHaveClass('selected');
+
+    fireEvent.click(within(inspector).getByRole('button', { name: 'Next boundary' }));
+    expect(within(inspector).getByRole('heading', { level: 3 })).toHaveTextContent('Inspect boundary 6');
+
+    fireEvent.click(within(inspector).getByRole('button', { name: 'Previous boundary' }));
+    expect(within(inspector).getByRole('heading', { level: 3 })).toHaveTextContent('Inspect boundary 5');
+
+    fireEvent.click(container.querySelectorAll('.tl-chart .tl-node')[12]);
+    expect(within(inspector).getByRole('heading', { level: 3 })).toHaveTextContent('Inspect boundary 12');
+    expect(within(inspector).getByText(evidence.chain[12].model)).toBeInTheDocument();
+  });
+
+  it('supports keyboard navigation with ArrowLeft, ArrowRight, Home, and End', () => {
+    renderHistory(loadEvidence());
+    const inspector = screen.getByRole('region', { name: 'Training boundary inspector' });
+    const boundary0Btn = within(inspector).getByRole('button', { name: /^Boundary 0:/ });
+    const boundary1Btn = within(inspector).getByRole('button', { name: /^Boundary 1:/ });
+    const boundaryLastBtn = within(inspector).getByRole('button', { name: /^Boundary 37:/ });
+
+    expect(boundary0Btn).toHaveAttribute('tabindex', '0');
+    expect(boundary1Btn).toHaveAttribute('tabindex', '-1');
+
+    boundary0Btn.focus();
+    fireEvent.keyDown(boundary0Btn, { key: 'ArrowRight' });
+    expect(within(inspector).getByRole('heading', { level: 3 })).toHaveTextContent('Inspect boundary 1');
+    expect(boundary1Btn).toHaveFocus();
+    expect(boundary1Btn).toHaveAttribute('tabindex', '0');
+
+    fireEvent.keyDown(boundary1Btn, { key: 'End' });
+    expect(within(inspector).getByRole('heading', { level: 3 })).toHaveTextContent('Inspect boundary 37');
+    expect(boundaryLastBtn).toHaveFocus();
+    expect(within(inspector).getByRole('button', { name: 'Next boundary' })).toBeDisabled();
+
+    fireEvent.keyDown(boundaryLastBtn, { key: 'ArrowLeft' });
+    expect(within(inspector).getByRole('heading', { level: 3 })).toHaveTextContent('Inspect boundary 36');
+
+    fireEvent.keyDown(within(inspector).getByRole('button', { name: /^Boundary 36:/ }), { key: 'Home' });
+    expect(within(inspector).getByRole('heading', { level: 3 })).toHaveTextContent('Inspect boundary 0');
+    expect(boundary0Btn).toHaveFocus();
+  });
+
+  it('expands the raw JSON record and copies hashes and raw record cleanly', async () => {
+    const evidence = loadEvidence();
+    renderHistory(evidence);
+    const inspector = screen.getByRole('region', { name: 'Training boundary inspector' });
+
+    fireEvent.click(within(inspector).getByRole('button', { name: /^Boundary 1:/ }));
+    const b1 = evidence.chain[1];
+
+    await act(async () => {
+      fireEvent.click(within(inspector).getByRole('button', { name: 'Copy model' }));
+    });
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(b1.model);
+
+    await act(async () => {
+      fireEvent.click(within(inspector).getByRole('button', { name: 'Copy previous' }));
+    });
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(b1.previous);
+
+    const summary = within(inspector).getByText('Raw chain.jsonl record (boundary 1)');
+    fireEvent.click(summary);
+    const pre = inspector.querySelector('pre');
+    expect(pre).toHaveTextContent(b1.model);
+    expect(pre).toHaveTextContent('"global_step": 18080');
+
+    await act(async () => {
+      fireEvent.click(within(inspector).getByRole('button', { name: 'Copy raw JSON' }));
+    });
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(b1.record);
+  });
+
+  it('handles clipboard failures gracefully inside the inspector', async () => {
+    Object.assign(navigator, { clipboard: { writeText: vi.fn().mockRejectedValue(new Error('denied')) } });
+    renderHistory(loadEvidence());
+    const inspector = screen.getByRole('region', { name: 'Training boundary inspector' });
+
+    await act(async () => {
+      fireEvent.click(within(inspector).getByRole('button', { name: 'Copy entry' }));
+    });
+    expect(within(inspector).getByRole('button', { name: 'Copy failed' })).toBeInTheDocument();
+  });
+
+  it('compares consecutive boundaries neutrally without implying failure', () => {
+    const evidence = loadEvidence();
+    renderHistory(evidence);
+    const inspector = screen.getByRole('region', { name: 'Training boundary inspector' });
+
+    fireEvent.click(within(inspector).getByRole('button', { name: /^Boundary 2:/ }));
+    const compareTable = within(inspector).getByRole('table');
+    expect(within(compareTable).getByText('Boundary 1')).toBeInTheDocument();
+    expect(within(compareTable).getByText('Boundary 2')).toBeInTheDocument();
+    expect(within(compareTable).getByText('+18,080')).toBeInTheDocument();
+    expect(compareTable.textContent).not.toContain('FAIL');
+    expect(compareTable.textContent).not.toContain('MISMATCH');
+  });
+
+  it('displays actual segment verification results without fabricating outcomes', () => {
+    const mismatchEvidence = withMismatch(5);
+    renderHistory(mismatchEvidence);
+    const inspector = screen.getByRole('region', { name: 'Training boundary inspector' });
+
+    fireEvent.click(within(inspector).getByRole('button', { name: /^Boundary 6:/ }));
+    const coverageBox = inspector.querySelector<HTMLElement>('.bi-coverage')!;
+    expect(coverageBox).toHaveTextContent('Incoming segment 5');
+    expect(coverageBox).toHaveTextContent('MISMATCH');
+    expect(coverageBox).toHaveTextContent('Outgoing segment 6');
+    expect(coverageBox).toHaveTextContent('MATCH');
+    expect(coverageBox).toHaveTextContent('NOT CHECKED');
+
+    const missingEvidence = withoutChecks(5);
+    renderHistory(missingEvidence);
+    const inspectors = screen.getAllByRole('region', { name: 'Training boundary inspector' });
+    const latest = inspectors[inspectors.length - 1];
+    fireEvent.click(within(latest).getByRole('button', { name: /^Boundary 6:/ }));
+    const incomingPanel = latest.querySelectorAll<HTMLElement>('.bi-seg')[0];
+    expect(incomingPanel).toHaveTextContent('Incoming segment 5');
+    expect(incomingPanel).toHaveTextContent('NOT CHECKED');
+    expect(incomingPanel).toHaveTextContent('No recorded check rows for this segment.');
+  });
+
+  it('handles missing optional batches, invalid raw record fallback, and single/empty chain safely', () => {
+    const evidence = loadEvidence();
+    const modified = {
+      ...evidence.chain[0],
+      control: { ...evidence.chain[0].control, batches: undefined },
+      record: '{not valid json',
+    };
+    const { rerender } = render(
+      <BoundaryInspector
+        chain={[modified]}
+        coverage={[]}
+        selectedIndex={0}
+        onSelect={() => undefined}
+      />,
+    );
+
+    expect(screen.getByText('Not recorded')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Copy batches' })).toBeNull();
+    expect(screen.getByText(/At least two boundaries are required/)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Raw chain.jsonl record (boundary 0)'));
+    expect(screen.getByText('{not valid json')).toBeInTheDocument();
+
+    rerender(
+      <BoundaryInspector
+        chain={[]}
+        coverage={[]}
+        selectedIndex={0}
+        onSelect={() => undefined}
+      />,
+    );
+    expect(screen.getByText('No training boundaries recorded.')).toBeInTheDocument();
+  });
+
+  it('guards malformed positions and formats signed and zero comparison deltas consistently', () => {
+    const evidence = loadEvidence();
+    const prev = {
+      ...evidence.chain[0],
+      time: 1000,
+      control: {
+        ...evidence.chain[0].control,
+        global_step: 20,
+        cursor: 100,
+        pos: undefined as unknown as [number, number],
+      },
+    };
+    const curr = {
+      ...evidence.chain[1],
+      time: 995,
+      control: {
+        ...evidence.chain[1].control,
+        global_step: 15,
+        cursor: 100,
+        pos: [10, 20] as [number, number],
+      },
+    };
+    const sameTime = { ...curr, time: 1000 };
+
+    const { rerender } = render(
+      <BoundaryInspector
+        chain={[prev, curr]}
+        coverage={[]}
+        selectedIndex={1}
+        onSelect={() => undefined}
+      />,
+    );
+
+    const compareTable = screen.getByRole('table');
+    expect(within(compareTable).getByText('-5')).toBeInTheDocument();
+    expect(within(compareTable).getByText('Unchanged (+0)')).toBeInTheDocument();
+    expect(within(compareTable).getByText('-5.0 s')).toBeInTheDocument();
+    expect(within(compareTable).getByText('Not compared')).toBeInTheDocument();
+    expect(compareTable.textContent).not.toContain('+-');
+
+    rerender(
+      <BoundaryInspector
+        chain={[prev, sameTime]}
+        coverage={[]}
+        selectedIndex={1}
+        onSelect={() => undefined}
+      />,
+    );
+    expect(within(screen.getByRole('table')).getByText('0.0 s')).toBeInTheDocument();
   });
 });

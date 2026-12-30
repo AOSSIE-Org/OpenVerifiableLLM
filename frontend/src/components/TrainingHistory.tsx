@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { claimsFor, controlLossNote, removedLossNote, timelineClaims } from '../content/claims';
 import { copy } from '../content/copy';
 import type { ChainBoundary, CheckOutcome, ExclusionData, SegmentCoverage } from '../data/contracts';
 import { combine, type Facts } from '../data/facts';
+import { BoundaryInspector } from './BoundaryInspector';
 import { Explain } from './Explain';
 import { Outcome } from './Outcome';
 
@@ -17,6 +18,8 @@ const signed = (n: number) => (n > 0 ? `+${n.toFixed(4)}` : n.toFixed(4));
 
 // What happened during training, and the fork that left one article out.
 export const TrainingHistory: React.FC<TrainingHistoryProps> = ({ facts, chain, coverage, exclusion }) => {
+  const [selectedBoundary, setSelectedBoundary] = useState(0);
+  const clampedSelection = chain.length > 0 ? Math.min(Math.max(selectedBoundary, 0), chain.length - 1) : 0;
   const t = copy.timeline;
   const baseIndex = chain.findIndex(b => b.kind === 'base');
   const last = chain.length - 1;
@@ -37,7 +40,15 @@ export const TrainingHistory: React.FC<TrainingHistoryProps> = ({ facts, chain, 
 
       <div className="sec-body">
         <figure className="timeline">
-          <TimelineChart facts={facts} chain={chain} coverage={coverage} baseIndex={baseIndex} description={`${claims.intro} ${claims.caption}`} />
+          <TimelineChart
+            facts={facts}
+            chain={chain}
+            coverage={coverage}
+            baseIndex={baseIndex}
+            description={`${claims.intro} ${claims.caption}`}
+            selectedIndex={clampedSelection}
+            onSelect={setSelectedBoundary}
+          />
           <figcaption>{claims.caption}</figcaption>
           <ol className="milestones">
             <li>
@@ -66,6 +77,12 @@ export const TrainingHistory: React.FC<TrainingHistoryProps> = ({ facts, chain, 
             </li>
           </ol>
         </figure>
+        <BoundaryInspector
+          chain={chain}
+          coverage={coverage}
+          selectedIndex={clampedSelection}
+          onSelect={setSelectedBoundary}
+        />
         <p className="note">
           {claimsFor(facts).timestampNote} {t.sourceLabel}{' '}
           <a href={facts.eventsSourceUrl}>
@@ -113,13 +130,15 @@ const TimelineChart: React.FC<{
   coverage: SegmentCoverage[];
   baseIndex: number;
   description: string;
-}> = ({ facts, chain, coverage, baseIndex, description }) => {
+  selectedIndex: number;
+  onSelect: (index: number) => void;
+}> = ({ facts, chain, coverage, baseIndex, description, selectedIndex, onSelect }) => {
   // Drawn near its usual width, so the labels stay near their stated size.
   const W = 760;
   const L = 8;
   const R = 8;
   const yy = 58;
-  const segments = chain.length - 1;
+  const segments = Math.max(chain.length - 1, 1);
   const { hostFailureSegment, codeChangeBoundary } = facts;
   const x = (i: number): number => L + (i * (W - L - R)) / segments;
   const events = [
@@ -165,6 +184,34 @@ const TimelineChart: React.FC<{
           </text>
         </g>
       ))}
+
+      {chain.map(entry => {
+        const cx = x(entry.index);
+        const isSelected = entry.index === selectedIndex;
+        return (
+          <g
+            key={entry.index}
+            className={isSelected ? 'tl-node selected' : 'tl-node'}
+            onClick={() => onSelect(entry.index)}
+            style={{ cursor: 'pointer' }}
+          >
+            <title>{`Boundary ${entry.index}: ${entry.kind} (${entry.control.phase}), step ${entry.control.global_step}`}</title>
+            {isSelected && (
+              <>
+                <line x1={cx} x2={cx} y1={yy - 16} y2={yy + 16} stroke="var(--focus-ring)" strokeWidth={2} />
+                <circle cx={cx} cy={yy} r={6} fill="none" stroke="var(--focus-ring)" strokeWidth={2} />
+              </>
+            )}
+            <circle cx={cx} cy={yy} r={7} fill="transparent" />
+            <circle
+              cx={cx}
+              cy={yy}
+              r={isSelected ? 4 : 2}
+              fill={isSelected ? 'var(--focus-ring)' : 'var(--ink-3)'}
+            />
+          </g>
+        );
+      })}
 
       {ticks.map(i => (
         <text key={i} x={x(i)} y={yy + 32} fontSize="12" textAnchor={i === 0 ? 'start' : i === segments ? 'end' : 'middle'}>

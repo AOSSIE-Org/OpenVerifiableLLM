@@ -499,4 +499,44 @@ test.describe('OpenVerifiableLLM Site', () => {
       expect(commandLines.fits).toBe(true);
     });
   }
+
+  test('boundary inspector compares boundaries cleanly at 320px without overflow or a11y issues', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 900 });
+    await page.goto('/');
+    await page.getByRole('heading', { level: 1 }).waitFor();
+
+    const inspector = page.getByRole('region', { name: 'Training boundary inspector' });
+    await inspector.getByRole('button', { name: /^Boundary 1:/ }).click();
+    await expect(inspector.getByRole('heading', { level: 3 })).toHaveText('Inspect boundary 1');
+
+    const compareTable = inspector.locator('.bi-compare table');
+    await expect(compareTable).toBeVisible();
+    await expect(compareTable).toContainText('Boundary 0');
+    await expect(compareTable).toContainText('Boundary 1');
+
+    const hasNoHorizontalScroll = await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    );
+    expect(hasNoHorizontalScroll).toBe(true);
+
+    const problems = await page.evaluate(() => {
+      const found: string[] = [];
+      const viewport = document.documentElement.clientWidth;
+      for (const el of document.querySelectorAll<HTMLElement>('main *, header *, footer *')) {
+        if (el.closest('.sr-only, svg, pre, .toc ol') || el.classList.contains('sr-only')) continue;
+        const box = el.getBoundingClientRect();
+        if (box.width === 0 || box.height === 0) continue;
+        if (box.right > viewport + 1 || box.left < -1) {
+          found.push(`${el.tagName}.${el.className} leaves the page: ${Math.round(box.left)}-${Math.round(box.right)}`);
+        }
+      }
+      return found;
+    });
+    expect(problems).toEqual([]);
+
+    const axeResults = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(axeResults.violations).toEqual([]);
+  });
 });
