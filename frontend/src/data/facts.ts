@@ -109,10 +109,12 @@ export function summarize(evidence: EvidenceData): Facts {
   const { verifications, chain, anchor, release, exclusion, dataset, revision, revisionFull } = evidence;
   const { coverage, rawChecks } = verifications;
   const segments = chain.length - 1;
-  const checkedSegments = coverage.filter(s => s.checks.length > 0).length;
-  const conflictingSegments = coverage.filter(s =>
-    s.checks.some(c => c.result === 'MATCH') &&
-    s.checks.some(c => c.result === 'MISMATCH')
+  const checkedSegments = coverage.filter(
+    segment => segment.checks.length > 0
+  ).length;
+  const conflictingSegments = coverage.filter(segment =>
+    segment.checks.some(check => check.result === 'MATCH') &&
+    segment.checks.some(check => check.result === 'MISMATCH')
   ).length;
   const isIndependent = (c: RawVerificationCheck) => KNOWN_CHECKER_MAP[c.checker] === 'independent';
   const independentChecks = rawChecks.filter(isIndependent);
