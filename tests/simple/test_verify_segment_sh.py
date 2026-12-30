@@ -125,7 +125,7 @@ if [ "${1:-}" = "-" ]; then
   exec "$REAL_PYTHON" "$@"
 fi
 printf 'ovl %s\\n' "$*" >> "$FETCH_LOG"
-exit 0
+exit "${OVL_EXIT:-0}"
 """,
         )
 
@@ -250,6 +250,32 @@ exit 0
         rc, out = _exec_block(self.checkpoints, [str(self.chain_path), run, "30", "31"])
         self.assertEqual(rc, 0)
         self.assertEqual(out.splitlines(), [f"{run}/ckpt-00030.pt", f"{run}/ckpt-00031.pt"])
+
+    def test_reports_per_stage_timing_and_preserves_exit_code(self):
+        chain_text = "\n".join(json.dumps({"index": i}) for i in range(3)) + "\n"
+        prep_dir = (
+            Path(self.tmp.name)
+            / "work"
+            / "hf"
+            / "prepared"
+            / "8de1d60065b1e8e084c31c202e47367f28c8b89f11b4e895873f775bc0f7ba68"
+        )
+        prep_dir.mkdir(parents=True, exist_ok=True)
+        (prep_dir / ".verified").write_text("", encoding="utf-8")
+
+        for rc in (0, 3):
+            with self.subTest(ovl_exit=rc):
+                res, fetched = self._run_verify_sh(chain_text, SEGMENTS="0", OVL_EXIT=str(rc))
+                self.assertEqual(res.returncode, rc, res.stderr)
+                self.assertTrue(any(line.startswith("ovl ") for line in fetched))
+                self.assertRegex(
+                    res.stdout,
+                    r"timing summary \(segments: 0\):\n"
+                    r"  download:\s+\d+\.\d{3}s\n"
+                    r"  data_checks:\s+\d+\.\d{3}s\n"
+                    r"  replay:\s+\d+\.\d{3}s\n"
+                    r"  total:\s+\d+\.\d{3}s\n",
+                )
 
     def test_shell_syntax_on_posix(self):
         bash, _ = _find_posix_bash()

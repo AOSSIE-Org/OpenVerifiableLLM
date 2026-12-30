@@ -12,6 +12,20 @@ WORK=${WORK:-/workspace}
 PREP_ID=8de1d60065b1e8e084c31c202e47367f28c8b89f11b4e895873f775bc0f7ba68
 RUN_PATH=${RUN_PATH:-release/simple-run}   # where the run is published in $REPO
 export CUBLAS_WORKSPACE_CONFIG=:4096:8 TOKENIZERS_PARALLELISM=false
+_now_ms() {
+  if [ -n "${EPOCHREALTIME:-}" ]; then
+    local t=${EPOCHREALTIME//[.,]/}
+    printf '%s\n' "$(( 10#$t / 1000 ))"
+  else
+    printf '%s\n' "$(( SECONDS * 1000 ))"
+  fi
+}
+_fmt_s() {
+  local ms=$1
+  printf '%d.%03ds' "$(( ms / 1000 ))" "$(( ms % 1000 ))"
+}
+T_TOTAL_START=$(_now_ms)
+T_DOWNLOAD_MS=0
 python - "${SEGMENTS:-}" "${K:-1}" <<'PY'
 import sys
 segs_raw, k_raw = sys.argv[1:]
@@ -26,7 +40,9 @@ PY
 source simple/fetch.sh
 # Hash-pinned on top of the image (which has torch and numpy): see requirements/pod.in.
 pip install --break-system-packages -q --require-hashes -r requirements/pod.lock
+T_STAGE_START=$(_now_ms)
 fetch "$RUN_PATH/chain.jsonl"
+T_DOWNLOAD_MS=$(( T_DOWNLOAD_MS + $(_now_ms) - T_STAGE_START ))
 RUN=$WORK/hf/$RUN_PATH
 PICK=$(python - "$RUN/chain.jsonl" "${SEGMENTS:-}" "${K:-1}" <<'PY'
 import json, secrets, sys
@@ -75,11 +91,27 @@ CKPTS=()
 while IFS= read -r ckpt; do
   [ -n "$ckpt" ] && CKPTS+=("$ckpt")
 done <<< "$CKPT_LIST"
+T_STAGE_START=$(_now_ms)
 fetch $(for f in $PREP_FILES; do echo "prepared/$PREP_ID/$f"; done) "$RUN_PATH/recipe.json" "$RUN_PATH/anchor.json" \
   "$RUN_PATH/anchor.digicert.tsr" "$RUN_PATH/anchor.freetsa.tsr" \
   "${CKPTS[@]}"
+T_DOWNLOAD_MS=$(( T_DOWNLOAD_MS + $(_now_ms) - T_STAGE_START ))
+T_STAGE_START=$(_now_ms)
 check_prep "$WORK/hf/prepared/$PREP_ID"
+T_CHECKS_MS=$(( $(_now_ms) - T_STAGE_START ))
 # verify checks the anchor's two timestamps with openssl against the system CA certificates.
 command -v openssl >/dev/null && [ -f /etc/ssl/certs/ca-certificates.crt ] || { apt-get update -qq && apt-get install -y -qq openssl ca-certificates; } >/dev/null
 # --anchor makes a missing or different anchor.json fail instead of being skipped.
+T_STAGE_START=$(_now_ms)
+set +e
 python simple/ovl.py verify --data "$WORK/hf/prepared/$PREP_ID" --run "$RUN" --anchor "$RUN/anchor.json" --segment "${PICK_ARR[@]}"
+VERIFY_RC=$?
+set -e
+T_REPLAY_MS=$(( $(_now_ms) - T_STAGE_START ))
+T_TOTAL_MS=$(( $(_now_ms) - T_TOTAL_START ))
+echo "timing summary (segments: ${PICK_ARR[*]}):"
+echo "  download:    $(_fmt_s "$T_DOWNLOAD_MS")"
+echo "  data_checks: $(_fmt_s "$T_CHECKS_MS")"
+echo "  replay:      $(_fmt_s "$T_REPLAY_MS")"
+echo "  total:       $(_fmt_s "$T_TOTAL_MS")"
+exit "$VERIFY_RC"
