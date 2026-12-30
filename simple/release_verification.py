@@ -28,6 +28,7 @@ def read_chain_file(path, error_type=RuntimeError, segment_messages=False):
         fail(error_type, f"{path} not found")
 
     chain = []
+    line_numbers = []
 
     for number, line in enumerate(
         path.read_text(encoding="utf-8").splitlines(), 1
@@ -66,6 +67,7 @@ def read_chain_file(path, error_type=RuntimeError, segment_messages=False):
                 "it must be a JSON object with index and previous",
             )
         chain.append(entry)
+        line_numbers.append(number)
 
     if not chain:
         message = (
@@ -84,7 +86,18 @@ def read_chain_file(path, error_type=RuntimeError, segment_messages=False):
             else None
         )
 
-        if entry.get("index") != index:
+        if type(entry.get("index")) is not int:
+            message = (
+                f"Invalid chain index at entry {index}."
+                if segment_messages
+                else (
+                    f"{path}: line {line_numbers[index]} "
+                    "index must be an integer"
+                )
+            )
+            fail(error_type, message)
+
+        if entry["index"] != index:
             message = (
                 f"Invalid chain index at entry {index}."
                 if segment_messages
@@ -229,13 +242,43 @@ def verify_anchor_timestamps(
                         "openssl not found; it is needed to check "
                         "the anchor's timestamps",
                     )
-
-                if not ok:
+                except OSError as err:
                     fail(
                         error_type,
-                        f"timestamp {tsr} does not verify for {anchor_path}: "
-                        "the anchor was changed after it was stamped",
+                        f"could not run openssl ({err}); check OVL_OPENSSL",
                     )
+
+                if not ok:
+                    imprint = stamp.reply_imprint(tsr)
+                    expected_imprint = hashlib.sha256(anchor_bytes).hexdigest()
+
+                    if imprint is not None and imprint != expected_imprint:
+                        fail(
+                            error_type,
+                            f"timestamp {tsr} does not verify for {anchor_path}: "
+                            "the anchor was changed after it was stamped",
+                        )
+
+                    detail = stamp.verify_failure_detail(
+                        tsr,
+                        name,
+                        ["-data", str(snapshot)],
+                        certs,
+                    )
+                    message = (
+                        f"timestamp {tsr} does not verify for {anchor_path}: "
+                        f"{detail}"
+                    )
+                    if (
+                        name == "digicert"
+                        and imprint == expected_imprint
+                        and stamp.is_libressl()
+                    ):
+                        message += (
+                            "; LibreSSL cannot verify this DigiCert chain; "
+                            "set OVL_OPENSSL to a compatible OpenSSL executable"
+                        )
+                    fail(error_type, message)
 
                 label = "Release timestamp" if segment_messages else "anchor timestamp"
                 print(
