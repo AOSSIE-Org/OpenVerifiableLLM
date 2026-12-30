@@ -123,6 +123,8 @@ SEGMENTS="7 8" bash simple/verify_segment.sh   # chosen segments
 The script downloads the prepared data (hash-checked), the record and only the checkpoints it
 needs. It prints `segment k->k+1: MATCH` or `MISMATCH` for each segment, and appends the local
 result to `local-verifications.jsonl` (the published `verifications.jsonl` stays untouched).
+If a segment's checkpoint is missing, unreadable or differs from the record, that segment is reported
+as `FAIL` with the reason, and the other segments are still checked.
 
 ## 4. Map an article to chain segments
 
