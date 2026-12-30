@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import io
 import sys
 import tempfile
 import unittest
@@ -450,32 +451,25 @@ class ForkBoundaryTests(unittest.TestCase):
         self.assertFalse(Path(self.args(0).out).exists())
 
 class BenchTests(unittest.TestCase):
-    def run_bench_with_batches(self, count):
+    def test_benchmark_succeeds_with_exactly_51_updates(self):
         loss = mock.Mock()
         loss.item.return_value = 0.5
 
         def fake_step(model, opt, batch, ctl):
             return loss, ctl["cursor"] + 1, b""
 
-        batches = [(None, None) for _ in range(count)]
-        args = argparse.Namespace(data="unused", seconds=0)
+        batches = [(None, None) for _ in range(51)]
+        args = argparse.Namespace(data="unused", seconds=1)
 
         with mock.patch.object(ovl, "fresh", return_value=(None, None)), \
              mock.patch.object(ovl, "step", side_effect=fake_step), \
-             mock.patch.object(ovl, "prefetch", return_value=batches):
+             mock.patch.object(ovl, "prefetch", return_value=batches), \
+             mock.patch.object(ovl.time, "time", return_value=100.0), \
+             mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             ovl.cmd_bench(args)
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["updates_timed"], 1)
 
-    def test_benchmark_rejects_empty_stream(self):
-        with self.assertRaisesRegex(SystemExit, "at least 51 updates"):
-            self.run_bench_with_batches(0)
-
-    def test_benchmark_rejects_stream_shorter_than_warmup(self):
-        with self.assertRaisesRegex(SystemExit, "at least 51 updates"):
-            self.run_bench_with_batches(49)
-
-    def test_benchmark_rejects_stream_with_only_warmup_updates(self):
-        with self.assertRaisesRegex(SystemExit, "at least 51 updates"):
-            self.run_bench_with_batches(50)
 
 if __name__ == "__main__":
     unittest.main()

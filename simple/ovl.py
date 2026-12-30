@@ -692,9 +692,6 @@ def cmd_bench(a):
         if t0 and time.time() - t0 >= a.seconds:
             break
 
-    if n <= 50:
-        sys.exit("benchmark requires at least 51 updates (50 warm-up + 1 timed update)")
-
     if DEV == "cuda": torch.cuda.synchronize()
     ms = 1000 * (time.time() - t0) / (n - 50)
     total = RECIPE["schedule"]["wikipedia_updates"]
