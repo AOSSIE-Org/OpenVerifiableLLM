@@ -434,7 +434,11 @@ def read_chain(run):
     if not path.is_file():
         sys.exit(f"{path} not found")
     chain = []
-    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for n, raw_line in enumerate(path.read_bytes().splitlines(), 1):
+        try:
+            line = raw_line.decode("utf-8")
+        except UnicodeDecodeError:
+            sys.exit(f"{path}: line {n} is not valid UTF-8")
         try:
             entry = json.loads(line)
         except json.JSONDecodeError as err:
