@@ -587,8 +587,16 @@ def _run_train(a, out):
         if kind in ("base", "final"):
             _atomic_torch_save(model.state_dict(), out / f"{'base' if kind == 'base' else 'conversation'}-model.pt")
         chain.append(entry)
-        with (out / "chain.jsonl").open("a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, sort_keys=True) + "\n")
+        # Ensure a resumed chain.jsonl without a trailing newline stays valid JSONL.
+        with chain_file.open("a+b") as f:
+            f.seek(0, os.SEEK_END)
+            prefix = b""
+            if f.tell():
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":
+                    prefix = b"\n"
+            f.seek(0, os.SEEK_END)
+            f.write(prefix + (json.dumps(entry, sort_keys=True) + "\n").encode("utf-8"))
             f.flush()
             os.fsync(f.fileno())
         print(f"boundary {entry['index']} {kind} step {ctl['global_step']} state {entry['state'][:16]}", flush=True)
