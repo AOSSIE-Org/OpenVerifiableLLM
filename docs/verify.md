@@ -110,7 +110,7 @@ result to `local-verifications.jsonl` (the published `verifications.jsonl` stays
 
 ### CPU-only prepared segment slice
 
-For a CPU-only check of a prepared Wikipedia segment slice, use `simple/segment_slice.py`. This replays the recorded rolling batch inputs and verifies their hash against the published chain. It does not require an RTX 5090.
+For a CPU-only check of a prepared Wikipedia segment slice, use `simple/segment_slice.py`. It reconstructs the recorded batch inputs and compares their rolling hash against the published chain; it does not replay training. It does not require an RTX 5090. Only 6 of the 31 released Wikipedia training segments have document-aligned start and end boundaries: 8, 13, 14, 28, 29, and 30.
 
 From the repository root, after obtaining the matching prepared slice files:
 
@@ -135,7 +135,7 @@ Trusted release evidence is loaded independently from the repository by default.
 
 **Boundary restriction:** `--end` must immediately follow `--start`, and both entries must be in the Wikipedia phase. Both entries must be aligned to document boundaries: the second value of each entry's `control.pos` must be `0`. A slice starting or ending in the middle of a document is rejected.
 
-The report distinguishes release-anchor verification, release-timestamp verification, boundary-batch reproduction, and real-segment CPU replay.
+The report distinguishes release-anchor verification, release-timestamp verification, and boundary-batch reproduction. The batch hash comparison confirms the prepared segment inputs; no training is replayed.
 
 Do not use `--no-timestamps` for normal release verification; it is intended only for synthetic tests.
 

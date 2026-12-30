@@ -207,21 +207,21 @@ class SegmentSliceTests(unittest.TestCase):
     def _run_timestamp_verification(self, missing=None, side_effect=None):
         chain = [json.loads(line) for line in (self.data / "chain.jsonl").read_text(encoding="utf-8").splitlines()]
         anchor_path = self.data / "release" / "simple-run" / "anchor.json"
-        for name in segment_slice.stamp.TSA:
+        for name in segment_slice.release_verification.stamp.TSA:
             proof = anchor_path.with_name(f"{anchor_path.stem}.{name}.tsr")
             if name != missing:
                 proof.write_bytes(b"mock timestamp proof")
         trusted_digest = hashlib.sha256(anchor_path.read_bytes()).hexdigest()
-        with mock.patch.object(segment_slice.stamp, "system_ca", return_value="mock-system-ca.pem"):
-            with mock.patch.object(segment_slice.stamp, "freetsa_certs", return_value=(Path("mock-ca.pem"), Path("mock-tsa.crt"))):
-                with mock.patch.object(segment_slice.stamp, "verify_reply", return_value=(True, "test-time"), side_effect=side_effect) as verify:
+        with mock.patch.object(segment_slice.release_verification.stamp, "system_ca", return_value="mock-system-ca.pem"):
+            with mock.patch.object(segment_slice.release_verification.stamp, "freetsa_certs", return_value=(Path("mock-ca.pem"), Path("mock-tsa.crt"))):
+                with mock.patch.object(segment_slice.release_verification.stamp, "verify_reply", return_value=(True, "test-time"), side_effect=side_effect) as verify:
                     segment_slice.verify_release_anchor(chain, anchor_path, trusted_digest, verify_timestamps=True)
                     return verify
 
     def test_slice_supplied_freetsa_certs_are_ignored(self):
         chain = [json.loads(line) for line in (self.data / "chain.jsonl").read_text(encoding="utf-8").splitlines()]
         anchor_path = self.data / "release" / "simple-run" / "anchor.json"
-        for name in segment_slice.stamp.TSA:
+        for name in segment_slice.release_verification.stamp.TSA:
             anchor_path.with_name(f"{anchor_path.stem}.{name}.tsr").write_bytes(b"mock timestamp proof")
         trusted_digest = hashlib.sha256(anchor_path.read_bytes()).hexdigest()
         local_certs = anchor_path.parent / "freetsa-certs"
@@ -229,9 +229,9 @@ class SegmentSliceTests(unittest.TestCase):
         (local_certs / "cacert.pem").write_text("untrusted CA", encoding="utf-8")
         (local_certs / "tsa.crt").write_text("untrusted TSA", encoding="utf-8")
         try:
-            with mock.patch.object(segment_slice.stamp, "system_ca", return_value="mock-system-ca.pem"):
-                with mock.patch.object(segment_slice.stamp, "freetsa_certs", return_value=(Path("trusted-ca.pem"), Path("trusted-tsa.crt"))) as fetch:
-                    with mock.patch.object(segment_slice.stamp, "verify_reply", return_value=(True, "test-time")) as verify:
+            with mock.patch.object(segment_slice.release_verification.stamp, "system_ca", return_value="mock-system-ca.pem"):
+                with mock.patch.object(segment_slice.release_verification.stamp, "freetsa_certs", return_value=(Path("trusted-ca.pem"), Path("trusted-tsa.crt"))) as fetch:
+                    with mock.patch.object(segment_slice.release_verification.stamp, "verify_reply", return_value=(True, "test-time")) as verify:
                         segment_slice.verify_release_anchor(chain, anchor_path, trusted_digest, verify_timestamps=True)
                         fetch.assert_called_once()
                         freetsa_call = next(call for call in verify.call_args_list if call.args[1] == "freetsa")
@@ -245,7 +245,7 @@ class SegmentSliceTests(unittest.TestCase):
         with mock.patch("builtins.print") as printed:
             verify = self._run_timestamp_verification()
 
-        self.assertEqual(verify.call_count, len(segment_slice.stamp.TSA))
+        self.assertEqual(verify.call_count, len(segment_slice.release_verification.stamp.TSA))
 
         printed_lines = [
             args[0] for args, _ in printed.call_args_list
@@ -265,25 +265,83 @@ class SegmentSliceTests(unittest.TestCase):
             self._run_timestamp_verification(side_effect=[(True, "test-time"), (False, "test-time")])
 
     def test_missing_release_timestamp_fails(self):
-        missing = next(iter(segment_slice.stamp.TSA))
+        missing = next(iter(segment_slice.release_verification.stamp.TSA))
         with self.assertRaisesRegex(RuntimeError, "Missing release timestamp proof"):
             self._run_timestamp_verification(missing=missing)
 
     def test_certifi_ca_fallback(self):
         chain = [json.loads(line) for line in (self.data / "chain.jsonl").read_text(encoding="utf-8").splitlines()]
         anchor_path = self.data / "release" / "simple-run" / "anchor.json"
-        for name in segment_slice.stamp.TSA:
+        for name in segment_slice.release_verification.stamp.TSA:
             anchor_path.with_name(f"{anchor_path.stem}.{name}.tsr").write_bytes(b"mock timestamp proof")
         trusted_digest = hashlib.sha256(anchor_path.read_bytes()).hexdigest()
         fake_certifi = mock.Mock()
         fake_certifi.where.return_value = "mock-certifi.pem"
+        def verify_with_certifi(*args):
+            system_ca = segment_slice.release_verification.stamp.system_ca
+            self.assertIs(system_ca, fake_certifi.where)
+            self.assertEqual(system_ca(), "mock-certifi.pem")
+            return True, "test-time"
         with mock.patch.dict(sys.modules, {"certifi": fake_certifi}):
-            with mock.patch.object(segment_slice.stamp, "system_ca", return_value=None):
-                with mock.patch.object(segment_slice.stamp, "freetsa_certs", return_value=(Path("mock-ca.pem"), Path("mock-tsa.crt"))):
-                    with mock.patch.object(segment_slice.stamp, "verify_reply", return_value=(True, "test-time")):
+            with mock.patch.object(segment_slice.release_verification.stamp, "system_ca", return_value=None) as system_ca:
+                with mock.patch.object(segment_slice.release_verification.stamp, "freetsa_certs", return_value=(Path("mock-ca.pem"), Path("mock-tsa.crt"))):
+                    with mock.patch.object(segment_slice.release_verification.stamp, "verify_reply", side_effect=verify_with_certifi):
                         segment_slice.verify_release_anchor(chain, anchor_path, trusted_digest, verify_timestamps=True)
-                        self.assertEqual(segment_slice.stamp.system_ca(), "mock-certifi.pem")
-                        self.assertEqual(fake_certifi.where.call_count, 1)
+                        self.assertIs(segment_slice.release_verification.stamp.system_ca, system_ca)
+                        self.assertIsNone(segment_slice.release_verification.stamp.system_ca())
+                        self.assertEqual(fake_certifi.where.call_count, len(segment_slice.release_verification.stamp.TSA))
+
+    def test_certifi_ca_restored_when_timestamp_verification_fails(self):
+        chain = [
+            json.loads(line)
+            for line in (self.data / "chain.jsonl").read_text(
+                encoding="utf-8"
+            ).splitlines()
+        ]
+        anchor_path = self.data / "release" / "simple-run" / "anchor.json"
+
+        for name in segment_slice.release_verification.stamp.TSA:
+            anchor_path.with_name(
+                f"{anchor_path.stem}.{name}.tsr"
+            ).write_bytes(b"mock timestamp proof")
+
+        trusted_digest = hashlib.sha256(anchor_path.read_bytes()).hexdigest()
+        fake_certifi = mock.Mock()
+        fake_certifi.where.return_value = "mock-certifi.pem"
+
+        with mock.patch.dict(sys.modules, {"certifi": fake_certifi}):
+            with mock.patch.object(
+                segment_slice.release_verification.stamp,
+                "system_ca",
+                return_value=None,
+            ) as system_ca:
+                with mock.patch.object(
+                    segment_slice.release_verification.stamp,
+                    "freetsa_certs",
+                    return_value=(
+                        Path("mock-ca.pem"),
+                        Path("mock-tsa.crt"),
+                    ),
+                ):
+                    with mock.patch.object(
+                        segment_slice.release_verification.stamp,
+                        "verify_reply",
+                        return_value=(False, "test-time"),
+                    ):
+                        with self.assertRaisesRegex(
+                            RuntimeError, "does not verify"
+                        ):
+                            segment_slice.verify_release_anchor(
+                                chain,
+                                anchor_path,
+                                trusted_digest,
+                                verify_timestamps=True,
+                            )
+
+                        self.assertIs(
+                            segment_slice.release_verification.stamp.system_ca,
+                            system_ca,
+                        )
 
     def test_nonzero_cursor_with_multi_window_document(self):
         documents = [
@@ -358,7 +416,7 @@ class SegmentSliceTests(unittest.TestCase):
         result = self._run()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("REAL SEGMENT CPU REPLAY: PASS", result.stdout)
+        self.assertIn("SEGMENT INPUTS MATCH CHAIN BATCH HASH (no training replayed): PASS", result.stdout)
         self.assertIn("Targets covered: 602", result.stdout)
         self.assertIn("Batches reproduced: 1", result.stdout)
         self.assertIn("Final cursor: 607 (expected 607)", result.stdout)
@@ -389,7 +447,7 @@ class SegmentSliceTests(unittest.TestCase):
             "Expected document-window boundary positions.",
             result.stderr,
         )
-        self.assertNotIn("REAL SEGMENT CPU REPLAY: PASS", result.stdout)
+        self.assertNotIn("SEGMENT INPUTS MATCH CHAIN BATCH HASH (no training replayed): PASS", result.stdout)
 
     def test_non_object_chain_entry_fails_cleanly(self):
         path = self.data / "chain.jsonl"
@@ -463,7 +521,7 @@ class SegmentSliceTests(unittest.TestCase):
             0,
             f"stdout: {result.stdout}\nstderr: {result.stderr}",
         )
-        self.assertIn("REAL SEGMENT CPU REPLAY: PASS", result.stdout)
+        self.assertIn("SEGMENT INPUTS MATCH CHAIN BATCH HASH (no training replayed): PASS", result.stdout)
         self.assertIn("Batches reproduced: 2", result.stdout)
         self.assertIn("RELEASE ANCHOR VERIFICATION: PASS", result.stdout)
         self.assertIn(

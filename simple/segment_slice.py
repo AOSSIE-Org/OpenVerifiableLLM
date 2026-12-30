@@ -4,11 +4,10 @@ import argparse
 import hashlib
 import json
 import sys
-import tempfile
 from pathlib import Path
 
 import numpy as np
-import stamp
+import release_verification
 
 CONTEXT, BATCH_SIZE = 512, 32
 PAD, BOS, EOS = 0, 1, 2
@@ -72,71 +71,22 @@ def verify_release_anchor(chain, anchor_path, trusted_anchor_sha256, verify_time
     except (UnicodeDecodeError, json.JSONDecodeError) as err:
         raise RuntimeError(f"Invalid release anchor {anchor_path}: {err}") from err
 
-    required = {"chain_entries", "chain_head_sha256"}
-    check(
-        isinstance(anchor, dict) and required <= anchor.keys(),
-        "Release anchor must contain chain_entries and chain_head_sha256.",
-    )
-    check(
-        isinstance(anchor["chain_entries"], int)
-        and not isinstance(anchor["chain_entries"], bool)
-        and anchor["chain_entries"] > 0,
-        "Release anchor has an invalid chain_entries value.",
-    )
-    check(
-        isinstance(anchor["chain_head_sha256"], str)
-        and len(anchor["chain_head_sha256"]) == 64
-        and all(c in "0123456789abcdef" for c in anchor["chain_head_sha256"]),
-        "Release anchor has an invalid chain_head_sha256 value.",
+    release_verification.validate_anchor(
+        chain, anchor, error_type=RuntimeError, segment_messages=True,
+        check_chain_head=False,
     )
 
     if verify_timestamps:
-        if not stamp.system_ca():
-            try:
-                import certifi
-            except ImportError as err:
-                raise RuntimeError(
-                    "No system CA bundle found; install certifi to verify the "
-                    "DigiCert timestamp."
-                ) from err
-            stamp.system_ca = lambda: certifi.where()
+        release_verification.verify_anchor_timestamps(
+            anchor_path,
+            anchor_bytes,
+            allow_certifi=True,
+            error_type=RuntimeError,
+            segment_messages=True,
+        )
 
-        with tempfile.TemporaryDirectory() as temp_dir:
-            snapshot = Path(temp_dir) / "anchor.json"
-            snapshot.write_bytes(anchor_bytes)
-
-            try:
-                certs = stamp.freetsa_certs(temp_dir)
-            except OSError as err:
-                raise RuntimeError(
-                    f"Could not obtain FreeTSA verification certificates: {err}"
-                ) from err
-
-            for name in stamp.TSA:
-                tsr = anchor_path.with_name(f"{anchor_path.stem}.{name}.tsr")
-                check(tsr.is_file(), f"Missing release timestamp proof: {tsr}")
-                try:
-                    ok, when = stamp.verify_reply(
-                        tsr, name, ["-data", str(snapshot)], certs
-                    )
-                except FileNotFoundError as err:
-                    raise RuntimeError(
-                        "OpenSSL was not found; it is required to verify release timestamps."
-                    ) from err
-                check(
-                    ok,
-                    f"Release timestamp {tsr} does not verify against the exact anchor bytes.",
-                )
-                print(f"Release timestamp {name}: OK ({when})")
-
-    head = hashlib.sha256(
-        json.dumps(chain[-1], sort_keys=True).encode()
-    ).hexdigest()
-
-    check(
-        len(chain) == anchor["chain_entries"]
-        and head == anchor["chain_head_sha256"],
-        "Chain head differs from the published release anchor.",
+    release_verification.validate_anchor(
+        chain, anchor, error_type=RuntimeError, segment_messages=True
     )
     print(f"Release anchor: chain head MATCH ({len(chain)} entries)")
     print("RELEASE ANCHOR VERIFICATION: PASS")
@@ -164,7 +114,7 @@ def make_inputs(windows, tok, mask):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Verify a prepared Wikipedia segment against the published chain."
+        description="Verify a prepared Wikipedia segment against the published chain. Only 6 of the 31 released Wikipedia training segments have document-aligned start and end boundaries: 8, 13, 14, 28, 29, and 30."
     )
     parser.add_argument("--start", type=int, required=True, help="Starting chain entry")
     parser.add_argument("--end", type=int, required=True, help="Ending chain entry")
@@ -203,33 +153,9 @@ def main(argv=None):
         check(p.is_file(), f"Missing required file: {p}")
     check(sys.byteorder == "little", "Expected little-endian host.")
 
-    chain = []
-    for line_number, line in enumerate(
-        chain_path.read_text(encoding="utf-8").splitlines(), start=1
-    ):
-        try:
-            parsed = json.loads(line)
-            chain.append(require_object(parsed, f"chain entry at line {line_number}"))
-        except json.JSONDecodeError as err:
-            raise RuntimeError(
-                f"Invalid JSON in chain.jsonl at line {line_number}: {err.msg}"
-            ) from err
-
-    check(bool(chain), "chain.jsonl contains no entries.")
-
-    # Validate the complete hash-linked chain using the production rule.
-    for i, entry in enumerate(chain):
-        expected_previous = (
-            hashlib.sha256(
-                json.dumps(chain[i - 1], sort_keys=True).encode()
-            ).hexdigest()
-            if i > 0 else None
-        )
-        check(entry.get("index") == i, f"Invalid chain index at entry {i}.")
-        check(
-            entry.get("previous") == expected_previous,
-            f"Chain link broken at entry {i}.",
-        )
+    chain = release_verification.read_chain_file(
+        chain_path, error_type=RuntimeError, segment_messages=True
+    )
 
     check(args.end < len(chain), f"Chain has no entry {args.end}.")
 
@@ -392,7 +318,7 @@ def main(argv=None):
     slice_bytes = docs.stat().st_size + tokens.stat().st_size + mask_file.stat().st_size
 
     print("BOUNDARY-BATCH REPRODUCTION: PASS")
-    print("REAL SEGMENT CPU REPLAY: PASS")
+    print("SEGMENT INPUTS MATCH CHAIN BATCH HASH (no training replayed): PASS")
     print(f"Segment: {args.start} -> {args.end} ({start['phase']})")
     print(f"Documents: {documents:,}")
     print(f"Targets covered: {cursor - token_start:,}")
