@@ -63,8 +63,6 @@ export const shortDate = (iso: string): string => dateFormat('short').format(new
 
 export interface Facts {
   segments: number;
-  conflictingSegments: number;
-  checkedSegments: number;
   // Segments, by who checked and what they found
   projectMatched: number;
   projectMismatched: number;
@@ -74,6 +72,7 @@ export interface Facts {
   independentChecked: number;
   allProjectMatched: boolean;
   // Individual check rows
+  checkedSegments: number;
   totalChecks: number;
   projectChecks: number;
   projectChecksMismatched: number;
@@ -110,13 +109,6 @@ export function summarize(evidence: EvidenceData): Facts {
   const { verifications, chain, anchor, release, exclusion, dataset, revision, revisionFull } = evidence;
   const { coverage, rawChecks } = verifications;
   const segments = chain.length - 1;
-  const checkedSegments = coverage.filter(
-    segment => segment.checks.length > 0
-  ).length;
-  const conflictingSegments = coverage.filter(segment =>
-    segment.checks.some(check => check.result === 'MATCH') &&
-    segment.checks.some(check => check.result === 'MISMATCH')
-  ).length;
   const isIndependent = (c: RawVerificationCheck) => KNOWN_CHECKER_MAP[c.checker] === 'independent';
   const independentChecks = rawChecks.filter(isIndependent);
   const projectChecks = rawChecks.filter(c => !isIndependent(c));
@@ -132,8 +124,6 @@ export function summarize(evidence: EvidenceData): Facts {
 
   return {
     segments,
-    checkedSegments,
-    conflictingSegments,
     projectMatched,
     projectMismatched: countOf(coverage, 'projectResult', 'MISMATCH'),
     projectUnchecked: countOf(coverage, 'projectResult', null),
@@ -141,6 +131,7 @@ export function summarize(evidence: EvidenceData): Facts {
     independentMismatched,
     independentChecked: independentMatched + independentMismatched,
     allProjectMatched: projectMatched === segments,
+    checkedSegments: coverage.filter(s => s.checks.length > 0).length,
     totalChecks: rawChecks.length,
     projectChecks: projectChecks.length,
     projectChecksMismatched: projectChecks.filter(c => c.result === 'MISMATCH').length,

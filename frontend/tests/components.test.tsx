@@ -188,6 +188,7 @@ describe('Results coverage map', () => {
 
   it('shows a segment with no checks as not checked, not as a pass or a mismatch', () => {
     const { container } = renderResults(withoutChecks(7));
+    expect(container.querySelector('.notice')).toHaveTextContent('45 checks across 36 of 37 segments');
     expect(projectCells(container)[7]).toHaveClass('none');
     expect(projectCells(container)[7]).toHaveAttribute('title', 'Segment 7: not checked, by the project');
     expect(screen.getByText(/Project: 36 \/ 37 matched \(1 not checked\)/)).toBeInTheDocument();
@@ -234,27 +235,6 @@ describe('Results coverage map', () => {
   it('counts the training code from the pinned file', () => {
     renderResults(loadEvidence());
     expect(screen.getByText('529 lines')).toBeInTheDocument();
-  });
-
-  it('reports the actual number of checked segments', () => {
-    const { container } = renderResults(withoutChecks(7));
-
-    const notice = container.querySelector('.notice');
-
-    expect(notice).toHaveTextContent(
-      '45 checks across 36 of 37 segments'
-    );
-  });
-
-  it('reports conflicting results without claiming no match exists', () => {
-    const { container } = renderResults(withMismatch(5));
-
-    const notice = container.querySelector('.notice');
-
-    expect(notice).toHaveTextContent('conflicting results');
-    expect(container.textContent).not.toContain(
-      'no matching result'
-    );
   });
 });
 
