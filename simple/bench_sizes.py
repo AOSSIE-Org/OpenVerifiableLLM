@@ -36,6 +36,8 @@ def main():
         ctl, n, t0 = ovl.initial_control(), 0, None
         for b, _ in ovl.prefetch(a.data, "wikipedia", [0, 0]):
             _, ctl["cursor"], _ = ovl.step(model, opt, b, ctl)
+            ctl["global_step"] += 1
+            ctl["phase_step"] += 1
             n += 1
             if n == 30:
                 if ovl.DEV == "cuda": torch.cuda.synchronize()

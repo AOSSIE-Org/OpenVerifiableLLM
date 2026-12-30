@@ -900,6 +900,8 @@ def cmd_bench(a):
     ctl, n, t0 = initial_control(), 0, None
     for b, _ in prefetch(a.data, "wikipedia", [0, 0]):
         loss, ctl["cursor"], _ = step(model, opt, b, ctl)
+        ctl["global_step"] += 1
+        ctl["phase_step"] += 1
         n += 1
         if n == 50:
             if DEV == "cuda": torch.cuda.synchronize()
