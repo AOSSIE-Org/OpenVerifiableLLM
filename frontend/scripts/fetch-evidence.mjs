@@ -104,13 +104,14 @@ function readFork(runLines, forkLines) {
 }
 
 // GNU sha256sum writes `<hash>  <name>` in text mode and `<hash> *<name>` in binary
-// mode; the `*` is a marker, not part of the filename.
+// mode. The mode is exactly one character after the first space, so a text-mode name
+// that really starts with `*` (`<hash>  *name`) keeps its asterisk.
 export function parseReleaseHashes(text) {
   const releaseHashes = {};
   for (const rawLine of text.split('\n')) {
     const line = rawLine.trim();
     if (!line) continue;
-    const match = /^(\S+)\s+\*?(.+)$/.exec(line);
+    const match = /^(\S+)(?: {2}| \*)(.+)$/.exec(line);
     if (!match) continue;
     const [, hash, name] = match;
     releaseHashes[name] = hash;
