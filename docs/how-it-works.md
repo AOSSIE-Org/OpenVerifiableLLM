@@ -149,13 +149,20 @@ something a model already learned. Exclusion in `unlearning-3i-atlas` is by docu
 articles that mention "3I/ATLAS" stayed in, and the 50 controls above were matched for length, not
 rarity.
 
-**Secondary mentions (near-duplicates).** [`simple/near_duplicates.py`](../simple/README.md#near-duplicate-leakage-near_duplicatespy)
-scans `tokens.u16` and `documents.jsonl` for entity and explicit alias mentions outside excluded
-pages, compares mention-span loss deltas (`base-model.pt`) against rarity-matched astronomical
-controls (`1I/ʻOumuamua`, `1I/'Oumuamua`, `2I/Borisov`) using a document-clustered bootstrap 95%
-confidence interval and permutation test, and exports a hash-verified `topic_filter.json` input
-specification for future topic-level forks. Both topic exclusion and rarity-matched controls are on
-the [roadmap](roadmap.md).
+**Secondary mentions.** The [analysis tool](../simple/README.md#near-duplicate-leakage-near_duplicatespy)
+searches the remaining articles for specified token sequences. It compares the change in
+next-token loss (fork minus original) on those mentions with the change on control mentions.
+Each matching window contributes one mean over its scored mention tokens. The 95% bootstrap
+interval resamples whole articles, keeping all windows from each draw together. Articles that
+mention both groups stay paired. The controls were chosen by hand without matching rarity.
+
+Comparing `simple-run` with `unlearning-3i-atlas` using the linked command (seed 1234),
+we found 43 target windows in 30 articles and 59 control windows in 40 articles.
+Thirteen articles contained both. Mean loss rose by 0.0787 for targets and 0.0681 for
+controls. The difference was 0.0106 (95% interval [−0.0148, 0.0310], one-sided
+permutation p = 0.143). The interval includes zero, so the data do not show a selective
+effect. Only one target window started at or after the fork cursor. We did not check
+missed mentions by hand. This comparison cannot establish topic removal.
 
 ## What "verified" means
 

@@ -141,8 +141,9 @@ class ScanEntityMentionsTests(unittest.TestCase):
                 f.write(json.dumps(d) + "\n")
 
         # Stream arrays: total 45 tokens
-        # In Doc 2 (offset 10), insert pattern [99, 100] at offset 15 (relative 5)
+        # Both the primary and secondary pages mention the entity.
         tokens = np.zeros(45, dtype=np.uint16)
+        tokens[5:7] = [99, 100]
         tokens[15:17] = [99, 100]
         tokens.tofile(self.wiki_dir / "tokens.u16")
 
@@ -156,6 +157,8 @@ class ScanEntityMentionsTests(unittest.TestCase):
         patterns = [
             {"text": "3I/ATLAS", "tokens": np.array([99, 100], dtype=np.uint16)}
         ]
+        unfiltered = nd.scan_entity_mentions(self.tmp.name, patterns, ctx=10)
+        self.assertEqual([w["page_id"] for w in unfiltered], ["101", "102"])
         results = nd.scan_entity_mentions(
             self.tmp.name,
             patterns,
@@ -288,9 +291,10 @@ class PassageLossAndAttributionTests(unittest.TestCase):
         self.mask_stream = np.ones(20, dtype=np.uint8)
 
     def test_eval_passage_loss_returns_token_attributions(self):
+        self.mask_stream[6] = 0
         win = {
             "window_start": 0,
-            "window_len": 12,
+            "window_len": 20,
             "window_idx": 0,
             "mention_span": (5, 7),
         }
@@ -306,12 +310,14 @@ class PassageLossAndAttributionTests(unittest.TestCase):
         self.assertIn("window_loss_orig", res)
         self.assertIn("window_loss_fork", res)
         self.assertIn("token_attributions", res)
-        self.assertEqual(len(res["token_attributions"]), 12)
-        # Check that mention tokens are correctly marked
-        mention_toks = [
-            t for t in res["token_attributions"] if t["is_mention"]
-        ]
-        self.assertEqual(len(mention_toks), 2)
+        # The displayed context stops five tokens after the mention.
+        attrs = res["token_attributions"]
+        self.assertEqual(len(attrs), 12)
+        self.assertEqual([i for i, t in enumerate(attrs) if t["is_mention"]], [5, 6])
+        self.assertEqual([t["token_text"] for t in attrs[5:7]], ["atlas", "atlas"])
+        self.assertEqual([i for i, t in enumerate(attrs) if not t["is_target"]], [6])
+        # Both tokens are displayed, but only the unmasked one contributes.
+        self.assertAlmostEqual(res["mention_delta"], attrs[5]["delta"], places=4)
 
 
 class BootstrapSignificanceTests(unittest.TestCase):
@@ -382,7 +388,7 @@ class BootstrapSignificanceTests(unittest.TestCase):
     def test_bootstrap_page_ids_length_mismatch_raises(self):
         with self.assertRaises(ValueError):
             nd.compute_bootstrap_significance(
-                [0.1, 0.2], [0.0], target_page_ids=["d1"]
+                [0.1, 0.2], [0.0], target_page_ids=["d1"], control_page_ids=["c1"]
             )
 
     def test_bootstrap_significance_with_noise_only(self):
@@ -477,6 +483,10 @@ class TopicFilterSpecTests(unittest.TestCase):
         bad_tok_spec = dict(spec)
         bad_tok_spec["tokenizer_sha256"] = "invalid_short_hash"
         with self.assertRaises(ValueError):
+            nd.validate_topic_filter_spec(bad_tok_spec)
+
+        bad_tok_spec["tokenizer_sha256"] = "z" * 64
+        with self.assertRaisesRegex(ValueError, "tokenizer_sha256"):
             nd.validate_topic_filter_spec(bad_tok_spec)
 
         # Invalid sample_miss_rate (not dict or None)
@@ -711,7 +721,56 @@ class NearDuplicatesCliTests(unittest.TestCase):
         self.assertEqual(len(filter_data["tokenizer_sha256"]), 64)
         self.assertIsNone(filter_data["sample_miss_rate"])
         self.assertIsNone(filter_data["sample_file_sha256"])
-        self.assertIn("topic_filter_spec_sha256", report)
+        self.assertEqual(report["topic_filter_spec_sha256"], nd.spec_sha256(filter_out))
+        self.assertEqual(filter_data["primary_documents_excluded"], ["101"])
+        self.assertFalse(report["run_pair_verified"])
+        self.assertFalse(report["controls_matched_for_rarity"])
+
+    def test_fork_boundary_counts_windows_before_merging(self):
+        path = self.fork_dir / "chain.jsonl"
+        chain = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        chain[1]["control"]["cursor"] = 30
+        path.write_text("".join(json.dumps(e) + "\n" for e in chain), encoding="utf-8")
+        tokens = np.zeros(50, dtype=np.uint16)
+        tokens[[15, 35]] = 1 + OFFSET
+        tokens.tofile(self.wiki_dir / "tokens.u16")
+        args = ["near_duplicates.py", "--data", str(self.data_dir),
+                "--original", str(self.orig_dir), "--fork", str(self.fork_dir)]
+        buf = io.StringIO()
+        with patch("sys.argv", args), patch("sys.stdout", buf):
+            nd.main()
+        report = json.loads(buf.getvalue())
+        self.assertEqual(report["topic_filter_ranges"], 1)
+        self.assertEqual(report["fork_boundary"], {
+            "cursor": 30,
+            "earliest_target_start": 10,
+            "windows_before_cursor": 1,
+            "windows_at_or_after_cursor": 1,
+        })
+
+    def test_cli_rejects_mismatched_context(self):
+        path = self.fork_dir / "recipe.json"
+        recipe = json.loads(path.read_text(encoding="utf-8"))
+        recipe["context"] = 5
+        path.write_text(json.dumps(recipe), encoding="utf-8")
+        args = ["near_duplicates.py", "--data", str(self.data_dir),
+                "--original", str(self.orig_dir), "--fork", str(self.fork_dir)]
+        with patch("sys.argv", args), self.assertRaises(SystemExit) as error:
+            nd.main()
+        self.assertEqual(error.exception.code, 2)
+
+    def test_cli_skips_fully_masked_mention(self):
+        mask = np.ones(50, dtype=np.uint8)
+        mask[15] = 0
+        mask.tofile(self.wiki_dir / "mask.u8")
+        args = ["near_duplicates.py", "--data", str(self.data_dir),
+                "--original", str(self.orig_dir), "--fork", str(self.fork_dir)]
+        buf = io.StringIO()
+        with patch("sys.argv", args), patch("sys.stdout", buf):
+            nd.main()
+        report = json.loads(buf.getvalue())
+        self.assertEqual(report["near_duplicate_mentions_found"], 0)
+        self.assertEqual(report["statistics"], {"error": "no target deltas"})
 
     def test_cli_end_to_end_with_sample_check(self):
         filter_out = self.root / "topic_filter_sample.json"
@@ -778,13 +837,16 @@ class NearDuplicatesCliTests(unittest.TestCase):
             "99",
         ]
         reports = []
-        with patch.dict(ovl.RECIPE, {"context": 5}):
-            for _ in range(2):
-                buf = io.StringIO()
-                with patch("sys.argv", args), patch("sys.stdout", buf):
-                    nd.main()
-                reports.append(json.loads(buf.getvalue()))
-
+        for run in (self.orig_dir, self.fork_dir):
+            path = run / "recipe.json"
+            recipe = json.loads(path.read_text(encoding="utf-8"))
+            recipe["context"] = 5
+            path.write_text(json.dumps(recipe), encoding="utf-8")
+        for _ in range(2):
+            buf = io.StringIO()
+            with patch("sys.argv", args), patch("sys.stdout", buf):
+                nd.main()
+            reports.append(json.loads(buf.getvalue()))
         self.assertEqual(reports[0]["statistics"], reports[1]["statistics"])
         r = reports[0]
         self.assertEqual(r["near_duplicate_mentions_found"], 2)
@@ -799,6 +861,33 @@ class NearDuplicatesCliTests(unittest.TestCase):
         self.assertEqual(r["statistics"]["n_target_documents"], 1)
         self.assertEqual(r["statistics"]["n_control_windows"], 2)
         self.assertEqual(r["statistics"]["n_control_documents"], 1)
+
+
+class SharedDocumentBootstrapTests(unittest.TestCase):
+    def test_shared_pages_are_paired_by_id_across_different_orders(self):
+        # Every pair differs by one, even when a page contributes many windows.
+        stats = nd.compute_bootstrap_significance(
+            [1, 1, 101], [100, 0, 0],
+            target_page_ids=["a", "a", "b"], control_page_ids=["b", "a", "a"],
+        )
+        self.assertEqual(stats["n_shared_documents"], 2)
+        self.assertEqual(stats["ci_95"], [1, 1])
+        # Only one of four possible within-page swaps keeps both differences positive.
+        self.assertAlmostEqual(stats["p_value"], 0.25, delta=0.05)
+
+    def test_shared_and_exclusive_pages_keep_all_windows(self):
+        stats = nd.compute_bootstrap_significance(
+            [9, 9, 0], [3, 0],
+            target_page_ids=["a", "a", "b"], control_page_ids=["a", "c"],
+        )
+        self.assertEqual(stats["n_shared_documents"], 1)
+        self.assertEqual(stats["ci_95"], [4.5, 4.5])
+        self.assertAlmostEqual(stats["p_value"], 0.5, delta=0.05)
+
+    def test_both_page_lists_are_required_for_document_sampling(self):
+        for key in ("target_page_ids", "control_page_ids"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "both"):
+                nd.compute_bootstrap_significance([1], [0], **{key: ["a"]})
 
 
 if __name__ == "__main__":

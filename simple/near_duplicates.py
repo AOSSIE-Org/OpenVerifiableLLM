@@ -1,10 +1,8 @@
 """Near-duplicate and topic-level information leakage analysis for exclusion forks.
 
-Measures whether an exclusion fork (which removed an article as a document) still
-learned the entity's facts through other training articles that mention it.
-Computes passage-level next-token cross-entropy loss, token-by-token loss attribution,
-rarity-matched astronomical control comparisons, and generates a cryptographically
-verifiable topic exclusion filter specification.
+Compares next-token losses on matched text outside the excluded documents.
+The analysis uses explicit search terms and descriptive controls. It cannot
+establish whether the model knows a fact or whether a topic was removed.
 
 Usage:
     python simple/near_duplicates.py --data PREP --original RUN --fork FORK [--entity "3I/ATLAS"]
@@ -361,8 +359,8 @@ def eval_passage_loss_and_tokens(
         mention_loss_orig = float(loss_orig_np[valid_mention].mean())
         mention_loss_fork = float(loss_fork_np[valid_mention].mean())
     else:
-        mention_loss_orig = win_loss_orig
-        mention_loss_fork = win_loss_fork
+        # A window with no scored mention tokens supplies no mention loss.
+        return None
 
     # Token attribution breakdown around the mentions
     token_attributions = []
@@ -404,9 +402,9 @@ def eval_passage_loss_and_tokens(
 
 
 def _group_deltas_by_document(deltas, page_ids=None):
-    """Group window deltas by source page_id, returning per-document (sum, count) pairs."""
+    """Map each source page_id to its window delta sum and count."""
     if page_ids is None:
-        return [(float(d), 1) for d in deltas]
+        return {i: (float(d), 1) for i, d in enumerate(deltas)}
     if len(page_ids) != len(deltas):
         raise ValueError(
             f"page_ids length ({len(page_ids)}) must match deltas length ({len(deltas)})"
@@ -416,7 +414,7 @@ def _group_deltas_by_document(deltas, page_ids=None):
         key = str(pid)
         s, c = grouped.get(key, (0.0, 0))
         grouped[key] = (s + float(delta), c + 1)
-    return list(grouped.values())
+    return grouped
 
 
 def compute_bootstrap_significance(
@@ -429,12 +427,13 @@ def compute_bootstrap_significance(
 ):
     """Compute document-clustered 95% bootstrap confidence interval and permutation p-value.
 
-    When target_page_ids and control_page_ids are provided, windows are grouped
-    by source document (page_id), documents are resampled with replacement taking
-    all windows belonging to each drawn document, and document clusters are
-    permuted for the H0 p-value. Tests null hypothesis H0: target unlearning
-    delta <= control drift delta.
+    Resample shared documents in pairs and group-exclusive documents separately,
+    retaining every window of each draw. The one-sided permutation test swaps
+    labels within shared documents and shuffles labels among exclusive documents.
+    Without page IDs each window is an independent observation.
     """
+    if (target_page_ids is None) != (control_page_ids is None):
+        raise ValueError("Provide both target_page_ids and control_page_ids or neither")
     t_arr = np.asarray(target_deltas, dtype=np.float64)
     c_arr = np.asarray(control_deltas, dtype=np.float64)
 
@@ -445,47 +444,50 @@ def compute_bootstrap_significance(
 
     t_groups = _group_deltas_by_document(t_arr, target_page_ids)
     c_groups = _group_deltas_by_document(c_arr, control_page_ids)
-    unit = (
-        "document"
-        if (target_page_ids is not None and control_page_ids is not None)
-        else "window"
-    )
+    unit = "document" if target_page_ids is not None else "window"
+    shared = [p for p in t_groups if p in c_groups] if unit == "document" else []
+    shared_ids = set(shared)
+    t_only = [v for p, v in t_groups.items() if p not in shared_ids]
+    c_only = [v for p, v in c_groups.items() if p not in shared_ids]
 
     obs_target = float(t_arr.mean())
     obs_control = float(c_arr.mean())
     obs_diff = obs_target - obs_control
 
-    t_sums = np.array([g[0] for g in t_groups], dtype=np.float64)
-    t_counts = np.array([g[1] for g in t_groups], dtype=np.float64)
-    c_sums = np.array([g[0] for g in c_groups], dtype=np.float64)
-    c_counts = np.array([g[1] for g in c_groups], dtype=np.float64)
+    # Store both halves of each shared page at the same offset in adjacent blocks.
+    exclusive = len(t_only) + len(c_only)
+    paired_t = np.arange(len(shared)) + exclusive
+    paired_c = paired_t + len(shared)
+    sums, counts = np.asarray(
+        t_only + c_only + [t_groups[p] for p in shared] + [c_groups[p] for p in shared]
+    ).T
 
-    n_t_docs = len(t_groups)
-    n_c_docs = len(c_groups)
+    def difference(t, c):
+        return sums[t].sum() / counts[t].sum() - sums[c].sum() / counts[c].sum()
 
     rng = np.random.default_rng(seed)
     diffs = np.empty(n_resamples, dtype=np.float64)
     for i in range(n_resamples):
-        idx_t = rng.integers(0, n_t_docs, size=n_t_docs)
-        idx_c = rng.integers(0, n_c_docs, size=n_c_docs)
-        mean_t = t_sums[idx_t].sum() / t_counts[idx_t].sum()
-        mean_c = c_sums[idx_c].sum() / c_counts[idx_c].sum()
-        diffs[i] = mean_t - mean_c
+        idx_t = rng.integers(len(t_only), size=len(t_only))
+        idx_c = rng.integers(len(c_only), size=len(c_only)) + len(t_only)
+        if shared:
+            draw = rng.integers(len(shared), size=len(shared))
+            idx_t = np.concatenate((idx_t, paired_t[draw]))
+            idx_c = np.concatenate((idx_c, paired_c[draw]))
+        diffs[i] = difference(idx_t, idx_c)
 
     ci_lo = float(np.percentile(diffs, 2.5))
     ci_hi = float(np.percentile(diffs, 97.5))
 
-    # Document-level permutation test under H0: target and control clusters drawn from same pool
-    pooled_sums = np.concatenate([t_sums, c_sums])
-    pooled_counts = np.concatenate([t_counts, c_counts])
     perm_diffs = np.empty(n_resamples, dtype=np.float64)
     for i in range(n_resamples):
-        perm = rng.permutation(len(pooled_sums))
-        p_t_idx = perm[:n_t_docs]
-        p_c_idx = perm[n_t_docs:]
-        mean_pt = pooled_sums[p_t_idx].sum() / pooled_counts[p_t_idx].sum()
-        mean_pc = pooled_sums[p_c_idx].sum() / pooled_counts[p_c_idx].sum()
-        perm_diffs[i] = mean_pt - mean_pc
+        perm = rng.permutation(exclusive)
+        idx_t, idx_c = perm[: len(t_only)], perm[len(t_only) :]
+        if shared:
+            swap = rng.integers(2, size=len(shared))
+            idx_t = np.concatenate((idx_t, np.where(swap, paired_c, paired_t)))
+            idx_c = np.concatenate((idx_c, np.where(swap, paired_t, paired_c)))
+        perm_diffs[i] = difference(idx_t, idx_c)
 
     p_value = float((perm_diffs >= obs_diff).mean())
 
@@ -494,8 +496,9 @@ def compute_bootstrap_significance(
         "seed": int(seed),
         "n_target_windows": int(len(t_arr)),
         "n_control_windows": int(len(c_arr)),
-        "n_target_documents": int(n_t_docs),
-        "n_control_documents": int(n_c_docs),
+        "n_target_documents": len(t_groups),
+        "n_control_documents": len(c_groups),
+        "n_shared_documents": len(shared),
         "target_delta_mean": round(obs_target, 4),
         "control_delta_mean": round(obs_control, 4),
         "net_unlearning": round(obs_diff, 4),
@@ -522,7 +525,7 @@ def make_topic_filter_spec(
     sample_check_data=None,
     primary_documents_excluded=None,
 ):
-    """Generate a verifiable filter specification for chain.jsonl topic exclusion.
+    """Describe candidate secondary ranges for a future topic fork.
 
     Merges contiguous or overlapping mention windows so target ranges are
     strictly sorted and non-overlapping. Normalizes script file source to LF line
@@ -601,10 +604,15 @@ def validate_topic_filter_spec(spec, stream_targets=None):
         "tokenizer_sha256",
         "target_entity",
         "ranges",
+        "primary_documents_excluded",
     ]
     for f in required_fields:
         if f not in spec:
             raise ValueError(f"missing required field '{f}' in filter spec")
+
+    pages = spec["primary_documents_excluded"]
+    if not isinstance(pages, list) or any(not isinstance(page, str) or not page for page in pages):
+        raise ValueError("primary_documents_excluded must list page IDs")
 
     expected_code_sha = compute_filter_code_sha256()
     if spec["filter_code_sha256"] != expected_code_sha:
@@ -617,6 +625,7 @@ def validate_topic_filter_spec(spec, stream_targets=None):
         if (
             not isinstance(spec["tokenizer_sha256"], str)
             or len(spec["tokenizer_sha256"]) != 64
+            or any(c not in "0123456789abcdefABCDEF" for c in spec["tokenizer_sha256"])
         ):
             raise ValueError(
                 f"invalid tokenizer_sha256: {spec['tokenizer_sha256']}"
@@ -670,19 +679,9 @@ def spec_sha256(spec_dict_or_path):
     ).hexdigest()
 
 
-def load_model(path):
+def load_model(path, model_config):
     """Load TinyGPT model state dict into evaluation mode."""
-    recipe_file = Path(path).parent / "recipe.json"
-    if recipe_file.is_file():
-        try:
-            recipe = json.loads(recipe_file.read_text(encoding="utf-8")).get(
-                "model", ovl.RECIPE["model"]
-            )
-        except Exception:
-            recipe = ovl.RECIPE["model"]
-    else:
-        recipe = ovl.RECIPE["model"]
-    model = ovl.TinyGPT(**recipe).to(ovl.DEV)
+    model = ovl.TinyGPT(**model_config).to(ovl.DEV)
     model.load_state_dict(
         torch.load(path, map_location=ovl.DEV, weights_only=True)
     )
@@ -720,7 +719,7 @@ def main():
         "--control-entities",
         nargs="*",
         default=["1I/ʻOumuamua", "1I/'Oumuamua", "2I/Borisov"],
-        help="rarity-matched astronomy control entities",
+        help="comparison terms (not matched for rarity)",
     )
     p.add_argument(
         "--seed",
@@ -734,11 +733,16 @@ def main():
     )
     p.add_argument(
         "--out-filter",
-        help="optional output path to save verifiable topic_filter.json",
+        help="optional path for proposed secondary ranges",
     )
     a = p.parse_args()
 
     from tokenizers import Tokenizer
+
+    original_config, ctx = ovl._chat_config(Path(a.original))
+    fork_config, fork_ctx = ovl._chat_config(Path(a.fork))
+    if ctx != fork_ctx or original_config != fork_config:
+        p.error("original and fork must have matching model configurations and context lengths")
 
     tok_path = Path(a.data) / "tokenizer" / "tokenizer.json"
     if not tok_path.is_file():
@@ -753,12 +757,16 @@ def main():
     if not fork_entry:
         sys.exit("no fork entry found in fork chain.jsonl")
 
+    cursor = fork_entry["control"]["cursor"]
     excluded_pages = set()
     for doc in fork_entry.get("fork", {}).get("documents", []):
         if isinstance(doc, list) and len(doc) >= 2:
             excluded_pages.add(str(doc[1]))
         elif isinstance(doc, str):
             excluded_pages.add(doc)
+
+    if not excluded_pages:
+        p.error("fork entry must identify the excluded primary documents")
 
     # 1. Scan target and control entity mentions in one single-pass chunked scan
     patterns = build_entity_patterns(
@@ -772,7 +780,7 @@ def main():
         pattern_groups[key] = build_entity_patterns(tokenizer, c_entity)
 
     scanned = scan_pattern_groups(
-        a.data, pattern_groups, excluded_pages=excluded_pages
+        a.data, pattern_groups, excluded_pages=excluded_pages, ctx=ctx
     )
     windows = deduplicate_windows(scanned["__target__"])
 
@@ -786,8 +794,8 @@ def main():
     control_windows = deduplicate_windows(control_raw)
 
     # 3. Load models
-    model_orig = load_model(Path(a.original) / "base-model.pt")
-    model_fork = load_model(Path(a.fork) / "base-model.pt")
+    model_orig = load_model(Path(a.original) / "base-model.pt", original_config)
+    model_fork = load_model(Path(a.fork) / "base-model.pt", fork_config)
     tok_stream, mask_stream = stream_arrays(Path(a.data) / "wikipedia")
 
     # 4. Evaluate target passage losses
@@ -854,11 +862,15 @@ def main():
             json.dumps(filter_spec, indent=2, sort_keys=True), encoding="utf-8"
         )
 
-    # Print Report
+    # Count candidate windows before merging ranges, independently of loss masking.
+    starts = [w["target_start"] for w in windows if w["target_len"] > 0]
     report = {
+        "run_pair_verified": False,
+        "context": ctx,
         "entity": a.entity,
         "aliases": a.alias,
         "control_entities": a.control_entities,
+        "controls_matched_for_rarity": False,
         "primary_documents_excluded": sorted(list(excluded_pages)),
         "near_duplicate_mentions_found": len(target_results),
         "near_duplicate_documents_found": len(target_articles),
@@ -868,6 +880,12 @@ def main():
         "control_counts_by_entity": control_counts_by_entity,
         "control_articles_with_mentions": control_articles,
         "statistics": stats,
+        "fork_boundary": {
+            "cursor": cursor,
+            "earliest_target_start": min(starts, default=None),
+            "windows_before_cursor": sum(start < cursor for start in starts),
+            "windows_at_or_after_cursor": sum(start >= cursor for start in starts),
+        },
         "topic_filter_ranges": filter_spec["excluded_ranges_count"],
         "topic_filter_spec_sha256": filter_hash,
         "sample_attribution_map": target_results[0]["token_attributions"]

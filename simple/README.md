@@ -21,7 +21,7 @@ see [verify](../docs/verify.md).
 | Rebuild the training data from the raw dump | `bash simple/rebuild_prep.sh` | CPU, ~150 GB disk, ~1 day |
 | Test whether another GPU reproduces the bits | `bash simple/hwmap_check.sh` | any GPU |
 | Remove documents from a run and retrain | `python simple/ovl.py fork ...`, then `loo_eval.py` | RTX 5090 |
-| Measure near-duplicate leakage after exclusion | `python simple/near_duplicates.py --data PREP --original RUN --fork FORK` | any CPU |
+| Measure secondary mentions of 3I/ATLAS after exclusion | `python simple/near_duplicates.py --data PREP --original RUN --fork FORK` | any CPU |
 | Estimate the cost of a bigger model | `python simple/bench_sizes.py --data PREP` | RTX 5090 |
 | Run the model in Ollama | `ollama run ryoari/openverifiablellm`, or build it yourself ([below](#run-the-model-in-ollama)) | any CPU |
 
@@ -75,10 +75,10 @@ it mostly changes other layers.
 
 ### Near-duplicate leakage (`near_duplicates.py`)
 
-`near_duplicates.py` measures residual loss on secondary corpus mentions of an excluded
-entity (`--entity`, plus explicit `--alias` designations) outside the fork's removed primary
-documents, and optionally writes a verifiable `topic_filter.json` specification (`--out-filter`,
-not yet read by `ovl.py`):
+`near_duplicates.py` compares loss on mentions of `--entity` (default `3I/ATLAS`) and
+explicit aliases outside the primary documents excluded by the fork. Use the prepared data
+and both base checkpoints checked with `loo_eval.py`. The tool checks model settings and
+context length, but does not verify checkpoint hashes, run ancestry or prepared data.
 
 ```bash
 python simple/near_duplicates.py \
@@ -92,12 +92,20 @@ python simple/near_duplicates.py \
 ```
 
 - `--control-entities` defaults to `1I/ʻOumuamua`, `1I/'Oumuamua`, and `2I/Borisov`
-  (deduplicating shared control windows while also reporting per-entity `control_counts_by_entity`).
+  with one entry per search term in `control_counts_by_entity`. The pooled comparison counts
+  each window once. These terms are not matched for rarity.
 - `--seed` sets the RNG seed (default `1234`) for the 1,000-resample document-clustered bootstrap
   (`bootstrap_unit: "document"`, resampling source `page_id` clusters with replacement and
-  including all matching windows of each drawn document) and document permutation test.
+  including all scored windows of each drawn document). The one-sided permutation test
+  swaps labels within shared articles and shuffles labels among the remaining articles.
+- `fork_boundary` counts candidate windows before merging ranges. A replay starting at
+  the fork cursor cannot exclude windows that started earlier. This is a timing check only.
+- `--out-filter FILE` writes proposed secondary ranges. They assume the primary pages in
+  `primary_documents_excluded` are already excluded. No training loader reads this file.
+  The report hashes the sorted, compact JSON representation of the spec.
 - `--sample-check FILE` attaches a hand-checked validation JSON and records its SHA-256
-  (`sample_file_sha256`); otherwise `sample_miss_rate` stays `null`.
+  (`sample_file_sha256`). Use `--out-filter` to retain both. Without a sample,
+  `sample_miss_rate` stays `null`.
 - The report prints window and distinct document counts (`near_duplicate_mentions_found`,
   `near_duplicate_documents_found`, `control_mentions_found`, `control_documents_found`),
   `statistics`, `topic_filter_ranges`, `topic_filter_spec_sha256`, and `sample_attribution_map`.
@@ -119,7 +127,7 @@ python simple/near_duplicates.py \
 | [`rebuild_prep.sh`](rebuild_prep.sh) | Rebuilds the prepared token streams from the raw Wikipedia dump and compares them with the published `preparation.json` |
 | [`hwmap_check.sh`](hwmap_check.sh) | Recomputes one short published segment (32→33) on whatever GPU it runs on and reports MATCH or MISMATCH |
 | [`loo_eval.py`](loo_eval.py) | Compares an original run with a fork that removed documents: loss on the removed text against control articles, after checking both chains, the recipe and prepared data, the fork's inherited prefix, and the model hashes |
-| [`near_duplicates.py`](near_duplicates.py) | Evaluates near-duplicate and topic mentions across the corpus after document exclusion; generates verifiable topic exclusion filters |
+| [`near_duplicates.py`](near_duplicates.py) | Compares mention losses after document exclusion and optionally writes candidate ranges |
 | [`bench_sizes.py`](bench_sizes.py) | Times the deterministic training step for several model sizes and prints the cost of training plus a full check |
 | [`review_ckpt.py`](review_ckpt.py) | Inspects checkpoints before publication: exact hashes, zip members, restricted load, allowed strings |
 | [`proof.py`](proof.py) | Maps a Wikipedia article's target interval in `documents.jsonl` to overlapping segments (or recorded exclusion ranges) in a supplied `chain.jsonl`, checked against entry 0's `stream.json` commitment and against `anchor.json` and its timestamps, as `verify` does |
