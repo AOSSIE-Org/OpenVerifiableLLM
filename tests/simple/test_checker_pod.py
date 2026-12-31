@@ -193,7 +193,9 @@ class CheckerPodTests(unittest.TestCase):
         self.assertIn("anchor: FreeTSA timestamp OK", out)
         self.assertIn("OVL check PASS: segment 0 MATCH | anchor MATCH, timestamp OK", out)
 
-    def _run_checker_pod_shell(self, stub_verify_body, pre_existing_records=1, pre_existing_verif=None):
+    def _run_checker_pod_shell(
+        self, stub_verify_body, pre_existing_records=1, pre_existing_verif=None, work_env=None, cwd=None
+    ):
         bash, extra_bin = _find_posix_bash()
         if not bash:
             self.skipTest("POSIX bash required")
@@ -273,11 +275,13 @@ exec "$REAL_PYTHON" "$@"
             path_parts.append(extra_bin)
         path_parts.append(env.get("PATH", ""))
         env["PATH"] = os.pathsep.join(path_parts)
-        env["WORK"] = work.as_posix()
+        env["WORK"] = work_env if work_env is not None else work.as_posix()
         env["RUN_PATH"] = run_path
         env["REAL_PYTHON"] = sys.executable
 
-        return work, subprocess.run([bash, str(CHECKER_POD)], env=env, capture_output=True, text=True, timeout=30)
+        return work, subprocess.run(
+            [bash, str(CHECKER_POD)], env=env, cwd=cwd, capture_output=True, text=True, timeout=30
+        )
 
     def test_uses_stamp_freetsa_certs_helper_when_present(self):
         code_dir = self.root / "repo_cwd" / "code" / "simple"
@@ -384,6 +388,18 @@ exec "$REAL_PYTHON" "$@"
         self.assertIn("OVL check FAIL: segment 1 MISMATCH", res.stdout)
         self.assertNotIn("segment 0", res.stdout)
         self.assertNotIn("OVL check PASS", res.stdout)
+
+    def test_shell_relative_work_path_resolves_consistently(self):
+        line = json.dumps(self.pass_record)
+        work, res = self._run_checker_pod_shell(
+            f'printf \'%s\\n\' \'{line}\' >> "$WORK/hf/$RUN_PATH/local-verifications.jsonl"\nexit 0\n',
+            pre_existing_records=0,
+            work_env="./pod_work",
+            cwd=str(self.root),
+        )
+        self.assertIn("segment 0 MATCH | anchor MATCH", res.stdout, res.stdout + res.stderr)
+        self.assertTrue((work / "verify.log").is_file())
+        self.assertFalse((work / "pub" / "release" / "simple-run" / "pod_work").exists())
 
     def test_shell_syntax_on_posix(self):
         bash, _ = _find_posix_bash()

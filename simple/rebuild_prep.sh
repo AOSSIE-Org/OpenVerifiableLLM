@@ -6,6 +6,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 WORK=${WORK:-/workspace}
+mkdir -p "$WORK" || exit 1
+WORK=$(cd "$WORK" && pwd) || exit 1
 PREP_REV=3f882ad9d57a0eeacb7c5db288af4242f8de5779   # all 14 pinned preparation files match here
 PREP_ID=8de1d60065b1e8e084c31c202e47367f28c8b89f11b4e895873f775bc0f7ba68
 RAW_ID=3a7f5106d4b6898fd2c8b10f71d9054ae4daacc9e1cbef248cb5069779525af1
