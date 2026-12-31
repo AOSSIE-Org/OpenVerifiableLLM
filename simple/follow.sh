@@ -31,7 +31,7 @@ while true; do
     --include '*-model.pt' --exclude '*' "$TRAIN:$REMOTE_RUN/" "$MIRROR/" || { sleep 60; continue; }
   if $SSH "${TRAIN}" cat "$REMOTE_RUN/chain.jsonl" > "$MIRROR/chain.tmp" 2>/dev/null; then
     python3 - "$MIRROR" <<'PY'
-import hashlib, json, os, sys
+import hashlib, json, os, sys, tempfile
 from pathlib import Path
 
 d = Path(sys.argv[1])
@@ -73,6 +73,10 @@ if chain_path.is_file():
     except (OSError, ValueError) as err:
         corrupt_path = d / "chain.jsonl.corrupt"
         (d.parent / "segments.txt").write_text("", encoding="utf-8")
+        quarantine = Path(tempfile.mkdtemp(prefix="quarantine-", dir=d))
+        for pattern in ("ckpt-[0-9]*.pt", "*-model.pt", "recipe.json"):
+            for artifact in d.glob(pattern):
+                artifact.rename(quarantine / artifact.name)
         os.replace(chain_path, corrupt_path)
         existing = []
         print(f"local chain.jsonl invalid ({err}), moved to {corrupt_path.name}", flush=True)
@@ -118,13 +122,19 @@ PY
       fi
       if ! wout=$(python simple/ovl.py verify --run "$MIRROR" --weights "$w" --no-anchor 2>&1); then
         printf '%s\n' "$wout" | tee -a "$WORK/follow.log"
-        echo "rejected mirrored weights (verify failed): $w -> $w.rejected" | tee -a "$WORK/follow.log" >&2
-        mv -f "$w" "$w.rejected"
+        case "$wout" in
+          *"weights $w: NOT in the chain"*|*"not a released model (expected base or final)"*|\
+          *"$w is not a model state dict"*|*"UnpicklingError:"*|*"PytorchStreamReader failed reading zip archive"*)
+            echo "rejected mirrored weights (verify failed): $w -> $w.rejected" | tee -a "$WORK/follow.log" >&2
+            mv -f "$w" "$w.rejected" ;;
+          *)
+            echo "verifier failed, keeping mirrored weights: $w" | tee -a "$WORK/follow.log" >&2 ;;
+        esac
         weights_fail=1
         continue
       fi
       printf '%s\n' "$wout" | tee -a "$WORK/follow.log"
-      if ! python3 - "$MIRROR/chain.jsonl" "$want_kind" "$wout" <<'PY'
+      if python3 - "$MIRROR/chain.jsonl" "$want_kind" "$wout" <<'PY'
 import json, re, sys
 chain_path, want_kind, out = sys.argv[1:4]
 m = re.search(r"MATCH chain entry (\d+)", out)
@@ -140,11 +150,16 @@ ok = matched.get("kind") == want_kind or any(
     e.get("kind") == want_kind and e.get("model") == matched.get("model")
     for e in chain
 )
-sys.exit(0 if ok else 1)
+sys.exit(0 if ok else 2)
 PY
       then
+        continue
+      elif [ "$?" -eq 2 ]; then
         echo "rejected mirrored weights (expected $want_kind): $w -> $w.rejected" | tee -a "$WORK/follow.log" >&2
         mv -f "$w" "$w.rejected"
+        weights_fail=1
+      else
+        echo "cannot determine weight phase, keeping $w" | tee -a "$WORK/follow.log" >&2
         weights_fail=1
       fi
     done

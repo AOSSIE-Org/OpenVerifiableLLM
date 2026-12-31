@@ -244,6 +244,7 @@ case "$*" in
     done
     content=$(cat "$w")
     case "$content" in
+      log-error) echo "weights $w: MATCH chain entry 1"; echo "Permission denied" >&2; exit 1 ;;
       valid-base) echo "weights $w: MATCH chain entry 1"; exit 0 ;;
       valid-final) echo "weights $w: MATCH chain entry 2"; exit 0 ;;
       *) echo "weights $w: NOT in the chain"; exit 1 ;;
@@ -299,6 +300,26 @@ exec "$REAL_PYTHON" "$@"
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         self.assertIn("2 MATCH, 0 MISMATCH", res.stdout)
 
+    def test_operational_failure_preserves_verified_weights(self):
+        work = Path(self.tmp.name) / "write_failure"
+        mirror, stubs, _ = self._prepare_shell_workspace(work, self._make_release_chain())
+        base = mirror / "base-model.pt"
+        base.write_bytes(b"log-error")
+        (mirror / "conversation-model.pt").write_bytes(b"valid-final")
+        result = self._run_follow_shell(work, stubs)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("keeping mirrored weights", result.stderr)
+        self.assertEqual(base.read_bytes(), b"log-error")
+
+    def test_corrupt_chain_quarantines_checkpoints_even_without_replacement(self):
+        (self.mirror / "chain.jsonl").write_text("broken")
+        (self.mirror / "chain.tmp").write_text("")
+        checkpoint = self.mirror / "ckpt-00000.pt"
+        checkpoint.write_bytes(b"old")
+        self._run_sync()
+        self.assertFalse(checkpoint.exists())
+        self.assertEqual(next(self.mirror.glob("quarantine-*/ckpt-00000.pt")).read_bytes(), b"old")
+
     def test_final_chain_rejects_wrong_phase_and_recovers_after_tampered_model(self):
 
         # Case 1: base weights copied to conversation-model.pt must fail phase binding and move aside.
@@ -345,8 +366,11 @@ fi
         work = Path(self.tmp.name) / "work_restart"
         chain = self._make_release_chain()
         mirror, stub_bin, chain_text = self._prepare_shell_workspace(work, chain)
-        (mirror / "base-model.pt").write_bytes(b"valid-base")
-        (mirror / "conversation-model.pt").write_bytes(b"valid-final")
+        write_stub(stub_bin, "rsync", """
+touch "$WORK/mirror/ckpt-00000.pt" "$WORK/mirror/ckpt-00001.pt"
+printf valid-base > "$WORK/mirror/base-model.pt"
+printf valid-final > "$WORK/mirror/conversation-model.pt"
+""")
 
         corrupt_text = '{"index": 0'
         poll1_remote = "".join(json.dumps(e, sort_keys=True) + "\n" for e in chain[:2]) + '{"index": 2, "kind": "final"'
