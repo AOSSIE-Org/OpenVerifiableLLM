@@ -29,6 +29,28 @@ from torch.nn import functional as F
 # --------------------------------------------------------------------------- #
 # Transformer (nanoGPT-derived, num_layers configurable)
 # --------------------------------------------------------------------------- #
+_ATTN_IMPLS = ("manual", "sdpa")
+
+
+def _validate_attention_config(embed_dim, num_heads, attn_impl):
+    if isinstance(embed_dim, bool) or not isinstance(embed_dim, int):
+        raise ValueError(f"embed_dim must be an integer, got {embed_dim!r}")
+    if isinstance(num_heads, bool) or not isinstance(num_heads, int):
+        raise ValueError(f"num_heads must be an integer, got {num_heads!r}")
+    if embed_dim <= 0:
+        raise ValueError(f"embed_dim must be positive, got {embed_dim!r}")
+    if num_heads <= 0:
+        raise ValueError(f"num_heads must be positive, got {num_heads!r}")
+    if embed_dim % num_heads != 0:
+        raise ValueError(
+            f"embed_dim ({embed_dim}) must be divisible by num_heads ({num_heads})"
+        )
+    if attn_impl not in _ATTN_IMPLS:
+        raise ValueError(
+            f"attn_impl must be 'manual' or 'sdpa', got {attn_impl!r}"
+        )
+
+
 class CausalSelfAttention(nn.Module):
     # Type hint for the dynamically registered buffer
     bias: torch.Tensor
@@ -36,7 +58,7 @@ class CausalSelfAttention(nn.Module):
     def __init__(self, embed_dim, num_heads, max_seq_len, dropout=0.1,
                  attn_impl="manual"):
         super().__init__()
-        assert embed_dim % num_heads == 0
+        _validate_attention_config(embed_dim, num_heads, attn_impl)
         self.c_attn = nn.Linear(embed_dim, 3 * embed_dim)
         self.c_proj = nn.Linear(embed_dim, embed_dim)
         self.attn_dropout = nn.Dropout(dropout)
@@ -113,6 +135,7 @@ class TinyGPT(nn.Module):
         attn_impl="manual",
     ):
         super().__init__()
+        _validate_attention_config(embed_dim, num_heads, attn_impl)
         self.transformer = nn.ModuleDict(
             dict(
                 wte=nn.Embedding(vocab_size, embed_dim),
