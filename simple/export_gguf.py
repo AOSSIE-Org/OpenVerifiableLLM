@@ -146,21 +146,21 @@ def main():
         "transformer.ln_f.bias": (d,),
     }
     for i in range(n_layers):
-        p = f"transformer.h.{i}."
+        prefix = f"transformer.h.{i}."
         expected_shapes.update(
             {
-                p + "ln_1.weight": (d,),
-                p + "ln_1.bias": (d,),
-                p + "attn.c_attn.weight": (3 * d, d),
-                p + "attn.c_attn.bias": (3 * d,),
-                p + "attn.c_proj.weight": (d, d),
-                p + "attn.c_proj.bias": (d,),
-                p + "ln_2.weight": (d,),
-                p + "ln_2.bias": (d,),
-                p + "mlp.0.weight": (4 * d, d),
-                p + "mlp.0.bias": (4 * d,),
-                p + "mlp.3.weight": (d, 4 * d),
-                p + "mlp.3.bias": (d,),
+                prefix + "ln_1.weight": (d,),
+                prefix + "ln_1.bias": (d,),
+                prefix + "attn.c_attn.weight": (3 * d, d),
+                prefix + "attn.c_attn.bias": (3 * d,),
+                prefix + "attn.c_proj.weight": (d, d),
+                prefix + "attn.c_proj.bias": (d,),
+                prefix + "ln_2.weight": (d,),
+                prefix + "ln_2.bias": (d,),
+                prefix + "mlp.0.weight": (4 * d, d),
+                prefix + "mlp.0.bias": (4 * d,),
+                prefix + "mlp.3.weight": (d, 4 * d),
+                prefix + "mlp.3.bias": (d,),
             }
         )
 
