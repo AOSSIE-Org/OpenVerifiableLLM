@@ -15,7 +15,7 @@ GPU=$(nvidia-smi --query-gpu=name,driver_version --format=csv,noheader | head -1
 echo "GPU: $GPU"
 case "$GPU" in *"RTX 5090"*) ;; *) echo "WARNING: the run was trained on an RTX 5090; other GPU types are expected to MISMATCH";; esac
 mkdir -p "$WORK" || exit 1
-cd "$WORK" || exit 1
+CDPATH= cd -- "$WORK" || exit 1
 WORK=$(pwd)
 # Hash-pinned install on top of the image (which has torch and numpy). The lock is fetched from
 # GitHub and must have this exact SHA-256 (requirements/pod.lock; pod.in lists the packages).

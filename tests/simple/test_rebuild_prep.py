@@ -28,7 +28,7 @@ def _write_stub(bin_dir, name, body):
 
 
 class RebuildPrepTests(unittest.TestCase):
-    def _run_rebuild_prep_shell(self, work_env, work_dir):
+    def _run_rebuild_prep_shell(self, work_env, work_dir, extra_env=None):
         bash, extra_bin = _find_posix_bash()
         if not bash:
             self.skipTest("POSIX bash required")
@@ -90,6 +90,8 @@ exit 0
             env["PATH"] = os.pathsep.join(path_parts)
             env["WORK"] = work_env
             env["ARGS_LOG"] = str(args_log)
+            if extra_env:
+                env.update(extra_env)
 
             res = subprocess.run(
                 [bash, "simple/rebuild_prep.sh"],
@@ -112,6 +114,17 @@ exit 0
     def test_relative_work_path_resolves_consistently(self):
         res, resolved_work, result_exists, result_text, args_lines, nested_work_exists = (
             self._run_rebuild_prep_shell("./run", "run")
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue(result_exists)
+        self.assertEqual(json.loads(result_text), {"match": True})
+        self.assertFalse(nested_work_exists)
+        self.assertEqual(Path(args_lines[0]).resolve(), (resolved_work / "prep-src").resolve())
+        self.assertIn(str(resolved_work / "prep-out"), args_lines)
+
+    def test_bare_relative_work_with_cdpath(self):
+        res, resolved_work, result_exists, result_text, args_lines, nested_work_exists = (
+            self._run_rebuild_prep_shell("run", "run", extra_env={"CDPATH": "."})
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertTrue(result_exists)
