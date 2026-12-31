@@ -103,6 +103,21 @@ function readFork(runLines, forkLines) {
   };
 }
 
+// GNU sha256sum writes `<hash>  <name>` in text mode and `<hash> *<name>` in binary
+// mode; the `*` is a marker, not part of the filename.
+export function parseReleaseHashes(text) {
+  const releaseHashes = {};
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = /^(\S+)\s+\*?(.+)$/.exec(line);
+    if (!match) continue;
+    const [, hash, name] = match;
+    releaseHashes[name] = hash;
+  }
+  return releaseHashes;
+}
+
 // A segment passes only if every check on it matched. No checks means no result.
 function verdict(checks) {
   if (checks.length === 0) return null;
@@ -187,11 +202,7 @@ export async function buildEvidenceData() {
   const hardwareMap = jsonLines(fetched[`${RUN}/hardware-map.jsonl`].text);
 
   // Release hashes: the record's own list, then the asset digests GitHub reports
-  const releaseHashes = {};
-  for (const line of fetched[`${RUN}/release-hashes.txt`].text.trim().split('\n')) {
-    const [hash, name] = line.trim().split(/\s+/);
-    if (hash && name) releaseHashes[name] = hash;
-  }
+  const releaseHashes = parseReleaseHashes(fetched[`${RUN}/release-hashes.txt`].text);
   const release = await fetchJson(`https://api.github.com/repos/${REPOSITORY}/releases/tags/${RELEASE_TAG}`);
   for (const name of RELEASE_ASSETS) {
     const asset = release.assets.find(a => a.name === name);
