@@ -116,7 +116,11 @@ def main():
         value = cfg.get(field)
         if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
             sys.exit(f"recipe {recipe_path}: model.{field} must be a positive integer, got {value!r}")
-
+        if cfg["embed_dim"] % cfg["num_heads"] != 0:
+        sys.exit(
+            f"recipe {recipe_path}: model.embed_dim ({cfg['embed_dim']}) must be "
+            f"divisible by model.num_heads ({cfg['num_heads']})"
+        )
     if not weights.is_file():
         sys.exit(f"source checkpoint {weights} not found")
     try:
@@ -129,7 +133,47 @@ def main():
     if missing:
         shown = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
         sys.exit(f"source checkpoint {weights} is missing tensors: {shown}")
+    v, s, d, n_layers = (
+        cfg["vocab_size"],
+        cfg["max_seq_len"],
+        cfg["embed_dim"],
+        cfg["num_layers"],
+    )
+    expected_shapes = {
+        "transformer.wte.weight": (v, d),
+        "transformer.wpe.weight": (s, d),
+        "transformer.ln_f.weight": (d,),
+        "transformer.ln_f.bias": (d,),
+    }
+    for i in range(n_layers):
+        p = f"transformer.h.{i}."
+        expected_shapes.update(
+            {
+                p + "ln_1.weight": (d,),
+                p + "ln_1.bias": (d,),
+                p + "attn.c_attn.weight": (3 * d, d),
+                p + "attn.c_attn.bias": (3 * d,),
+                p + "attn.c_proj.weight": (d, d),
+                p + "attn.c_proj.bias": (d,),
+                p + "ln_2.weight": (d,),
+                p + "ln_2.bias": (d,),
+                p + "mlp.0.weight": (4 * d, d),
+                p + "mlp.0.bias": (4 * d,),
+                p + "mlp.3.weight": (d, 4 * d),
+                p + "mlp.3.bias": (d,),
+            }
+        )
 
+    mismatched = [
+        f"{name}: got {tuple(sd[name].shape)}, expected {shape}"
+        for name, shape in expected_shapes.items()
+        if tuple(sd[name].shape) != shape
+    ]
+    if mismatched:
+        shown = "; ".join(mismatched[:3]) + (
+            f" and {len(mismatched) - 3} more" if len(mismatched) > 3 else ""
+        )
+        sys.exit(f"source checkpoint {weights} has mismatched tensor shapes: {shown}")
     tok = read_json(tok_path, "tokenizer")
     tok = tok.get("model") if isinstance(tok, dict) else None
     if not isinstance(tok, dict) or not isinstance(tok.get("vocab"), dict) or not isinstance(tok.get("merges"), list):
