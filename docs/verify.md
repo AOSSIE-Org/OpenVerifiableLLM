@@ -177,7 +177,7 @@ CPU, CUDA, or MPS—or want to validate an existing `hardware-map.jsonl` file of
 # Probe segment 32 on the active device and append to hardware-map.jsonl
 python simple/hwmap.py --data PREP --run RUN --segment 32 --out hardware-map.jsonl
 
-# Validate an existing hardware-map.jsonl file (no replay or --data/--run needed)
+# Validate the 37-segment release map. Add --run RUN to use another chain's segment count.
 python simple/hwmap.py --check hardware-map.jsonl
 ```
 

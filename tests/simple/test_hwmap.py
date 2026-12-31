@@ -216,7 +216,7 @@ class TestHwmap(unittest.TestCase):
                 "result": "MISMATCH",
                 "hardware": "x86_64 CPU",
                 "driver": "none",
-                "software": "torch 2.14.0+cpu",
+                "software": "torch 2.14.0+cpu", "note": "",
             },
         ]
         good_file.write_text(
@@ -224,6 +224,13 @@ class TestHwmap(unittest.TestCase):
         )
         parsed = hwmap.validate_hardware_map(good_file)
         self.assertEqual(len(parsed), 2)
+
+        for change in ({"segment": 37}, {"segment": "all 36"}, {"note": 7}, {"note": None}):
+            good_file.write_text(json.dumps({**rows[0], **change}), encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                hwmap.validate_hardware_map(good_file)
+        good_file.write_text(json.dumps(dict(rows[0], segment="all 2")), encoding="utf-8")
+        self.assertEqual(len(hwmap.validate_hardware_map(good_file, segment_count=2)), 1)
 
         bad_cases = [
             "",
@@ -247,7 +254,7 @@ class TestHwmap(unittest.TestCase):
                     "result": "MATCH",
                     "hardware": "x86_64 CPU",
                     "driver": "none",
-                    "software": "torch 2.14.0+cpu",
+                    "software": "torch 2.14.0+cpu", "note": "",
                 }
             )
             + "\n",

@@ -197,7 +197,7 @@ def run_probe(data_dir, run_dir, segment=None, device="auto", note=None):
     return record
 
 
-def validate_hardware_map(path):
+def validate_hardware_map(path, segment_count=37):
     """Validate hardware-map.jsonl rows against the evidence schema."""
     map_path = Path(path)
     if not map_path.is_file():
@@ -219,15 +219,11 @@ def validate_hardware_map(path):
             sys.exit(f"{map_path}:{line_no}: row must be a JSON object")
 
         seg = row.get("segment")
-        valid_int = isinstance(seg, int) and not isinstance(seg, bool) and seg >= 0
-        valid_all = (
-            isinstance(seg, str)
-            and seg.startswith("all ")
-            and seg[4:].isdigit()
-            and int(seg[4:]) > 0
-        )
-        if not (valid_int or valid_all):
-            sys.exit(f"{map_path}:{line_no}: invalid segment '{seg}'")
+        valid_index = type(seg) is int and 0 <= seg < segment_count
+        if not valid_index and seg != f"all {segment_count}":
+            sys.exit(f"{map_path}:{line_no}: invalid segment '{seg}' for {segment_count} segments")
+        if not isinstance(row.get("note"), str):
+            sys.exit(f"{map_path}:{line_no}: note must be a string")
 
         result = row.get("result")
         if result not in ("MATCH", "MISMATCH"):
@@ -277,11 +273,12 @@ def main(argv=None):
     p.add_argument("--out", help="Append probe JSON record as one line to this JSONL file")
     p.add_argument("--json", action="store_true", help="Print compact single-line JSON output")
     p.add_argument("--strict", action="store_true", help="Exit 1 when the probe reports MISMATCH")
-    p.add_argument("--check", help="Validate a hardware-map.jsonl file and exit")
+    p.add_argument("--check", help="Validate a hardware map for the 37-segment release or the supplied --run")
     a = p.parse_args(argv)
 
     if a.check:
-        rows = validate_hardware_map(a.check)
+        rows = (validate_hardware_map(a.check, len(ovl.read_chain(a.run)) - 1)
+                if a.run else validate_hardware_map(a.check))
         print(f"hardware-map PASS: {len(rows)} probe entry(ies) validated in {a.check}")
         return
 
