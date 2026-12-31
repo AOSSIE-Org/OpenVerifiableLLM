@@ -116,7 +116,8 @@ def main():
         value = cfg.get(field)
         if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
             sys.exit(f"recipe {recipe_path}: model.{field} must be a positive integer, got {value!r}")
-        if cfg["embed_dim"] % cfg["num_heads"] != 0:
+
+    if cfg["embed_dim"] % cfg["num_heads"] != 0:
         sys.exit(
             f"recipe {recipe_path}: model.embed_dim ({cfg['embed_dim']}) must be "
             f"divisible by model.num_heads ({cfg['num_heads']})"
