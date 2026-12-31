@@ -37,7 +37,7 @@ def run_check_prep(prep, tmp, **env):
     return subprocess.run([BASH, "-c", script], env=env, capture_output=True, text=True)
 
 
-@unittest.skipUnless(BASH, "needs bash")
+@unittest.skipIf(sys.platform == "win32" or not BASH, "needs POSIX bash")
 class CheckPrepTests(unittest.TestCase):
     def test_honest_prep_passes_and_is_marked_verified(self):
         with tempfile.TemporaryDirectory() as tmp:
