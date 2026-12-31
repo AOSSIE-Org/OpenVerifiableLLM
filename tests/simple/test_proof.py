@@ -769,6 +769,34 @@ class TestMembershipProof(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "malformed exclusion"):
                 mp._exclusion_proof(chain, 0, 1)
 
+    def test_missing_commitments_cannot_verify(self):
+        proof = mp.build_membership_proof(self.docs[0], self.chain, True, self.stream_hash)
+        for anchor in ({}, {"chain_entries": len(self.chain)}, {"chain_head_sha256": link(self.chain[-1])}):
+            self.assertFalse(mp.verify_proof(proof, self.chain, anchor)[0])
+        proof["data_provenance"].pop("stream_genesis_hash")
+        self.chain[0]["data"].pop("wikipedia")
+        self.assertFalse(mp.verify_proof(proof, self.chain)[0])
+
+    def test_cli_rejects_empty_or_malformed_requests(self):
+        path = self.root / "bad.json"
+        args = ["proof.py", "--run", str(self.run_dir), "--no-anchor", "--data", str(self.data_dir)]
+        for payload, flags in [
+            ([], ["--verify", str(path)]),
+            ({"article": None}, ["--verify", str(path)]),
+            ({}, ["--verify", str(path), "--out", str(path)]),
+            ({}, ["--article", " , "]),
+        ]:
+            path.write_text(json.dumps(payload))
+            with mock.patch.object(sys, "argv", args + flags), self.assertRaises(SystemExit) as error:
+                mp.main()
+            self.assertNotEqual(error.exception.code, 0)
+
+    def test_exclusion_cannot_originate_at_progress_entry(self):
+        chain = self._get_fork_chain()
+        chain[1]["kind"] = "progress"
+        with self.assertRaisesRegex(SystemExit, "fork"):
+            mp._exclusion_proof(chain, 274560000, 274560001)
+
     def test_verify_proof_with_anchor_success(self):
         doc = mp.find_article(self.data_dir, "12")
         proof = mp.build_membership_proof(doc, self.chain, True, self.stream_hash)

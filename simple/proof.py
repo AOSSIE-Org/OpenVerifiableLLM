@@ -70,7 +70,7 @@ def find_articles(data_dir, article_ids):
                 and str(ident[1]) in targets
             ):
                 target_id = str(ident[1])
-                found[target_id] = d
+                found.setdefault(target_id, d)
                 if len(found) == len(targets):
                     break
     return found
@@ -203,6 +203,8 @@ def _exclusion_proof(chain, target_start, target_end):
         for ex_start, ex_len in control.get("exclude", {}).get("wikipedia", []):
             if ex_start > target_start or ex_start + ex_len < target_end:
                 continue
+            if entry.get("kind") != "fork":
+                sys.exit(f"exclusion at chain entry {k} must originate at a fork")
             label = f"chain entry {k} excludes targets [{ex_start}, {ex_start + ex_len})"
             cursor = _exclusion_cursor(control, k)
             if ex_start < cursor:
@@ -326,6 +328,8 @@ def verify_proof(proof, chain, anchor=None, docs=None):
     if not isinstance(data_prov, dict):
         return False, "proof missing data_provenance"
     expected_data_hash = chain[0].get("data", {}).get("wikipedia")
+    if not isinstance(expected_data_hash, str) or not expected_data_hash:
+        return False, "chain missing Wikipedia genesis commitment"
     if data_prov.get("stream_genesis_hash") != expected_data_hash:
         return False, (
             f"proof genesis hash {data_prov.get('stream_genesis_hash')} differs from "
@@ -425,15 +429,15 @@ def verify_proof(proof, chain, anchor=None, docs=None):
         for field in ("chain_entries", "chain_head_sha256"):
             if field not in anchor or claimed.get(field) != anchor[field]:
                 return False, f"proof anchor {field} differs from loaded anchor"
-    if anchor:
+    if anchor is not None:
+        if not isinstance(anchor, dict):
+            return False, "invalid anchor"
         expected_entries = anchor.get("chain_entries")
-        if expected_entries is not None and len(chain) != expected_entries:
+        if type(expected_entries) is not int or len(chain) != expected_entries:
             return False, f"chain length {len(chain)} differs from anchor {expected_entries}"
-        expected_head = anchor.get("chain_head_sha256")
-        if expected_head:
-            actual_head = entry_hash(chain[-1])
-            if actual_head != expected_head:
-                return False, f"chain head {actual_head} differs from anchor {expected_head}"
+        actual_head = entry_hash(chain[-1])
+        if actual_head != anchor.get("chain_head_sha256"):
+            return False, f"chain head {actual_head} differs from anchor"
 
     if docs is None:
         return True, "checked chain links and segment entries"
@@ -479,6 +483,8 @@ def main():
         help="Skip the anchor's RFC 3161 timestamp check",
     )
     a = p.parse_args()
+    if a.verify is not None and a.out is not None:
+        p.error("--out is only available when generating proofs")
 
     chain = read_chain(a.run)
     anchor = check_anchor(
@@ -500,15 +506,18 @@ def main():
             sys.exit(f"Proof file {vpath} is not valid JSON: {err}")
 
         proof_list = data if isinstance(data, list) else [data]
+        if not proof_list:
+            sys.exit("proof list is empty")
         docs = None
         if a.data:
             bound, data_hash = verify_data_commitment(a.data, chain[0])
             if not bound:
                 sys.exit(f"data commitment check failed: {data_hash}")
             pids = {
-                str(item.get("article", {}).get("page_id")).strip()
+                str(item["article"]["page_id"]).strip()
                 for item in proof_list
-                if isinstance(item, dict) and item.get("article", {}).get("page_id") is not None
+                if isinstance(item, dict) and isinstance(item.get("article"), dict)
+                and item["article"].get("page_id") is not None
             }
             docs = find_articles(a.data, pids)
 
@@ -539,6 +548,8 @@ def main():
         sys.exit("--data PREP is required when generating membership proofs")
 
     article_ids = parse_article_args(a.article)
+    if not article_ids:
+        sys.exit("--article requires at least one page ID")
 
     docs = find_articles(a.data, set(article_ids))
     missing = [aid for aid in article_ids if aid not in docs]

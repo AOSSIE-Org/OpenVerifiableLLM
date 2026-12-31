@@ -116,7 +116,7 @@ prepared Wikipedia stream to the segments in the run's `chain.jsonl` (or verifie
 ```bash
 python simple/proof.py --data PREP --run RUN --article 12 > proof-12.json
 python simple/proof.py --data PREP --run RUN --article 12,39 --out proofs.json
-python simple/proof.py --verify proofs.json --run RUN
+python simple/proof.py --verify proofs.json --run RUN --no-timestamps  # offline, skips timestamp validation
 # anchor RUN/anchor.json: chain head MATCH (38 entries)
 # anchor timestamp freetsa: OK (Oct 20 14:38:43 2026 GMT)
 # anchor timestamp digicert: OK (Oct 20 14:38:43 2026 GMT)
