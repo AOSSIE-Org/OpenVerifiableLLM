@@ -166,6 +166,12 @@ class CheckLineTests(unittest.TestCase):
         }
         self.assertEqual(rec, expected)
 
+    def test_identifiers_reject_trailing_junk(self):
+        for value in ("934d681c99e5", "96dc282a"):
+            line = self.sample_line.replace(value, value + "zzzz")
+            parsed = check_line.parse_check_line(line)
+            self.assertFalse(check_line.validate_check(parsed, self.chain, self.anchor)[0])
+
     def test_missing_anchor_blocks_append(self):
         (self.run_dir / "anchor.json").unlink()
         cmd = [sys.executable, str(ROOT / "simple" / "check_line.py"),

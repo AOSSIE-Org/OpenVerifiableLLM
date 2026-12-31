@@ -19,6 +19,8 @@ import re
 import sys
 from pathlib import Path
 
+from filelock import FileLock
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ovl import read_chain
 
@@ -70,12 +72,12 @@ def parse_check_line(line: str) -> dict:
 
     # Section 4: final state <prefix>
     state_part = parts[4]
-    m_state = re.search(r"final state\s+([0-9a-fA-F]+)", state_part)
+    m_state = re.fullmatch(r"final state\s+([0-9a-fA-F]+)", state_part)
     final_state = m_state.group(1).lower() if m_state else ""
 
     # Section 5: release <commit>
     release_part = parts[5]
-    m_rel = re.search(r"release\s+([0-9a-fA-F]+)", release_part)
+    m_rel = re.fullmatch(r"release\s+([0-9a-fA-F]+)", release_part)
     release_commit = m_rel.group(1).lower() if m_rel else ""
 
     # Section 6: date (if present)
@@ -252,18 +254,20 @@ def main():
 
     if a.append and records:
         out_file = run / "reported-verifications.jsonl"
-        existing_keys = set()
-        if out_file.is_file():
-            for existing_line in out_file.read_text(encoding="utf-8").splitlines():
-                existing_line = existing_line.strip()
-                if existing_line:
-                    existing_keys.add(_dedup_key(json.loads(existing_line)))
-        to_append = [rec for rec in records if _dedup_key(rec) not in existing_keys]
-        skipped = batch_duplicates + (len(records) - len(to_append))
+        with FileLock(str(out_file) + ".lock"):
+            existing_keys = set()
+            if out_file.is_file():
+                for existing_line in out_file.read_text(encoding="utf-8").splitlines():
+                    existing_line = existing_line.strip()
+                    if existing_line:
+                        existing_keys.add(_dedup_key(json.loads(existing_line)))
+            to_append = [rec for rec in records if _dedup_key(rec) not in existing_keys]
+            skipped = batch_duplicates + (len(records) - len(to_append))
+            if to_append:
+                with out_file.open("a", encoding="utf-8") as f:
+                    for rec in to_append:
+                        f.write(json.dumps(rec, sort_keys=True) + "\n")
         if to_append:
-            with out_file.open("a", encoding="utf-8") as f:
-                for rec in to_append:
-                    f.write(json.dumps(rec, sort_keys=True) + "\n")
             print(f"Appended {len(to_append)} records to {out_file}", file=sys.stderr)
         if skipped:
             print(f"Skipped {skipped} duplicate check record(s)", file=sys.stderr)

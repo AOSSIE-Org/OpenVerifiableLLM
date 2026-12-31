@@ -83,7 +83,7 @@ GPU types run different low-level kernels and do not reproduce the bits.
 3. Open the pod's **Logs**, or run `tail /workspace/check.log`. The last lines look like:
 
    ```text
-   OVL check PASS: segment 8 MATCH | NVIDIA GeForce RTX 5090, 595.91.07 | torch 2.8.0+cu128 | final state 934d681c99e5 | release 96dc282a | 2026-10-21
+   OVL check PASS: segment 8 MATCH | anchor MATCH, timestamp OK | NVIDIA GeForce RTX 5090, 595.91.07 | torch 2.8.0+cu128 | final state 934d681c99e5 | release 96dc282a | 2026-10-21
    ```
 
 4. Post that line in the project Discord, then **terminate the pod**. It costs about US$1–1.50.
@@ -91,10 +91,15 @@ GPU types run different low-level kernels and do not reproduce the bits.
 To validate and ingest reported check lines against the release chain and anchor:
 
 ```bash
-python simple/check_line.py --run RUN --line "OVL check PASS: segment 8 MATCH | ..." --checker "community-checker-1"
+python simple/check_line.py --run RUN --file reports.txt --checker "community-checker-1"
 ```
 
-This checks that the reported segments, anchor and timestamp statuses, final-state prefix, release commit, and chain/anchor commitments agree, and with `--append` appends deduplicated unreviewed records marked `source: "reported_line"` and `replay_verified: false` to `reported-verifications.jsonl` (leaving published `verifications.jsonl` untouched until reviewed, since prefix checks alone do not establish segment replay).
+Save one complete report per line in `reports.txt`. The command checks the segment bounds, reported
+statuses, final-state prefix and chain against the anchor. It checks the release ID's hexadecimal
+format only. Confirm the actual release commit separately before accepting a report.
+
+Use `--append` to stage unique records in `reported-verifications.jsonl` with `source: "reported_line"`
+and `replay_verified: false`. Published checks stay in `verifications.jsonl`.
 
 The template runs [`simple/checker_pod.sh`](../simple/checker_pod.sh) at a fixed commit. It
 downloads the release's own code from Hugging Face at a pinned revision and runs
