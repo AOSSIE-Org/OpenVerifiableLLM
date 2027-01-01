@@ -14,6 +14,8 @@ set -euo pipefail
 
 WORK=${1:-ovl-check}
 RUN_PATH=${RUN_PATH:-release/simple-run}
+# The dataset commit to download. The exclusion fork was anchored later, at ede900b8 (docs/verify.md).
+REV=${REV:-96dc282a9803616c6b30bb31bfc3a0b91a7191e6}
 REPO=AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence
 CODE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 mkdir -p "$WORK"; WORK=$(cd "$WORK" && pwd)
@@ -72,12 +74,12 @@ sys.exit(bool(p.cafile and usable(p.cafile)) or
   export SSL_CERT_FILE=/etc/ssl/cert.pem
 fi
 
-echo "== Downloading $RUN_PATH (without checkpoints)"
-"$PY" - "$REPO" "$RUN_PATH" "$WORK" <<'PY'
+echo "== Downloading $RUN_PATH at $REV (without checkpoints)"
+"$PY" - "$REPO" "$RUN_PATH" "$WORK" "$REV" <<'PY'
 import sys
 from huggingface_hub import snapshot_download
-repo, path, out = sys.argv[1:]
-snapshot_download(repo, repo_type="dataset", revision="96dc282a9803616c6b30bb31bfc3a0b91a7191e6",
+repo, path, out, rev = sys.argv[1:]
+snapshot_download(repo, repo_type="dataset", revision=rev,
                   allow_patterns=[f"{path}/{name}" for name in (
                       "anchor.json", "anchor.digicert.tsr", "anchor.freetsa.tsr", "release-hashes.txt",
                       "base-model.pt", "conversation-model.pt", "chain.jsonl", "recipe.json")], local_dir=out)
