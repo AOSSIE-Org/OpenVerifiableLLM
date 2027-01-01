@@ -129,6 +129,18 @@ class CheckReleaseInstall(unittest.TestCase):
         self.assertIn("-m pip install -q torch", pip)
         self.assertIn(str(win_python), self.logged_calls())
 
+    def download_args(self, **extra):
+        """The arguments the download step got: repo, run path, work directory and revision."""
+        code, err, _ = self.run_script("Darwin", **extra)
+        self.assertEqual(code, 7, err)
+        return next(x for x in (self.dir / "log").read_text().splitlines() if x.startswith("- ")).split()[1:]
+
+    def test_download_revision_defaults_to_the_release_and_rev_overrides_it(self):
+        self.assertEqual(self.download_args()[3], "96dc282a9803616c6b30bb31bfc3a0b91a7191e6")
+        fork = "ede900b8c6999b493f811b54eaae394955a92280"
+        args = self.download_args(RUN_PATH="release/unlearning-3i-atlas", REV=fork)
+        self.assertEqual((args[1], args[3]), ("release/unlearning-3i-atlas", fork))
+
     def cert_file(self, **extra):
         """The SSL_CERT_FILE that the download step and everything after it gets."""
         code, err, _ = self.run_script("Darwin", **extra)
