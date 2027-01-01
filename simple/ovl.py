@@ -441,6 +441,8 @@ def read_chain(run):
             sys.exit(f"{path}: line {n} is not valid JSON ({err.msg}); the file is cut off or damaged")
         if not isinstance(entry, dict) or not {"index", "previous"} <= entry.keys():
             sys.exit(f"{path}: line {n} is not a chain entry: it must be a JSON object with index and previous")
+        if type(entry["index"]) is not int:
+            sys.exit(f"{path}: line {n} index must be an integer")
         chain.append(entry)
     if not chain:
         sys.exit(f"{path} has no chain entries")
@@ -469,10 +471,14 @@ def _atomic_torch_save(obj, path, tmp_name=None):
     _atomic_replace(path, lambda tmp: torch.save(obj, tmp), tmp_name=tmp_name)
 
 
+def recipe_digest():
+    """The digest entry 0 records for the RECIPE a run was trained with."""
+    return hashlib.sha256(json.dumps(RECIPE, sort_keys=True).encode()).hexdigest()
+
+
 def check_recipe_and_data(chain, data):
     """Stop unless this ovl.py's RECIPE and the prepared data are the ones entry 0 recorded."""
-    recipe = hashlib.sha256(json.dumps(RECIPE, sort_keys=True).encode()).hexdigest()
-    if chain[0].get("recipe") not in (None, recipe):
+    if chain[0].get("recipe") not in (None, recipe_digest()):
         sys.exit("this ovl.py's RECIPE differs from the one the chain was trained with; use ovl.py from the release's tag")
     stream_hashes = {}
     for phase in ("wikipedia", "conversation"):
@@ -568,7 +574,7 @@ def _run_train(a, out):
                  "time": time.time()}
         if kind == "initial":
             entry["environment"] = environment()
-            entry["recipe"] = hashlib.sha256(json.dumps(RECIPE, sort_keys=True).encode()).hexdigest()
+            entry["recipe"] = recipe_digest()
             entry["data"] = {p: hashlib.sha256((Path(a.data) / p / "stream.json").read_bytes()).hexdigest()
                              for p in ("wikipedia", "conversation")}
         # Every boundary checkpoint is kept: each one is the start of a verifiable segment.
@@ -710,14 +716,26 @@ def weights_verdict(chain, hit, ok):
     return "NOT in the chain"
 
 
-def load_weights(path):
-    """A released model as a state dict, from a .pt file or a .safetensors file (see export_safetensors.py)."""
+def load_weights(path, chain=None):
+    """A released model as a state dict, from a .pt file or a .safetensors file (see export_safetensors.py).
+    With the chain it is checked against, the model's tensors must also have the shapes this ovl.py's
+    RECIPE builds, when entry 0 records that RECIPE (as the release does)."""
     if str(path).endswith(".safetensors"):
         from safetensors.torch import load_file
-        return load_file(path)
-    sd = torch.load(path, map_location="cpu", weights_only=True)
-    if not isinstance(sd, dict) or not sd or not all(torch.is_tensor(v) for v in sd.values()):
-        sys.exit(f"{path} is not a model state dict")
+        sd = load_file(path)
+    else:
+        sd = torch.load(path, map_location="cpu", weights_only=True)
+        if not isinstance(sd, dict) or not sd or not all(torch.is_tensor(v) for v in sd.values()):
+            sys.exit(f"{path} is not a model state dict")
+    # model_digest hashes each tensor's name, dtype, element count and bytes, but not its shape, and the
+    # released digests can't change. A tensor reshaped to the same element count hashes the same, so check
+    # the shapes when the chain was trained with this RECIPE. Other tensor names already change the digest.
+    if chain is not None and chain[0].get("recipe") == recipe_digest():
+        with torch.device("meta"):
+            shapes = {k: v.shape for k, v in TinyGPT(**RECIPE["model"]).state_dict().items()}
+        for k, v in sd.items():
+            if k in shapes and v.shape != shapes[k]:
+                sys.exit(f"{path}: {k} has shape {tuple(v.shape)}, but the model's {k} is {tuple(shapes[k])}")
     return sd
 
 
@@ -734,6 +752,7 @@ def check_anchor_timestamps(anchor, data, out=None):
     file can't be swapped between the two checks."""
     if not stamp.system_ca():
         sys.exit("no system CA bundle found for the DigiCert timestamp; pass --no-timestamps to skip it")
+    digest = hashlib.sha256(data).hexdigest()
     stamped = {}
     with tempfile.TemporaryDirectory() as d:
         snapshot = Path(d) / "anchor.json"
@@ -750,8 +769,22 @@ def check_anchor_timestamps(anchor, data, out=None):
                 ok, when = stamp.verify_reply(tsr, name, ["-data", str(snapshot)], certs)
             except FileNotFoundError:
                 sys.exit("openssl not found; it is needed to check the anchor's timestamps")
+            except OSError as e:
+                sys.exit(f"could not run openssl ({e}); check OVL_OPENSSL")
             if not ok:
-                sys.exit(f"timestamp {tsr} does not verify for {anchor}: the anchor was changed after it was stamped")
+                # Only blame the anchor when the reply's imprint really differs from these bytes.
+                # Otherwise openssl failed for its own reason (e.g. LibreSSL cannot build the
+                # DigiCert chain on macOS); say so, and still fail closed.
+                imprint = stamp.reply_imprint(tsr)
+                if imprint is not None and imprint != digest:
+                    reason = "the anchor was changed after it was stamped"
+                else:
+                    detail = stamp.verify_failure_detail(tsr, name, ["-data", str(snapshot)], certs)
+                    reason = f"openssl could not verify the timestamp: {detail}"
+                    if imprint is not None and name == "digicert" and stamp.is_libressl():
+                        reason += ("; LibreSSL cannot verify this DigiCert chain, install openssl@3 "
+                                   "and set OVL_OPENSSL to its path")
+                sys.exit(f"timestamp {tsr} does not verify for {anchor}: {reason}")
             print(f"anchor timestamp {name}: OK ({when})", file=out or sys.stdout, flush=True)
             stamped[name] = when
     return stamped
@@ -812,6 +845,8 @@ def cmd_verify(a):
     run = Path(a.run)
     if (a.segment is not None or a.all or random_count > 0) and not a.data:
         _fail_missing_data(run)
+    if a.segment is not None and not a.segment:
+        sys.exit("--segment requires at least one segment index")
     if a.data and (a.all or a.segment or random_count):
         require_gpu("Recomputing a segment")
     if a.weights and not Path(a.weights).is_file():
@@ -831,7 +866,7 @@ def cmd_verify(a):
     if a.data and env and env != report["environment"]:
         print(f"WARNING: environment differs from training: {env} vs {report['environment']}", flush=True)
     if a.weights:
-        sd = load_weights(a.weights)
+        sd = load_weights(a.weights, chain)
         digest = model_digest(sd)  # hash once, not once per chain entry
         hit = [e["index"] for e in chain if e["model"] == digest]
         ok = released(chain, hit) is not None
@@ -858,6 +893,8 @@ def cmd_verify(a):
 
 
 def cmd_bench(a):
+    if a.seconds < 0:
+        sys.exit("--seconds must be non-negative")
     require_gpu("bench")
     model, opt = fresh()
     ctl, n, t0 = initial_control(), 0, None
@@ -867,7 +904,7 @@ def cmd_bench(a):
         if n == 50:
             if DEV == "cuda": torch.cuda.synchronize()
             t0 = time.time()
-        if t0 and time.time() - t0 >= a.seconds:
+        elif t0 and time.time() - t0 >= a.seconds:
             break
     if n < 51:
         sys.exit(f"stream ended after {n} updates; need at least 51 to time after 50 warm-up steps")
@@ -917,6 +954,11 @@ def cmd_chat(a):
         sys.exit("--temperature must be non-negative and finite")
     if a.tokens <= 0:
         sys.exit("--tokens must be positive")
+    if not -(1 << 63) <= a.seed <= (1 << 64) - 1:
+        sys.exit(
+            "--seed must be between "
+            "-9223372036854775808 and 18446744073709551615"
+        )
     run_dir = Path(a.run)
     tok_path = Path(a.tokenizer)
     if not tok_path.is_file():
@@ -983,14 +1025,27 @@ def main():
     anchored.add_argument("--anchor", help="the timestamped anchor to compare with (default: RUN/anchor.json)")
     anchored.add_argument("--no-anchor", action="store_true", help="only for a run that has no anchor yet")
     v.add_argument("--no-timestamps", action="store_true", help="skip the anchor's RFC 3161 timestamp check")
-    fk = s.add_parser("fork"); fk.add_argument("--run", required=True); fk.add_argument("--data", required=True)
-    fk.add_argument("--at", type=int, required=True); fk.add_argument("--exclude-page", nargs="+", required=True)
-    fk.add_argument("--out", required=True)
-    b = s.add_parser("bench"); b.add_argument("--data", required=True); b.add_argument("--seconds", type=int, default=600)
-    c = s.add_parser("chat"); c.add_argument("--run", required=True); c.add_argument("--tokenizer", required=True)
-    c.add_argument("prompt"); c.add_argument("--model", default="conversation", choices=["base", "conversation"])
-    c.add_argument("--tokens", type=int, default=200); c.add_argument("--temperature", type=float, default=0.8)
-    c.add_argument("--seed", type=int, default=0)
+    fk = s.add_parser("fork", help="fork a run at a boundary without excluded documents")
+    fk.add_argument("--run", required=True, help="the source run directory: chain.jsonl and checkpoints")
+    fk.add_argument("--data", required=True, help="the prepared data directory the run was trained on")
+    fk.add_argument("--at", type=int, required=True, help="the boundary index to fork from")
+    fk.add_argument("--exclude-page", nargs="+", required=True,
+                    help="Wikipedia page IDs to exclude from later training")
+    fk.add_argument("--out", required=True, help="new directory for the fork")
+    b = s.add_parser("bench", help="time training updates on this GPU")
+    b.add_argument("--data", required=True, help="the prepared data directory")
+    b.add_argument("--seconds", type=int, default=600,
+                   help="seconds to time after 50 warm-up updates (default: 600)")
+    c = s.add_parser("chat", help="generate a completion from a released model")
+    c.add_argument("--run", required=True, help="run directory with recipe.json and the *-model.pt files")
+    c.add_argument("--tokenizer", required=True, help="tokenizer JSON file (tokenizer.json)")
+    c.add_argument("prompt", help="prompt text to continue")
+    c.add_argument("--model", default="conversation", choices=["base", "conversation"],
+                   help="model to load (default: conversation)")
+    c.add_argument("--tokens", type=int, default=200, help="maximum new tokens to generate (default: 200)")
+    c.add_argument("--temperature", type=float, default=0.8,
+                   help="sampling temperature; 0 means greedy (default: 0.8)")
+    c.add_argument("--seed", type=int, default=0, help="random seed for sampling (default: 0)")
     a = p.parse_args()
     if a.cmd == "verify" and a.random is not None:
         if a.random < 0:

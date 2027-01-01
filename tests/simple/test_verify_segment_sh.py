@@ -34,9 +34,9 @@ def _write_stub(bin_dir, name, body):
 def _extract_python_blocks():
     text = VERIFY_SH.read_text(encoding="utf-8")
     blocks = re.findall(r'<<\'PY\'\r?\n(.*?)\r?\nPY', text, re.DOTALL)
-    if len(blocks) < 2:
-        raise AssertionError("expected two Python blocks in simple/verify_segment.sh")
-    return blocks[0], blocks[1]
+    if len(blocks) < 3:
+        raise AssertionError("expected three Python blocks in simple/verify_segment.sh")
+    return blocks[0], blocks[1], blocks[2]
 
 
 def _exec_block(code, argv):
@@ -54,7 +54,7 @@ def _exec_block(code, argv):
 
 class VerifySegmentScriptTests(unittest.TestCase):
     def setUp(self):
-        self.precheck, self.selector = _extract_python_blocks()
+        self.precheck, self.selector, self.checkpoints = _extract_python_blocks()
         self.tmp = tempfile.TemporaryDirectory()
         self.chain_path = Path(self.tmp.name) / "chain.jsonl"
 
@@ -96,6 +96,7 @@ class VerifySegmentScriptTests(unittest.TestCase):
         stub_bin = work / "bin"
         stub_bin.mkdir(exist_ok=True)
         _write_stub(stub_bin, "pip", "exit 0\n")
+        _write_stub(stub_bin, "apt-get", "exit 0\n")
         _write_stub(
             stub_bin,
             "aria2c",
@@ -214,6 +215,41 @@ exit 0
     def test_fetches_chain_before_prepared_data(self):
         text = VERIFY_SH.read_text(encoding="utf-8")
         self.assertLess(text.index('fetch "$RUN_PATH/chain.jsonl"'), text.index("$PREP_FILES"))
+
+    def test_fork_selector_picks_from_fork_point_on(self):
+        entries = [
+            {"index": i, "kind": "fork", "fork": {"from_entry": 30, "documents": []}}
+            if i == 31
+            else {"index": i, "kind": "progress"}
+            for i in range(39)
+        ]
+        self.chain_path.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+
+        rc, out = _exec_block(self.selector, [str(self.chain_path), "", "10"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.strip(), "30 31 32 33 34 35 36 37")
+
+    def test_fork_checkpoints_include_fork_entry_and_deduplicate(self):
+        entries = [
+            {"index": i, "kind": "fork", "fork": {"from_entry": 30, "documents": []}}
+            if i == 31
+            else {"index": i, "kind": "progress"}
+            for i in range(39)
+        ]
+        self.chain_path.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+        run = "release/unlearning-3i-atlas"
+
+        rc, out = _exec_block(self.checkpoints, [str(self.chain_path), run, "30"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.splitlines(), [f"{run}/ckpt-00030.pt", f"{run}/ckpt-00031.pt"])
+
+        rc, out = _exec_block(self.checkpoints, [str(self.chain_path), run, "32"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.splitlines(), [f"{run}/ckpt-00032.pt"])
+
+        rc, out = _exec_block(self.checkpoints, [str(self.chain_path), run, "30", "31"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.splitlines(), [f"{run}/ckpt-00030.pt", f"{run}/ckpt-00031.pt"])
 
     def test_shell_syntax_on_posix(self):
         bash, _ = _find_posix_bash()
