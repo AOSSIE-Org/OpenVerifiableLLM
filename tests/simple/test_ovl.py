@@ -91,6 +91,24 @@ class ChainLinkTests(unittest.TestCase):
         write_chain(self.run, self.chain)
         self.assertEqual(ovl.read_chain(self.run), self.chain)
 
+    def test_invalid_utf8_is_reported_with_its_line_number(self):
+        path = self.run / "chain.jsonl"
+
+        for line_number in (1, 2):
+            with self.subTest(line_number=line_number):
+                if line_number == 1:
+                    path.write_bytes(b"\xff\n")
+                else:
+                    write_chain(self.run, self.chain[:1])
+                    with path.open("ab") as f:
+                        f.write(b"\xff\n")
+
+                with self.assertRaisesRegex(
+                    SystemExit,
+                    rf"chain\.jsonl: line {line_number} is not valid UTF-8",
+                ):
+                    ovl.read_chain(self.run)
+
     def test_non_integer_indexes_are_reported_with_their_line_number(self):
         for bad in (0.0, False, True, "0"):
             with self.subTest(index=bad):

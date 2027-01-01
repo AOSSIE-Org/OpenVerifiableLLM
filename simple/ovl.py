@@ -433,23 +433,35 @@ def read_chain(run):
     path = Path(run) / "chain.jsonl"
     if not path.is_file():
         sys.exit(f"{path} not found")
+
     chain = []
-    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for n, raw_line in enumerate(path.read_bytes().splitlines(), 1):
+        try:
+            line = raw_line.decode("utf-8")
+        except UnicodeDecodeError:
+            sys.exit(f"{path}: line {n} is not valid UTF-8")
+
         try:
             entry = json.loads(line)
         except json.JSONDecodeError as err:
             sys.exit(f"{path}: line {n} is not valid JSON ({err.msg}); the file is cut off or damaged")
+
         if not isinstance(entry, dict) or not {"index", "previous"} <= entry.keys():
             sys.exit(f"{path}: line {n} is not a chain entry: it must be a JSON object with index and previous")
+
         if type(entry["index"]) is not int:
             sys.exit(f"{path}: line {n} index must be an integer")
+
         chain.append(entry)
+
     if not chain:
         sys.exit(f"{path} has no chain entries")
+
     for i, e in enumerate(chain):
         want = hashlib.sha256(json.dumps(chain[i - 1], sort_keys=True).encode()).hexdigest() if i else None
         if e["index"] != i or e["previous"] != want:
             sys.exit(f"chain link broken at entry {i}")
+
     return chain
 
 
