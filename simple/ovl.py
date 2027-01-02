@@ -30,6 +30,7 @@ os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 import argparse
+from collections import Counter
 import errno
 try:
     import fcntl
@@ -934,12 +935,14 @@ def cmd_verify(a):
         print(f"initialization: {'MATCH' if ok else 'MISMATCH'}", flush=True)
         report["checks"].append({"initialization": ok})
         own = range(first, n)  # the segments this folder has checkpoints for; all of them unless it is a fork
-        # A set, so a segment named twice (`--segment 7 7`) is replayed once and counted once.
-        # Drawn from own, so a fork never opens a segment it has no checkpoints for.
-        segments = set(own) if a.all else set(a.segment or [])
+        # One Counter pass gives both the unique indices and how often each was named, so a
+        # segment named twice (`--segment 7 7`) is replayed once and counted once. Everything
+        # here is drawn from own, so a fork never opens a segment it has no checkpoints for.
+        named = Counter(a.segment or [])
+        segments = set(own) if a.all else set(named)
         if not a.all:
-            for k in sorted(segments):
-                if (times := (a.segment or []).count(k)) > 1:
+            for k, times in sorted(named.items()):
+                if times > 1:
                     print(f"segment {k} given {times} times; checking it once", flush=True)
         if random_count:
             pool = [k for k in own if k not in segments]
