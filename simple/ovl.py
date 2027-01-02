@@ -779,13 +779,28 @@ def load_weights(path, chain=None):
     # model_digest hashes each tensor's name, dtype, element count and bytes, but not its shape, and the
     # released digests can't change. A tensor reshaped to the same element count hashes the same, so check
     # the shapes when the chain was trained with this RECIPE. Other tensor names already change the digest.
-    if chain is not None and chain[0].get("recipe") == recipe_digest():
+    if chain is not None:
+        skipped = shape_check_skipped(chain)
+        if skipped:
+            print(f"WARNING: {path}: tensor shapes not checked ({skipped}); only the digest is compared", flush=True)
+            return sd
         with torch.device("meta"):
             shapes = {k: v.shape for k, v in TinyGPT(**RECIPE["model"]).state_dict().items()}
         for k, v in sd.items():
             if k in shapes and v.shape != shapes[k]:
                 sys.exit(f"{path}: {k} has shape {tuple(v.shape)}, but the model's {k} is {tuple(shapes[k])}")
     return sd
+
+
+def shape_check_skipped(chain):
+    """Why load_weights can't check a weights file's shapes for this chain, or None when it can. The
+    shapes come from this ovl.py's RECIPE, so they are only known when entry 0 records that RECIPE."""
+    recorded = chain[0].get("recipe")
+    if recorded is None:
+        return "entry 0 records no recipe"
+    if recorded != recipe_digest():
+        return "entry 0 records a different recipe from this ovl.py's RECIPE"
+    return None
 
 
 def released(chain, hit):
@@ -937,7 +952,8 @@ def cmd_verify(a):
         ok = released(chain, hit) is not None
         print(f"weights {a.weights}: {weights_verdict(chain, hit, ok)}", flush=True)
         entry = released(chain, hit) if ok else hit[-1] if hit else None
-        report["checks"].append({"weights": str(a.weights), "chain_entry": entry, "match": ok})
+        report["checks"].append({"weights": str(a.weights), "chain_entry": entry, "match": ok,
+                                 "shapes_checked": shape_check_skipped(chain) is None})
     if a.data:
         model, opt = fresh()  # regenerate the seeded initialization
         ok = (chain[0].get("kind") == "initial" and chain[0].get("control") == initial_control()
