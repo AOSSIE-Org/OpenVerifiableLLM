@@ -491,6 +491,34 @@ def check_recipe_and_data(chain, data):
         sys.exit("prepared data differs from the data the chain trained on (the stream.json hashes in entry 0)")
 
 
+STREAM_FILES = ("documents.jsonl", "tokens.u16", "mask.u8")
+
+
+def check_stream_files(data, phases=("wikipedia", "conversation")):
+    """Stop unless each phase's documents, tokens and mask have the sha256 that its stream.json lists.
+
+    Entry 0 records only the stream.json hashes, so this is what ties the files a replay reads to the
+    chain. Without it, a run trained on other tokens replays to a MATCH from those tokens, while
+    stream.json still names the data it claims. All three files must be listed: a table with an entry
+    removed would skip that file."""
+    for phase in phases:
+        directory = Path(data) / phase
+        try:
+            files = json.loads((directory / "stream.json").read_text(encoding="utf-8"))["files"]
+            table = {f["path"]: f["sha256"] for f in files}
+        except (OSError, ValueError, KeyError, TypeError) as err:
+            sys.exit(f"prepared data: {phase}/stream.json has no valid files table ({err})")
+        for name in STREAM_FILES:
+            if name not in table:
+                sys.exit(f"prepared data: {phase}/stream.json does not list {name}")
+            path = directory / name
+            if not path.is_file():
+                sys.exit(f"prepared data: {path} not found")
+            with path.open("rb") as f:
+                if hashlib.file_digest(f, "sha256").hexdigest() != table[name]:
+                    sys.exit(f"prepared data: {phase}/{name} differs from the sha256 in {phase}/stream.json")
+
+
 def _verify_checkpoint(ckpt_path, entry, model, map_location=DEV):
     """Load and validate a boundary checkpoint against its chain entry."""
     try:
@@ -954,6 +982,9 @@ def cmd_verify(a):
         if random_count:
             pool = [k for k in own if k not in segments]
             segments = list(segments) + [pool.pop(secrets.randbelow(len(pool))) for _ in range(min(random_count, len(pool)))]
+        if segments:
+            print("hashing the prepared stream files against stream.json", flush=True)
+            check_stream_files(a.data)  # before any replay reads them
         for k in sorted(segments):
             report["checks"].append({"segment": [k, k + 1], "match": verify_segment(a.data, run, chain, k)})
     report["result"] = "PASS" if report["checks"] and all(c.get("match", c.get("initialization")) for c in report["checks"]) else "FAIL"

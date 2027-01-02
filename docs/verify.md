@@ -92,8 +92,10 @@ the chain was trained with, then regenerates the seeded starting weights on the 
 them with entry 0. That reproduces entry 0 on Linux x86-64 with torch's AVX2 CPU path. On Windows,
 Apple Silicon or an x86-64 CPU without AVX2 it prints `initialization: MISMATCH` and the result is
 FAIL, even for an unchanged release (see the table in [how-it-works.md](how-it-works.md#results)). The
-prepared-data check compares each phase's `stream.json` hash with entry 0. It does not hash the
-token files; a changed token file is caught when a segment is recomputed.
+prepared-data check compares each phase's `stream.json` hash with entry 0. Before a segment is
+recomputed, `verify` also hashes each phase's `documents.jsonl`, `tokens.u16` and `mask.u8` against
+the sha256 that `stream.json` lists, and stops on a difference. The released Wikipedia files are
+22.6 GB, so this reads them once more. Without a segment, the token files are not read and not hashed.
 
 This is a **consistency check**. It shows that the release matches its timestamped record. It
 recomputes no training, and the record comes from the publisher.
