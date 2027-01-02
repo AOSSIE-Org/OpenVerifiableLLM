@@ -61,6 +61,29 @@ instead of a base; the recorded control and state digests must still match exact
 control-document pool. Invalid counts fail before model loading; evaluation never
 silently reduces the requested sample size.
 
+`--control-scope post-fork` (the default) preserves the historical control pool: retained
+documents wholly between the fork cursor and the smaller of the two base cursors, with
+3,000–15,000 targets. `--control-scope same-segment` additionally restricts controls to the
+original Wikipedia segment containing the removed document. Original segments use adjacent
+committed Wikipedia cursors as half-open target intervals `[start, end)`; fork boundaries can
+shift after exclusions and are not used. A document ending exactly at a boundary belongs to
+the preceding segment, and one starting there belongs to the following segment.
+
+Same-segment scope supports exactly one removed document wholly contained in one original
+segment. It rejects spanning or multiple removed documents (including multiple documents in
+one segment), ambiguous segment membership, and duplicate identities among the removed and
+eligible control documents. Controls spanning a boundary are ineligible. Insufficient pools
+fail without broadening the scope or reducing the requested count. Post-fork scope retains
+its existing support for spanning and multiple removals. Both scopes preserve index order
+and sample with `random.Random(1234)`; the JSON `control_scope` field identifies the policy.
+
+Document loss remains a mean over that document's targets, and controls remain equally
+weighted document means. A control-adjusted change compares the removed document's
+fork-minus-original loss with the mean paired change for controls. Different control pools
+can change this comparison; segment matching alone establishes neither statistical
+superiority nor successful knowledge removal. These options do not establish any impact
+on the published 3I/ATLAS result.
+
 `loo_eval.py` also checks provenance before evaluating: it reads both the original and fork chains,
 verifies the recipe and prepared-data hashes, hashes `wikipedia/documents.jsonl`, `tokens.u16` and
 `mask.u8` against the table in `wikipedia/stream.json`, proves that the fork extends the original chain

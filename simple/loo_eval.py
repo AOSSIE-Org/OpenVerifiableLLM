@@ -1,7 +1,7 @@
 """Leave-one-out comparison of an original run and a fork that removed Wikipedia documents.
 
 Loss on the removed documents' own text (every window, exactly as training would see it) versus
-control documents from the same segment that both models trained on, the weight distance, and
+control documents from the shared post-fork interval (or one original segment), the weight distance, and
 greedy completions for a few prompts. Prints one JSON object.
     python simple/loo_eval.py --data PREP --original RUN --fork FORK [--prompt "3I/ATLAS is"] [--chat-prompt "What is 3I/ATLAS?"]
 """
@@ -238,6 +238,8 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--data", required=True); p.add_argument("--original", required=True); p.add_argument("--fork", required=True)
     p.add_argument("--controls", type=int, default=50)
+    p.add_argument("--control-scope", choices=("post-fork", "same-segment"), default="post-fork",
+                   help="control pool: shared post-fork interval (default), or one removed document's original segment")
     p.add_argument("--prompt", nargs="*", default=["3I/ATLAS is", "The interstellar comet 3I/ATLAS",
                                                    "Oumuamua was the first interstellar object"])
     p.add_argument("--chat-prompt", default="What is 3I/ATLAS?",
@@ -279,6 +281,25 @@ def main():
     if unmatched:
         fail("fork", f"fork entry {fork_index} excludes a range at {unmatched[0]}, "
                      "but no document in wikipedia/documents.jsonl starts there")
+    if a.control_scope == "same-segment":
+        if len(gone) != 1:
+            p.error("--control-scope same-segment requires exactly one removed document")
+        start, end = gone[0]["target_start"], gone[0]["target_start"] + gone[0]["targets"]
+        segments = []
+        for i, (left, right) in enumerate(zip(original_chain, original_chain[1:], strict=False)):
+            left, right = left["control"], right["control"]
+            if left.get("phase") != "wikipedia" or right.get("phase") != "wikipedia":
+                continue
+            check_control("original", i, left)
+            check_control("original", i + 1, right)
+            if left["cursor"] <= start < end <= right["cursor"]:
+                segments.append((left["cursor"], right["cursor"]))
+        if len(segments) != 1:
+            p.error("--control-scope same-segment requires the removed document to lie entirely within one original Wikipedia segment")
+        lo, hi = segments[0]
+        pool = [d for d in pool if lo <= d["target_start"] and d["target_start"] + d["targets"] <= hi]
+        if len({canonical(d["identity"]) for d in gone + pool}) != len(gone) + len(pool):
+            p.error("--control-scope same-segment requires unique document identities")
     if a.controls > len(pool):
         p.error(f"--controls requested {a.controls}, but only {len(pool)} eligible control documents are available")
     controls = random.Random(1234).sample(pool, a.controls)
@@ -293,7 +314,8 @@ def main():
             if not finals:
                 fail(label, f"{conversation} exists but the chain has no final entry")
             conversation_states[label] = verified_state(conversation, finals[-1], label, "final")
-    result = {"removed_documents": [d["identity"] for d in gone], "control_documents": len(controls)}
+    result = {"removed_documents": [d["identity"] for d in gone], "control_documents": len(controls),
+              "control_scope": a.control_scope}
     result["provenance"] = {
         "checked": ["original and fork chain.jsonl links",
                     "recipe digest in entry 0 of both chains",
