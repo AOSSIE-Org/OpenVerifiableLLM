@@ -140,3 +140,42 @@ def test_legacy_fork_transition_still_replays(training, monkeypatch, at, pages):
         else:
             transition[field] = "0" * 64
         assert not ovl.verify_segment(prep, fork, damaged, fork_index)
+
+def test_empty_suffix_fork_clears_optimizer_after_base(training, monkeypatch):
+    prep, fork = make_fork(training, 1, ["2"])
+    fork_entry = ovl.read_chain(fork)[-1]
+    real_run = ovl.run_phases
+    observed = {}
+
+    def track_boundaries(data, model, opt, on_boundary, *args, **kwargs):
+        observed["old_opt"] = opt
+        assert len(opt.state) > 0
+
+        def boundary(kind, ctl, current_opt):
+            if kind == "base":
+                assert current_opt is opt
+                assert len(current_opt.state) > 0
+                observed["base_state"] = ovl.state_digest(model, current_opt)
+            elif kind == "transition":
+                assert not opt.state
+                assert not current_opt.state
+                observed["transition"] = True
+            return on_boundary(kind, ctl, current_opt)
+
+        return real_run(data, model, opt, boundary, *args, **kwargs)
+
+    monkeypatch.setattr(ovl, "run_phases", track_boundaries)
+    ovl.cmd_train(argparse.Namespace(data=str(prep), out=str(fork)))
+
+    chain = ovl.read_chain(fork)
+    base = next(e for e in chain if e["kind"] == "base")
+    assert base["state"] == fork_entry["state"] == observed["base_state"]
+    assert base["control"] == fork_entry["control"]
+    assert base["model"] == fork_entry["model"]
+    assert observed["transition"]
+    assert not observed["old_opt"].state
+
+    checkpoint = torch.load(
+        fork / f"ckpt-{base['index']:05d}.pt", weights_only=True
+    )
+    assert checkpoint["opt"]["state"]
