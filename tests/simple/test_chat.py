@@ -144,6 +144,7 @@ class ChatCommandTests(unittest.TestCase):
             ({k: v for k, v in base_cfg.items() if k != "vocab_size"} | {"num_heads": 2}, "invalid vocab_size"),
             ({**base_cfg, "num_heads": 2, "num_layers": 0}, "invalid num_layers"),
             ({**base_cfg, "num_heads": 2, "dropout": 1.0}, "invalid dropout"),
+            ({**base_cfg, "num_heads": 2, "dropout": 10**400}, "invalid dropout"),
         ):
             recipe_path.write_text(json.dumps({"model": bad_model}), encoding="utf-8")
             with self.assertRaises(SystemExit) as cm:

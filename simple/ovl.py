@@ -941,7 +941,7 @@ def _chat_config(run_dir):
     num_heads = _positive_int(model_cfg.get("num_heads", 6), "num_heads", recipe_file)
     _positive_int(model_cfg.get("num_layers", 6), "num_layers", recipe_file)
     dropout = model_cfg.get("dropout", 0.1)
-    if isinstance(dropout, bool) or not isinstance(dropout, (int, float)) or not math.isfinite(dropout) or not 0 <= dropout < 1:
+    if isinstance(dropout, bool) or not isinstance(dropout, (int, float)) or not 0 <= dropout < 1 or not math.isfinite(dropout):
         sys.exit(f"{recipe_file} has an invalid dropout: {dropout}")
     if embed_dim % num_heads != 0:
         sys.exit(
