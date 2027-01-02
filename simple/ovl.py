@@ -435,7 +435,11 @@ def read_chain(run):
     if not path.is_file():
         sys.exit(f"{path} not found")
     chain = []
-    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for n, raw_line in enumerate(path.read_bytes().splitlines(), 1):
+        try:
+            line = raw_line.decode("utf-8")
+        except UnicodeDecodeError:
+            sys.exit(f"{path}: line {n} is not valid UTF-8")
         try:
             entry = json.loads(line)
         except json.JSONDecodeError as err:
@@ -636,7 +640,7 @@ def cmd_fork(a):
         sys.exit("not every requested page is in the Wikipedia stream")
     out.mkdir(parents=True, exist_ok=False)
     (out / "recipe.json").write_bytes((src / "recipe.json").read_bytes())
-    lines = (src / "chain.jsonl").read_text(encoding="utf-8").splitlines()[:k + 1]
+    lines = (src / "chain.jsonl").read_text(encoding="utf-8").split("\n")[:k + 1]
     torch.save(ck, out / f"ckpt-{k:05d}.pt")
     ctl = {**start, "exclude": {"wikipedia": sorted(ranges)}}
     torch.save({**ck, "control": ctl}, out / f"ckpt-{k + 1:05d}.pt")
