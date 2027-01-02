@@ -1004,6 +1004,33 @@ class ForkBoundaryTests(unittest.TestCase):
         self.assertEqual(stamp_entry.call_args.args[1]["index"], 2)
         self.assertFalse((Path(args.out) / "timestamps").exists())
 
+    def test_missing_exclude_page_lists_missing_ids_before_creating_output(self):
+        a = self.args(0)
+        a.exclude_page = ["42", "999", "100"]
+        with self.assertRaisesRegex(SystemExit, r"missing 100, 999"):
+            ovl.cmd_fork(a)
+        self.assertFalse(Path(a.out).exists())
+
+        # Duplicate rows for page 42 give len(docs) == len(pages) == 2 while 100 is still missing.
+        doc = {"identity": ["wikipedia", "42"], "target_start": 10, "targets": 3}
+        index = self.data / "wikipedia" / "documents.jsonl"
+        index.write_text(json.dumps(doc) + "\n" + json.dumps(doc) + "\n")
+        manifest = self.data / "wikipedia" / "stream.json"
+        manifest.write_text(json.dumps({"files": [{"path": "documents.jsonl",
+            "sha256": hashlib.sha256(index.read_bytes()).hexdigest()}]}))
+        self.chain[0]["data"]["wikipedia"] = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        self.chain[1]["previous"] = link(self.chain[0])
+        write_chain(self.run, self.chain)
+        a.exclude_page = ["42", "100"]
+        with self.assertRaisesRegex(SystemExit, r"missing 100$"):
+            ovl.cmd_fork(a)
+        self.assertFalse(Path(a.out).exists())
+
+        a.exclude_page = ["42"]
+        with self.assertRaisesRegex(SystemExit, r"duplicate.*42"):
+            ovl.cmd_fork(a)
+        self.assertFalse(Path(a.out).exists())
+
 class ForkExclusionVerificationTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

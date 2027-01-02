@@ -651,8 +651,13 @@ def cmd_fork(a):
     for identity, (target_start, _) in zip(docs, ranges):
         if target_start < start["cursor"]:
             sys.exit(f"page {identity[1]} was already trained before boundary {k}")
+    missing = sorted(pages - {str(d[1]) for d in docs})
+    if missing:
+        sys.exit(f"not every requested page is in the Wikipedia stream: missing {', '.join(missing)}")
     if len(docs) != len(pages):
-        sys.exit("not every requested page is in the Wikipedia stream")
+        seen = set()
+        duplicates = sorted({str(d[1]) for d in docs if str(d[1]) in seen or seen.add(str(d[1]))})
+        sys.exit(f"duplicate Wikipedia document index rows for page {', '.join(duplicates)}")
     try:
         out.mkdir(parents=True, exist_ok=False)
     except FileExistsError:
