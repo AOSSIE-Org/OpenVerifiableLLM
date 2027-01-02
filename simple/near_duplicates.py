@@ -831,16 +831,14 @@ def main():
 
     target_articles = sorted({w["page_id"] for w in target_results})
     control_articles = sorted({w["page_id"] for w in control_results})
-    evaluated_control_keys = {
-        (w["window_start"], w["window_len"]) for w in control_results
-    }
     control_counts_by_entity = {}
     for c_entity, c_wins in control_by_entity_windows.items():
-        kept = [
-            w
-            for w in c_wins
-            if (w["window_start"], w["window_len"]) in evaluated_control_keys
-        ]
+        # Another control in the same window can be scored even if this one is masked.
+        kept = []
+        for w in c_wins:
+            offset = w["window_start"]
+            if any(mask_stream[offset + s : offset + e].any() for s, e in w["mention_spans"]):
+                kept.append(w)
         control_counts_by_entity[c_entity] = {
             "windows": len(kept),
             "documents": len({w["page_id"] for w in kept}),

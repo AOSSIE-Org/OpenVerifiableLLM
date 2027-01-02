@@ -803,6 +803,31 @@ class NearDuplicatesCliTests(unittest.TestCase):
         self.assertEqual(report["near_duplicate_mentions_found"], 0)
         self.assertEqual(report["statistics"], {"error": "no target deltas"})
 
+    def test_shared_control_window_counts_only_scored_entities(self):
+        tokens = np.fromfile(self.wiki_dir / "tokens.u16", dtype=np.uint16)
+        tokens[37] = 3 + OFFSET  # "comet" shares a window with Borisov at 35.
+        tokens.tofile(self.wiki_dir / "tokens.u16")
+        mask = np.ones(50, dtype=np.uint8)
+        mask[37] = 0
+        mask.tofile(self.wiki_dir / "mask.u8")
+        path = self.wiki_dir / "documents.jsonl"
+        docs = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        docs[2]["targets"] = 19
+        path.write_text("".join(json.dumps(d) + "\n" for d in docs), encoding="utf-8")
+
+        args = ["near_duplicates.py", "--data", str(self.data_dir),
+                "--original", str(self.orig_dir), "--fork", str(self.fork_dir),
+                "--control-entities", "comet", "2I/Borisov"]
+        buf = io.StringIO()
+        with patch("sys.argv", args), patch("sys.stdout", buf):
+            nd.main()
+        report = json.loads(buf.getvalue())
+        self.assertEqual(report["statistics"]["n_control_windows"], 1)
+        self.assertEqual(report["control_counts_by_entity"], {
+            "comet": {"windows": 0, "documents": 0},
+            "2I/Borisov": {"windows": 1, "documents": 1},
+        })
+
     def test_filter_omits_empty_window_and_counts_partial_tail(self):
         for directory in (self.orig_dir, self.fork_dir):
             path = directory / "recipe.json"
