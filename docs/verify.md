@@ -131,8 +131,23 @@ SEGMENTS="7 8" bash simple/verify_segment.sh   # chosen segments
 ```
 
 The script downloads the prepared data (hash-checked), the record and only the checkpoints it
-needs. It prints `segment k->k+1: MATCH` or `MISMATCH` for each segment, and appends the local
+needs. It prints `segment k->k+1: MATCH` or `MISMATCH` for each segment. At `v1.1.0` and in the
+release bundle, `verify` appends to `verifications.jsonl`. The verifier on `main` appends the local
 result to `local-verifications.jsonl` (the published `verifications.jsonl` stays untouched).
+
+The full path on `main` is `$WORK/hf/$RUN_PATH/local-verifications.jsonl`. The default directory
+is `/workspace/hf/release/simple-run` for each revision. Set `WORK` (default `/workspace`) to
+change the workspace or `RUN_PATH` (default `release/simple-run`) to select another published run.
+
+**Interrupted checks.** `verify` writes one report after all requested segments finish. If you stop
+`SEGMENTS="7 8"` during segment 8, the command leaves no new report, even if segment 7 printed
+`MATCH`. Repeating the command replays both segments.
+
+To keep a separate report for each segment, run `SEGMENTS=7 bash simple/verify_segment.sh` and
+then `SEGMENTS=8 bash simple/verify_segment.sh` in the same workspace. Check each command's exit
+status (zero means success). If the second check is interrupted, rerun just that command. It
+restarts segment 8 from its checkpoint. With `SEGMENTS` unset, repeating `K=3` draws a new sample
+that may include the same segments.
 
 ## 4. Map an article to chain segments
 
