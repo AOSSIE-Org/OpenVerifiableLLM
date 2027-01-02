@@ -26,6 +26,13 @@ PY
 source simple/fetch.sh
 # Hash-pinned on top of the image (which has torch and numpy): see requirements/pod.in.
 pip install --break-system-packages -q --require-hashes -r requirements/pod.lock
+# Stop before the large downloads if this machine cannot recompute a segment.
+python - <<'GPU'
+import sys
+sys.path.insert(0, "simple")
+from ovl import require_gpu
+require_gpu("Recomputing a segment")
+GPU
 fetch "$RUN_PATH/chain.jsonl"
 RUN=$WORK/hf/$RUN_PATH
 PICK=$(python - "$RUN/chain.jsonl" "${SEGMENTS:-}" "${K:-1}" <<'PY'

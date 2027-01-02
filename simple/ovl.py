@@ -30,6 +30,7 @@ os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 import argparse
+from collections import Counter
 import errno
 try:
     import fcntl
@@ -102,13 +103,13 @@ def cpu_threads():
     whole container throttled and starves the GPU. Only integer/indexing work and byte
     copies run on the CPU after init, so this never changes a computed bit."""
     if os.environ.get("OVL_THREADS"):
-        return int(os.environ["OVL_THREADS"])
+        return max(1, int(os.environ["OVL_THREADS"]))
     n = os.cpu_count() or 1
     try:
-        quota, period = open("/sys/fs/cgroup/cpu.max").read().split()
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
         if quota != "max":
             n = min(n, int(int(quota) / int(period)))
-    except (OSError, ValueError):
+    except (OSError, ValueError, ZeroDivisionError):
         pass
     return max(1, min(n, 4))
 
@@ -767,13 +768,28 @@ def load_weights(path, chain=None):
     # model_digest hashes each tensor's name, dtype, element count and bytes, but not its shape, and the
     # released digests can't change. A tensor reshaped to the same element count hashes the same, so check
     # the shapes when the chain was trained with this RECIPE. Other tensor names already change the digest.
-    if chain is not None and chain[0].get("recipe") == recipe_digest():
+    if chain is not None:
+        skipped = shape_check_skipped(chain)
+        if skipped:
+            print(f"WARNING: {path}: tensor shapes not checked ({skipped}); only the digest is compared", flush=True)
+            return sd
         with torch.device("meta"):
             shapes = {k: v.shape for k, v in TinyGPT(**RECIPE["model"]).state_dict().items()}
         for k, v in sd.items():
             if k in shapes and v.shape != shapes[k]:
                 sys.exit(f"{path}: {k} has shape {tuple(v.shape)}, but the model's {k} is {tuple(shapes[k])}")
     return sd
+
+
+def shape_check_skipped(chain):
+    """Why load_weights can't check a weights file's shapes for this chain, or None when it can. The
+    shapes come from this ovl.py's RECIPE, so they are only known when entry 0 records that RECIPE."""
+    recorded = chain[0].get("recipe")
+    if recorded is None:
+        return "entry 0 records no recipe"
+    if recorded != recipe_digest():
+        return "entry 0 records a different recipe from this ovl.py's RECIPE"
+    return None
 
 
 def released(chain, hit):
@@ -925,7 +941,8 @@ def cmd_verify(a):
         ok = released(chain, hit) is not None
         print(f"weights {a.weights}: {weights_verdict(chain, hit, ok)}", flush=True)
         entry = released(chain, hit) if ok else hit[-1] if hit else None
-        report["checks"].append({"weights": str(a.weights), "chain_entry": entry, "match": ok})
+        report["checks"].append({"weights": str(a.weights), "chain_entry": entry, "match": ok,
+                                 "shapes_checked": shape_check_skipped(chain) is None})
     if a.data:
         model, opt = fresh()  # regenerate the seeded initialization
         ok = (chain[0].get("kind") == "initial" and chain[0].get("control") == initial_control()
@@ -934,10 +951,18 @@ def cmd_verify(a):
         print(f"initialization: {'MATCH' if ok else 'MISMATCH'}", flush=True)
         report["checks"].append({"initialization": ok})
         own = range(first, n)  # the segments this folder has checkpoints for; all of them unless it is a fork
-        segments = own if a.all else list(a.segment or [])
+        # One Counter pass gives both the unique indices and how often each was named, so a
+        # segment named twice (`--segment 7 7`) is replayed once and counted once. Everything
+        # here is drawn from own, so a fork never opens a segment it has no checkpoints for.
+        named = Counter(a.segment or [])
+        segments = set(own) if a.all else set(named)
+        if not a.all:
+            for k, times in sorted(named.items()):
+                if times > 1:
+                    print(f"segment {k} given {times} times; checking it once", flush=True)
         if random_count:
             pool = [k for k in own if k not in segments]
-            segments = list(segments) + [pool.pop(secrets.randbelow(len(pool))) for _ in range(min(random_count, len(pool)))]
+            segments |= {pool.pop(secrets.randbelow(len(pool))) for _ in range(min(random_count, len(pool)))}
         for k in sorted(segments):
             report["checks"].append({"segment": [k, k + 1], "match": verify_segment(a.data, run, chain, k)})
     report["result"] = "PASS" if report["checks"] and all(c.get("match", c.get("initialization")) for c in report["checks"]) else "FAIL"

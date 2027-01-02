@@ -16,6 +16,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECKER_POD = ROOT / "simple" / "checker_pod.sh"
+HWMAP_CHECK = ROOT / "simple" / "hwmap_check.sh"
+POD_LOCK = ROOT / "requirements" / "pod.lock"
 
 
 def _find_posix_bash():
@@ -102,7 +104,8 @@ class CheckerPodTests(unittest.TestCase):
             exec(compile(self.before_script, str(CHECKER_POD), "exec"), ns)
         return tuple(int(x) for x in buf.getvalue().split())
 
-    def _exec_report(self, verify_rc, before_local, before_verif, digi_ok=True, free_ok=True, free_fetch_ok=True):
+    def _exec_report(self, verify_rc, before_local, before_verif, digi_ok=True, free_ok=True, free_fetch_ok=True,
+                     failed_exit_prints_ok=False):
         argv = [
             "checker_pod.py",
             str(self.run_dir),
@@ -125,7 +128,8 @@ class CheckerPodTests(unittest.TestCase):
             tsr = cmd[cmd.index("-in") + 1]
             ok = digi_ok if tsr.endswith("anchor.digicert.tsr") else free_ok
             return subprocess.CompletedProcess(
-                cmd, 0 if ok else 1, stdout="Verification: OK\n" if ok else "Verification: FAILED\n", stderr=""
+                cmd, 0 if ok else 1,
+                stdout="Verification: OK\n" if ok or failed_exit_prints_ok else "Verification: FAILED\n", stderr=""
             )
 
         def fake_urlopen(url, timeout=30):
@@ -182,6 +186,18 @@ class CheckerPodTests(unittest.TestCase):
         code2, out2 = self._exec_report(verify_rc=0, before_local=0, before_verif=0, digi_ok=True, free_fetch_ok=False)
         self.assertEqual(code2, 1)
         self.assertIn("OVL check FAIL:", out2)
+
+    def test_openssl_nonzero_exit_fails_even_with_the_ok_line(self):
+        (self.run_dir / "local-verifications.jsonl").write_text(
+            json.dumps(self.pass_record) + "\n", encoding="utf-8"
+        )
+        for failing in ("digi_ok", "free_ok"):
+            with self.subTest(failing):
+                code, out = self._exec_report(verify_rc=0, before_local=0, before_verif=0,
+                                              failed_exit_prints_ok=True, **{failing: False})
+                self.assertEqual(code, 1)
+                self.assertIn("timestamp FAILED", out)
+                self.assertIn("OVL check FAIL:", out)
 
     def test_pass_when_fresh_record_and_both_timestamps_ok(self):
         (self.run_dir / "local-verifications.jsonl").write_text(
@@ -385,12 +401,40 @@ exec "$REAL_PYTHON" "$@"
         self.assertNotIn("segment 0", res.stdout)
         self.assertNotIn("OVL check PASS", res.stdout)
 
+    def test_pod_lock_url_pinned_and_hash_matches(self):
+        expected_sha = hashlib.sha256(POD_LOCK.read_bytes()).hexdigest()
+        expected_url = (
+            "https://raw.githubusercontent.com/AOSSIE-Org/OpenVerifiableLLM/"
+            "$POD_LOCK_COMMIT/requirements/pod.lock"
+        )
+        seen = {}
+        for script in (CHECKER_POD, HWMAP_CHECK):
+            text = script.read_text(encoding="utf-8")
+            m_commit = re.search(r"^POD_LOCK_COMMIT=([0-9a-f]{40})$", text, re.MULTILINE)
+            self.assertIsNotNone(m_commit, f"{script.name} must pin POD_LOCK_COMMIT to a 40-hex commit SHA")
+            m_sha = re.search(r"^POD_LOCK_SHA256=([0-9a-f]{64})$", text, re.MULTILINE)
+            self.assertIsNotNone(m_sha, f"{script.name} must define POD_LOCK_SHA256")
+            self.assertEqual(
+                m_sha.group(1),
+                expected_sha,
+                f"{script.name} POD_LOCK_SHA256 out of sync with requirements/pod.lock",
+            )
+            curl_urls = re.findall(r'^curl\b.*-o\s+pod\.lock\s+"?(\S+?)"?\s*$', text, re.MULTILINE)
+            self.assertEqual(
+                curl_urls,
+                [expected_url],
+                f"{script.name} must fetch pod.lock from $POD_LOCK_COMMIT",
+            )
+            seen[script.name] = (m_commit.group(1), m_sha.group(1))
+        self.assertEqual(seen[CHECKER_POD.name], seen[HWMAP_CHECK.name])
+
     def test_shell_syntax_on_posix(self):
         bash, _ = _find_posix_bash()
         if not bash:
             self.skipTest("POSIX bash required")
-        res = subprocess.run([bash, "-n", str(CHECKER_POD)], capture_output=True, text=True)
-        self.assertEqual(res.returncode, 0, res.stderr)
+        for script in (CHECKER_POD, HWMAP_CHECK):
+            res = subprocess.run([bash, "-n", str(script)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, f"{script.name}: {res.stderr}")
 
 
 if __name__ == "__main__":

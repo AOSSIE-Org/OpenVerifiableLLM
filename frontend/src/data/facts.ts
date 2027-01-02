@@ -163,3 +163,8 @@ export function summarize(evidence: EvidenceData): Facts {
     ).length,
   };
 }
+
+/** True when independent checks do not yet match across all segments. */
+export const needsIndependentCaveat = (
+  facts: Pick<Facts, 'independentChecked' | 'segments' | 'independentMismatched'>,
+): boolean => facts.independentChecked < facts.segments || facts.independentMismatched > 0;

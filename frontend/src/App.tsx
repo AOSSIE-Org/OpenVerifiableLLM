@@ -43,9 +43,21 @@ export const App: React.FC<AppProps> = ({ initialData }) => {
         }
         return;
       }
-      // Evidence that arrives but fails validation still replaces the page with the error.
+      let body: string;
       try {
-        const evidence = validateEvidence(await res.json());
+        body = await res.text();
+      } catch (err) {
+        // An interrupted body says nothing about the evidence. Keep the prerendered report,
+        // just as for a failed fetch, when its embedded snapshot passed validation.
+        if (active && !initialData) {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+        return;
+      }
+
+      // A complete body that is invalid still replaces the page with the error.
+      try {
+        const evidence = validateEvidence(JSON.parse(body));
         const facts = summarize(evidence);
         if (active) {
           setLoaded({ evidence, facts });
