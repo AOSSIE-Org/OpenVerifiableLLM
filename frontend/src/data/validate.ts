@@ -20,10 +20,28 @@ export class SnapshotError extends Error {
 // A well-formed snapshot from before the current schema, such as a cached evidence.json from the
 // previous release. It is not malformed, just older than the page.
 export class OlderSnapshotError extends SnapshotError {
-  constructor(version: number) {
+  readonly version: number;
+  // The validated response, so the page can compare it with the snapshot it already shows
+  readonly snapshot: Record<string, unknown>;
+
+  constructor(version: number, snapshot: Record<string, unknown>) {
     super(`The evidence snapshot uses schema ${version}; this page needs schema ${SCHEMA_VERSION}. Reload to fetch the current snapshot.`);
     this.name = 'OlderSnapshotError';
+    this.version = version;
+    this.snapshot = snapshot;
   }
+}
+
+// True if an earlier snapshot says exactly what the current one does, apart from the schema
+// version and release.ggufAsset (which the earlier schema didn't have). Only then may the page
+// keep showing the current snapshot without saying anything; any other difference is a conflict.
+export function agreesWithEarlierSnapshot(earlier: Record<string, unknown>, current: EvidenceData): boolean {
+  const comparable = (snapshot: unknown) => {
+    const { schemaVersion: _version, release, ...rest } = snapshot as Record<string, unknown>;
+    const { ggufAsset: _gguf, ...releaseRest } = (isFields(release) ? release : {}) as Record<string, unknown>;
+    return { ...rest, release: releaseRest };
+  };
+  return sameJson(comparable(earlier), comparable(current));
 }
 
 function assert(condition: boolean, message: string): asserts condition {
@@ -226,7 +244,8 @@ function validateHashes(root: Fields, chainLength: number, version: number): Fie
   }
   // release.ggufAsset itself is checked in validateSnapshot, before this runs
   const release = fields(root.release, 'release');
-  const offered = version >= 5 ? [release.ggufAsset as string, ...DOWNLOADED_FILES] : DOWNLOADED_FILES;
+  const gguf = version >= 5 ? (release.ggufAsset as string) : PREVIOUS_GGUF_ASSET;
+  const offered = [gguf, ...DOWNLOADED_FILES];
   for (const file of offered) {
     assert(isHash(root.releaseHashes[file]), `releaseHashes has no hash for ${file}`);
   }
@@ -347,6 +366,8 @@ function validateExclusion(root: Fields, chain: Fields[]): void {
 // The schema before release.ggufAsset became required. A snapshot in it is still checked in full,
 // except for that field, so a malformed one is reported as malformed, not as merely older.
 const PREVIOUS_SCHEMA_VERSION = 4;
+// Schema 4 named the GGUF asset directly and required its hash; keep requiring it for that schema.
+const PREVIOUS_GGUF_ASSET = 'ovl-23m-chat.gguf';
 
 export function validateEvidence(data: unknown): EvidenceData {
   assert(isFields(data), 'Evidence data must be a non-null object');
@@ -354,7 +375,7 @@ export function validateEvidence(data: unknown): EvidenceData {
 
   if (root.schemaVersion === PREVIOUS_SCHEMA_VERSION) {
     validateSnapshot(root, PREVIOUS_SCHEMA_VERSION);
-    throw new OlderSnapshotError(PREVIOUS_SCHEMA_VERSION);
+    throw new OlderSnapshotError(PREVIOUS_SCHEMA_VERSION, root);
   }
   assert(root.schemaVersion === SCHEMA_VERSION, `Unsupported schemaVersion ${root.schemaVersion}, expected ${SCHEMA_VERSION}`);
   return validateSnapshot(root, SCHEMA_VERSION);

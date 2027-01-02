@@ -370,6 +370,11 @@ describe('Evidence Validator', () => {
       expect(() => validateEvidence(older)).toThrow(OlderSnapshotError);
     });
 
+    it('keeps the schema 4 requirement of a hash for ovl-23m-chat.gguf', () => {
+      rejects(e => { e.schemaVersion = 4; delete e.release.ggufAsset; delete e.releaseHashes['ovl-23m-chat.gguf']; },
+        /no hash for ovl-23m-chat\.gguf/);
+    });
+
     it('still rejects a malformed schema 4 snapshot as malformed', () => {
       const broken = corrupt(e => { e.schemaVersion = 4; delete e.release.ggufAsset; e.anchor.chain_entries = 12; });
       expect(() => validateEvidence(broken)).toThrow(/Anchor records 12 chain entries/);

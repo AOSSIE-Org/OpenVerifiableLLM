@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { EvidenceData } from './data/contracts';
 import { type Facts, summarize } from './data/facts';
-import { validateEvidence, OlderSnapshotError, SCHEMA_VERSION, SnapshotError } from './data/validate';
+import { agreesWithEarlierSnapshot, validateEvidence, OlderSnapshotError, SCHEMA_VERSION, SnapshotError } from './data/validate';
 import { ErrorBoundary, SnapshotProblem } from './components/ErrorBoundary';
 import { Header } from './components/Header';
 import { Contents } from './components/Contents';
@@ -51,12 +51,16 @@ export const App: React.FC<AppProps> = ({ initialData }) => {
           setLoaded({ evidence, facts });
         }
       } catch (err) {
-        // An earlier, well-formed snapshot (a stale cache) says nothing against the prerendered
-        // one, which passed validation at build time: keep showing it. Anything malformed still
-        // replaces the page with the error.
-        if (err instanceof OlderSnapshotError && initialData) return;
+        // An earlier snapshot (a stale cache) that says exactly what the prerendered one says,
+        // apart from its schema version and release.ggufAsset, changes nothing: keep the page.
+        // One that disagrees, or anything malformed, replaces the page with the error.
+        let message = err instanceof Error ? err.message : String(err);
+        if (err instanceof OlderSnapshotError && initialData) {
+          if (agreesWithEarlierSnapshot(err.snapshot, initialData.evidence)) return;
+          message = `The evidence snapshot fetched for this page (schema ${err.version}) disagrees with the one it was built with. Reload to fetch the current snapshot.`;
+        }
         if (active) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(message);
         }
       }
     }

@@ -3,7 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { App } from '../src/App';
 import { summarize } from '../src/data/facts';
 import { SCHEMA_VERSION } from '../src/data/validate';
-import { loadEvidence } from './evidence-cases';
+import { loadEvidence, withMismatch } from './evidence-cases';
 
 type Loose = Record<string, any>;
 
@@ -48,6 +48,19 @@ describe('App loading evidence after a release upgrade', () => {
     broken.release.ggufAsset = 'Modelfile';
     renderWithResponse(broken);
     expect(await screen.findByRole('alert')).toHaveTextContent('release.ggufAsset must be a single .gguf filename');
+  });
+
+  it('shows a conflict when a cached earlier snapshot disagrees with the prerendered one', async () => {
+    const conflicting = withMismatch(5, previousReleaseSnapshot() as never) as unknown as Loose;
+    renderWithResponse(conflicting);
+    expect(await screen.findByRole('alert')).toHaveTextContent('disagrees with the one it was built with');
+  });
+
+  it('keeps requiring the GGUF hash of the earlier schema', async () => {
+    const broken = previousReleaseSnapshot();
+    delete broken.releaseHashes['ovl-23m-chat.gguf'];
+    renderWithResponse(broken);
+    expect(await screen.findByRole('alert')).toHaveTextContent('no hash for ovl-23m-chat.gguf');
   });
 
   it('still reports a malformed earlier snapshot', async () => {
