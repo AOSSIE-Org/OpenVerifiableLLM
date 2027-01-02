@@ -2,6 +2,8 @@
 
 Static single-page project site for OpenVerifiableLLM, presenting real bit-for-bit training verification evidence from Hugging Face revision `96dc282a`.
 
+[Run the site locally](#commands) · [Check the release itself](../docs/verify.md)
+
 ## Overview
 
 - **Single-page navigation**: One continuous report with section anchors (`#how`, `#overview`, `#timeline`, `#check`, `#downloads`, `#faq`).
@@ -28,26 +30,35 @@ It checks that the snapshot is consistent with itself:
 
 ## Commands
 
-Run these from `frontend/`:
+Use Node.js 22.22.2 or later in the 22.x line, 24.15.0 or later in the 24.x line, or 26+.
+CI uses Node 22. From the repository root, start the site with the committed snapshot.
 
 ```bash
+cd frontend
 npm ci
-npm run dev             # development server at http://localhost:5173
-npm run typecheck       # TypeScript
-npm test                # unit, validator and copy tests
-npm run validate        # validate the committed snapshot only
-npm run build           # validate the snapshot, build bundle and prerender to static HTML
-npm run preview         # serve the production build
-npm run fetch-evidence  # rebuild the snapshot from the pinned sources (downloads the release assets)
+npm run dev
 ```
 
-Browser tests serve `dist/`, so build first or they test an old bundle:
+Open the local URL that Vite prints. Check the segment counts and try the navigation in both
+themes. Stop the server with Ctrl+C. Stay in `frontend/` for the following checks.
+Stop any preview server on `127.0.0.1:4173` first. Local browser tests can reuse it.
 
 ```bash
-npx playwright install chromium
+npm run typecheck
+npm test
 npm run build
-npm run e2e             # PW_CHANNEL=chrome uses an installed Chrome instead
+npx playwright install chromium
+npm run e2e
 ```
+
+The build validates the snapshot and generates `dist/`. Rebuild after edits because the browser
+tests serve that directory. On Linux, CI installs the browser and system dependencies with
+`npx playwright install --with-deps chromium`. Set `PW_CHANNEL=chrome` to test an installed Chrome.
+
+- `npm run preview` serves the production build.
+- `npm run validate` runs only the snapshot tests.
+- `npm run fetch-evidence` downloads release assets and rewrites the snapshot. Skip this for
+  normal development. When refreshing evidence, inspect the diff and rerun the checks.
 
 ## Structure
 

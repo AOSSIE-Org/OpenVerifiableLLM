@@ -5,7 +5,7 @@ checkpoint, so you can recompute one segment on its own and compare the result, 
 the published record. This page gives every way to check, from a laptop to a rented GPU.
 
 The files are in the Hugging Face dataset
-[`AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence`](https://huggingface.co/datasets/AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence/tree/main/release/simple-run),
+[`AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence`](https://huggingface.co/datasets/AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence/tree/96dc282a/release/simple-run),
 folder `release/simple-run/`. The terms (segment, boundary, chain entry, anchor) are defined in the
 [README](../README.md#words-used-here).
 
@@ -14,37 +14,59 @@ folder `release/simple-run/`. The terms (segment, boundary, chain entry, anchor)
 - [3. One segment, by hand](#3-one-segment-by-hand)
 - [4. Map an article to chain segments](#4-map-an-article-to-chain-segments)
 - [Check the timestamps by hand](#check-the-timestamps-by-hand)
+- [Check a release file’s signature](#check-a-release-files-signature)
 - [What a check proves, and what it relies on](#what-a-check-proves-and-what-it-relies-on)
 
 ## 1. Consistency check, without a GPU
 
-Run `bash simple/check_release.sh` from a clone of this repository (about 2 minutes). It also checks
-the SHA-256 of `release-hashes.txt` against `anchor.json` and requires both model files, the chain
-and the recipe. The manual commands below skip missing files and do not authenticate the hash list.
+### Check the published files
 
-One macOS limitation applies to both checks: the system `openssl` is LibreSSL, which cannot build
-the DigiCert timestamp chain, so the DigiCert timestamp check fails there even when the anchor is
-unchanged. Install Homebrew OpenSSL 3 (`brew install openssl@3`) and export
-`OVL_OPENSSL="$(brew --prefix openssl@3)/bin/openssl"` before running either check, so the current
-verifier selects it. The manual commands below clone the pinned v1.1.0 verifier, which always runs
-the literal `openssl` command and ignores `OVL_OPENSSL`; for those commands, and for the by-hand
-`openssl ts -verify` commands below, put Homebrew OpenSSL 3 first on PATH instead
-(`export PATH="$(brew --prefix openssl@3)/bin:$PATH"`), so `openssl` resolves to Homebrew. If you use
-a python.org Python on macOS and the FreeTSA certificate download fails with a certificate error,
-export `SSL_CERT_FILE=/etc/ssl/cert.pem` as well.
+Follow the [CPU setup and commands](../README.md#check-the-release-on-a-cpu). From the repository
+root, run `bash simple/check_release.sh`. The script checks the hash list against `anchor.json`
+before checking both models, the chain and the recipe. It does not download training checkpoints.
 
-The manual check needs Python 3.12 or newer, `git`, `openssl`, `sha256sum` and network access. On
-macOS, `sha256sum` comes with `brew install coreutils` (as `gsha256sum`). Download `release/simple-run/`
-without the `ckpt-*.pt` files, then from that folder:
+| What you see | What to do |
+|---|---|
+| `verify PASS: 2 checks; 0 of 37 segments` | Look for the final `OVL release check PASS` line. This command checks the record and weights. Only a [replay](#2-one-segment-one-click) repeats training. |
+| `release hash check failed` | Read the preceding error. Keep the original files. Retry in a new directory with `bash simple/check_release.sh ovl-retry`. Stop if the files still differ. |
+| A timestamp or certificate error | Check OpenSSL and system certificates below. Keep both timestamp checks enabled. |
+
+On `main`, look for the local report in `./ovl-check/release/simple-run/local-verifications.jsonl`.
+The wrapper can stop before writing a report. A report from a previous run cannot confirm a new one.
+
+### macOS setup
+
+The system LibreSSL can fail to build the DigiCert chain. Use Homebrew OpenSSL 3 for the
+wrapper, the tagged verifier and the manual timestamp commands. In the same terminal, run
 
 ```bash
-# On Linux, add --index-url https://download.pytorch.org/whl/cpu to the torch install: the default
-# download includes CUDA (several GB), and this check needs only the CPU.
-pip install torch
-pip install huggingface_hub numpy
-sha256sum -c --ignore-missing release-hashes.txt   # every downloaded file matches the hash list
-git clone -q --depth 1 --branch v1.1.0 https://github.com/AOSSIE-Org/OpenVerifiableLLM ovl-code
-OVL_DEVICE=cpu python ovl-code/simple/ovl.py verify --run . --weights conversation-model.pt
+brew install openssl@3
+export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+openssl version
+```
+
+Check that the version starts with `OpenSSL 3`. The current verifier also accepts `OVL_OPENSSL`
+as a path to the binary. The v1.1.0 verifier uses `PATH` only. If a python.org Python fails to
+download the FreeTSA certificates, try `export SSL_CERT_FILE=/etc/ssl/cert.pem`.
+
+### Manual check with v1.1.0
+
+The manual hash check skips missing files and does not authenticate the hash list. Use a separate
+copy of the download. The tagged verifier appends to `verifications.jsonl` in that copy.
+
+Use the [Python 3.12 environment](../README.md#setup), Git, OpenSSL and network access.
+On macOS, install GNU coreutils with `brew install coreutils`. Start in the copy of
+`release/simple-run/` containing the eight files from the CPU check, without checkpoints.
+
+```bash
+(
+  set -e
+  sum=sha256sum
+  if ! command -v sha256sum >/dev/null; then sum=gsha256sum; fi
+  "$sum" -c --ignore-missing release-hashes.txt
+  git clone -q --depth 1 --branch v1.1.0 https://github.com/AOSSIE-Org/OpenVerifiableLLM ovl-code
+  OVL_DEVICE=cpu python ovl-code/simple/ovl.py verify --run . --weights conversation-model.pt
+)
 # anchor anchor.json: chain head MATCH (38 entries)
 # anchor timestamp freetsa: OK (Oct 20 14:38:43 2026 GMT)
 # anchor timestamp digicert: OK (Oct 20 14:38:43 2026 GMT)
@@ -58,26 +80,30 @@ OVL_DEVICE=cpu python ovl-code/simple/ovl.py verify --run . --weights conversati
 3. Both timestamps on `anchor.json` verify, for the exact bytes of `anchor.json`. DigiCert is checked
    against the system CA bundle (`/etc/ssl/certs/ca-certificates.crt` on Linux, `/etc/ssl/cert.pem`
    on macOS). FreeTSA's certificates are downloaded from freetsa.org.
-4. The weights file is exactly the state at a released entry. `base-model.pt` gives
-   `MATCH chain entry 31`; `conversation-model.pt` gives `MATCH chain entry 37`. A `.safetensors`
-   copy of either model, from
+4. The model digest matches a released entry. This comparison excludes optimizer state.
+   `base-model.pt` gives `MATCH chain entry 31`. The conversation model gives
+   `MATCH chain entry 37`. A `.safetensors` copy of either model from
    [`AOSSIE/OpenVerifiableLLM-23M`](https://huggingface.co/AOSSIE/OpenVerifiableLLM-23M), gives the same
-   result (it needs `pip install safetensors`). With `ovl.py` from `main` (the check is not in the
-   v1.1.0 tag used above yet), each tensor must also have the shape this recipe builds, when entry 0
-   records the recipe, as the release does: the digest covers a tensor's bytes and element count but
-   not its shape, so a reshaped copy fails here. If entry 0 records no recipe, or a different
-   one, the shapes can't be checked: it prints a `WARNING` and records `"shapes_checked": false` in
+   result with `safetensors` installed. On `main`, each tensor must also have the shape this
+   recipe builds when entry 0 records the recipe, as the release does. The digest covers each
+   tensor’s bytes and element count. A separate check rejects reshaped copies. If the recipe
+   is missing or different, the verifier prints a `WARNING` and records `"shapes_checked": false` in
    `local-verifications.jsonl`, and only the digest is compared. Reports written before this field
    existed have no `shapes_checked`: a missing field means the report doesn't say whether the shapes
-   were checked, not that they were.
-   For an FP32 `.gguf` file or an extensionless Ollama blob, use a checkout with GGUF support.
-   GGUF verification requires the recipe committed at entry 0 and always checks tensor shapes.
-   See the [GGUF verification instructions](../simple/README.md#run-the-model-in-ollama).
+   were checked.
+   For an FP32 `.gguf` file or an extensionless Ollama model blob, use the
+   [GGUF verifier on main](../simple/README.md#verify-a-gguf-file). It requires the recipe
+   committed at entry 0 and always checks tensor shapes.
 
 It fails if any of these fails, or if `anchor.json` or a timestamp is missing. `--no-anchor` and
 `--no-timestamps` skip those checks and print a warning; use them only for a run that has no anchor
 yet. Use `ovl.py` from the v1.1.0 tag: the copy in the download's `code/` folder is older and does
 not check the anchor.
+
+### Additional checks on main
+
+Use `simple/ovl.py` from `main` for the following checks. The tagged verifier does not limit
+random draws to the checkpoints available in a fork.
 
 The exclusion fork (`release/unlearning-3i-atlas/`) has its own anchor, timestamped on 2026-10-31
 14:28:00 UTC. That is later than the main run's, because the fork was anchored after the release. The
@@ -89,8 +115,7 @@ with more than 8 checks all 8 and ends the same way. A `--segment` below 30, alo
 `--segment 29 30`, stops before anything is loaded with `segments 0..29 are the source run's and the
 fork has no checkpoints for them; verify them in that run`. Check segments 0–29 in `release/simple-run/`.
 
-`verify` appends its local result to `local-verifications.jsonl` in the run folder, so the published
-`verifications.jsonl` (one MATCH/MISMATCH line per segment) is left unchanged. With the prepared data (`--data PREP`), `verify` also checks that its own recipe is the one
+With the prepared data (`--data PREP`), `verify` also checks that its own recipe is the one
 the chain was trained with, then regenerates the seeded starting weights on the CPU and compares
 them with entry 0. That reproduces entry 0 on Linux x86-64 with torch's AVX2 CPU path. On Windows,
 Apple Silicon or an x86-64 CPU without AVX2 it prints `initialization: MISMATCH` and the result is
@@ -98,29 +123,42 @@ FAIL, even for an unchanged release (see the table in [how-it-works.md](how-it-w
 prepared-data check compares each phase's `stream.json` hash with entry 0. It does not hash the
 token files; a changed token file is caught when a segment is recomputed.
 
-This is a **consistency check**. It shows that the release matches its timestamped record. It
-recomputes no training, and the record comes from the publisher.
+The CPU check shows that the release matches the publisher’s timestamped record. It does not
+recompute training.
 
 ## 2. One segment, one click
 
-Recomputing a segment needs an **NVIDIA RTX 5090**, the GPU type the run was trained on. Other
-GPU types run different low-level kernels and do not reproduce the bits.
+Use an **NVIDIA RTX 5090** to match the training GPU. RunPod requires an account and charges
+for the rental. Check the rate first. The original estimate was US$1–1.50 for about an hour,
+including a 22 GB download. A slow transfer can increase the cost.
+
+The template chooses a random segment. Segments 31, 33 and 35 check transitions without an
+optimizer update. To repeat training for a known example, add an environment variable before deployment.
+Enter `SEGMENTS` as the name and `8` as the value, without quotes.
 
 1. Deploy the public RunPod template "OpenVerifiableLLM segment check" on an RTX 5090:
    <https://console.runpod.io/deploy?template=mai1ozh35g> (60 GB container disk, no volume).
-2. Wait about an hour: a 22 GB download, then about 20 minutes of training.
-3. Open the pod's **Logs**, or run `tail /workspace/check.log`. The last lines look like:
+2. Open **Logs** immediately or run `tail -f /workspace/check.log`. Watch for setup errors.
+3. Look for the overall `OVL check` result. The format depends on the pinned script. For example,
+   the [current checker](../simple/checker_pod.sh) can print a line that starts with
 
    ```text
-   OVL check PASS: segment 8 MATCH | NVIDIA GeForce RTX 5090, 595.91.07 | torch 2.8.0+cu128 | final state 934d681c99e5 | release 96dc282a | 2026-10-21
+   OVL check PASS: segment 8 MATCH | anchor MATCH, timestamp OK |
    ```
 
-4. Post that line in the project Discord, then **terminate the pod**. It costs about US$1–1.50.
+   A segment can match while the overall check fails. On `main`, PASS also requires an anchor
+   match and valid timestamps from both DigiCert and FreeTSA.
+
+4. Save the `OVL check` line or the error. **Terminate the pod even if the check fails.**
+5. If you want to share the result, post the line in the [project channel](https://discord.com/channels/1022871757289422898/1472946773235466443)
+   on [AOSSIE Discord](https://discord.gg/hjUhu33uAn). Include how you chose the segment.
+   Remove private details. A missing result or a `FAIL` does not count as a match.
 
 The template runs [`simple/checker_pod.sh`](../simple/checker_pod.sh) at a fixed commit. It
 downloads the release's own code from Hugging Face at a pinned revision and runs
-`verify_segment.sh`. Nothing is uploaded, and no account or token is needed. Set `K=3` to check
-three random segments, or `SEGMENTS="7 8"` to choose them.
+`verify_segment.sh`. The checker does not post results. The public dataset needs no
+Hugging Face token. Set `K` to `3` for three random segments, or `SEGMENTS` to `7 8` for two
+specific segments.
 
 ## 3. One segment, by hand
 
@@ -255,20 +293,24 @@ how the file was built or that a model matches its training record.
 
 ## What a check proves, and what it relies on
 
-A MATCH means: the published checkpoint k, trained under the published recipe on the published
-data, produces exactly the published state k+1. If all 37 segments match, the whole training
-computation is verified. A check does not show that the model's answers are true.
+A replay MATCH means that starting from checkpoint k and applying the recorded steps produced
+state k+1. Matching all 37 intervals covers all recorded updates and transitions. Checking the
+seeded starting state and rebuilding the data are separate tasks. A check does not show that
+the model's answers are true.
 
-A check relies on:
+A replay relies on the following conditions.
 
 - **The same GPU type.** Bits match on the RTX 5090. An RTX 4090, an H100 and a CPU give a
-  mismatch. The release can be checked only while RTX 5090s are available.
+  mismatch in the [hardware tests](how-it-works.md#results). The CPU file check remains available
+  without this GPU.
 - **The same toolchain.** Checkers run the same PyTorch, CUDA and container image. A deterministic
-  error in that toolchain would match everywhere. That doesn't help a forger, but "verified" means
-  "this code on this stack produced these weights".
-- **Enough independent checkers.** With N segments, M checkers who each pick one random segment
+  error in that toolchain could produce a match on every machine. Reproduction establishes the
+  result for this code and toolchain.
+- **Enough independent checkers.** With N segments, M independent uniform draws with replacement
   catch one forged segment with probability 1 − ((N−1)/N)^M. For N = 37, that is about 110 checks
-  for 95% and 169 for 99% (proved in [`spec/OVL/Odds.lean`](../spec/OVL/Odds.lean)). So far there are 0 independent checks.
+  for 95% and 169 for 99% (proved in [`spec/OVL/Odds.lean`](../spec/OVL/Odds.lean)). These odds do not apply
+  to deliberate choices such as segment 8. [The release snapshot](../README.md#read-the-record)
+  contains no independent checks.
 - **Honest reporting.** A check result is a self-reported line. It is not signed, and nothing proves
   that the checker picked the segment at random. Signed results and segment choice from public
   randomness are on the [roadmap](roadmap.md).

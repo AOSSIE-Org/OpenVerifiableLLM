@@ -12,82 +12,77 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License: GPL-3.0"></a>
 </p>
 
-When a model is published, you usually have to trust how it was made. OpenVerifiableLLM makes the
-training itself the evidence: anyone with the same GPU type can recompute any part of the training
-and get exactly the same bits.
+**Replay part of a language model’s training.** Start at a published checkpoint, repeat the next
+steps and compare the result bit for bit. You can inspect the evidence without a GPU.
 
-**The first release** is a 23.1M-parameter model, trained on one exact pass over all of English
-Wikipedia. Its training was saved at 38 points and so split into 37 pieces, called segments. Every
-segment was recomputed bit for bit on a second machine. The other terms are defined
-[below](#words-used-here).
-[Model on Hugging Face](https://huggingface.co/AOSSIE/OpenVerifiableLLM-23M)
-· [Data and training record](https://huggingface.co/datasets/AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence)
-· [Releases](https://github.com/AOSSIE-Org/OpenVerifiableLLM/releases) · `ollama run ryoari/openverifiablellm`
+[Try the model](#try-the-model) · [Inspect the evidence](#read-the-record) · [Check the files](#check-the-release-on-a-cpu) · [Replay a segment](#replay-a-segment) · [Contribute](CONTRIBUTING.md)
 
-<a href="docs/verify.md">
-<img src="docs/images/check_snippet.svg" align="right" width="440"
-     alt="Terminal session: the published weights match chain entry 37, and a recomputed training segment matches. Follow the link to check one yourself.">
-</a>
-
-**What is shown**
-
--   37 of 37 segments recomputed bit for bit (by the project, on a second RTX 5090)
--   The training data rebuilds byte for byte from the raw Wikipedia dump
--   The record is timestamped by two independent authorities (20 Oct 2026)
--   A fork that provably never trained on one article
-
-**What is not shown**
-
--   That the model's answers are true. It is small and often wrong
--   That it works on other GPUs. Bits match only on the training GPU type
--   An independent check. No one outside the project has checked a segment yet
-
-<br clear="right"/>
-
-## Words used here
-
-| Word | Meaning |
-|---|---|
-| **checkpoint** | A saved copy of the full model and optimizer state |
-| **boundary** | A point in training where a checkpoint is saved. This run has 38 |
-| **segment** | The training between two boundaries. This run has 37. Each one takes about 20 minutes on one GPU |
-| **chain entry** | One line of `chain.jsonl`, written at each boundary: the training position, a SHA-256 of the full state, and the hash of the previous entry |
-| **chain head** | The hash of the last chain entry. It fixes the whole record |
-| **anchor** | `anchor.json`: the chain head and the release's file hashes, timestamped by DigiCert and FreeTSA (RFC 3161) |
-| **consistency check** | A check on a laptop: the released files match the timestamped record. It recomputes no training |
-| **verification** | Recomputing a segment from its checkpoint and comparing the result bit for bit |
+The project trained the [23.1M-parameter model](https://huggingface.co/AOSSIE/OpenVerifiableLLM-23M)
+with one pass over eligible English Wikipedia articles, then three passes over 3,481 conversations.
+It often gives wrong answers.
 
 ## Getting started
 
-**1. Try the model (2 minutes).** This checks nothing; it is a demo.
+### Try the model
+
+[Install Ollama](https://ollama.com/download), then run this command on your computer.
 
 ```bash
 ollama run ryoari/openverifiablellm "Tell me about the Moon."
 ```
 
-**2. Consistency check, no GPU (about 2 minutes).** Needs Python 3.12 or newer, `git`, `openssl`
-and network access. One command sets up a CPU-only Python environment, downloads the release without
-its checkpoints, checks both models, the chain and the recipe against the anchored hash list, and checks the record and the
-weights:
+The first run downloads about 143 MB of weights. This demo generates text. The CPU check below
+uses separate PyTorch files. [Check the Ollama model digest](simple/README.md#run-the-model-in-ollama).
+
+### Read the record
+
+Open the [published check results](https://huggingface.co/datasets/AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence/blob/96dc282a/release/simple-run/verifications.jsonl)
+in your browser. Find `"segment": 8`. The same row names the checker (`project second pod`) and
+shows `MATCH`. Count distinct segment numbers to measure coverage. A repeat adds a row without
+covering another segment. These rows are project reports. The timestamped release hash list
+does not include `verifications.jsonl`.
+
+| In the [release snapshot](https://huggingface.co/datasets/AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence/tree/96dc282a/release/simple-run) | Result |
+|---|---|
+| Recorded checks | 46 |
+| Segments the project reproduced on a second RTX 5090 | **37 of 37** |
+| Checks from outside the project in this snapshot | **0** |
+
+Of the 37 segments, 34 contain training updates. Segments 31, 33 and 35 only change the training
+phase or epoch. See [how to read the evidence](docs/how-it-works.md#results).
+
+### Check the release on a CPU
+
+Use Bash, Git, Python 3.12 or newer with `venv` and pip, OpenSSL, system CA certificates and
+an internet connection. On macOS, [set up OpenSSL 3 first](docs/verify.md#macos-setup).
 
 ```bash
-git clone -q --depth 1 https://github.com/AOSSIE-Org/OpenVerifiableLLM
+git clone --depth 1 https://github.com/AOSSIE-Org/OpenVerifiableLLM
 bash OpenVerifiableLLM/simple/check_release.sh
-# anchor anchor.json: chain head MATCH (38 entries)
-# anchor timestamp freetsa: OK (Oct 20 14:38:43 2026 GMT)
-# anchor timestamp digicert: OK (Oct 20 14:38:43 2026 GMT)
-# weights conversation-model.pt: MATCH chain entry 37
-# OVL release check PASS: the released model matches its timestamped training record.
 ```
 
-To run each step yourself, pinned to the v1.1.0 code, see [docs/verify.md](docs/verify.md#1-consistency-check-without-a-gpu).
+From an existing clone, run `bash simple/check_release.sh` instead. By default, the script creates
+`./ovl-check/` in your current directory. It downloads about 189 MiB of release files and installs
+the Python dependencies in a virtual environment.
+It checks file hashes, the chain, both timestamps and the conversation weights. Look for these lines.
 
-**3. Verification, on an RTX 5090 (about 1 hour, about US$1.50).**
-[Deploy the RunPod template](https://console.runpod.io/deploy?template=mai1ozh35g), wait, and read
-the last line of the log. Then terminate the pod. Post the line in Discord: every independent check
-counts.
+```text
+verify PASS: 2 checks; 0 of 37 segments
+OVL release check PASS: the released model matches its timestamped training record.
+```
 
-All the details, including macOS and checking by hand: [docs/verify.md](docs/verify.md).
+**Zero is expected.** This checks consistency without repeating training.
+[Find the report or troubleshoot a failure](docs/verify.md#1-consistency-check-without-a-gpu).
+You can also [chat with the files you just checked](simple/README.md#chat-with-the-checked-weights).
+
+### Replay a segment
+
+On an **RTX 5090**, you can repeat one interval of training. For example, load checkpoint 8,
+run segment 8 and compare the full state with entry 9. A match applies to that interval.
+
+[Read the GPU instructions](docs/verify.md#2-one-segment-one-click) before renting. Allow about
+22 GB of downloads and an hour. The project estimated US$1–1.50 at the time. Check the current
+rate and terminate the pod even if the check fails.
 
 ## How it works
 
@@ -98,21 +93,36 @@ All the details, including macOS and checking by hand: [docs/verify.md](docs/ver
    │          │          │                │          model + optimizer state, the data
  ckpt 0     ckpt 1     ckpt 2    …     ckpt 37       position and the previous entry
 
- check segment k:  load ckpt k ─▶ train to boundary k+1 ─▶ compare with entry k+1, bit for bit
+ check segment k: load ckpt k ─▶ replay to boundary k+1 ─▶ compare with entry k+1, bit for bit
 ```
 
-Training is deterministic (fixed seed, deterministic CUDA kernels, no TF32). Every step checks that
-its data continues exactly where the previous step stopped. So recomputing a segment gives the same
-bits, and checking all 37 verifies the whole training. Segments are independent: many people can
-check different segments at the same time.
+The project fixed the seed and CUDA kernels and disabled TF32. Each entry links to the previous
+one. DigiCert and FreeTSA timestamped the release record on 20 October 2026. That shows the
+record existed by that date. It cannot establish when or how training took place.
 
-Method, results, cost and lessons: [docs/how-it-works.md](docs/how-it-works.md).
+[Method and limits](docs/how-it-works.md) · [Excluding one article](docs/how-it-works.md#verifiable-exclusion) · [Releases](https://github.com/AOSSIE-Org/OpenVerifiableLLM/releases)
+
+[![Terminal output from a release check and a segment replay](docs/images/check_snippet.svg)](docs/verify.md)
+
+## Words used here
+
+| Word | Meaning |
+|---|---|
+| **checkpoint** | A saved copy of the full model and optimizer state |
+| **boundary** | A point in training where a checkpoint is saved. This run has 38 |
+| **segment** | The interval between two boundaries. A segment can contain training updates or just a change of phase or epoch |
+| **chain entry** | One line of `chain.jsonl`, written at each boundary: the training position, a SHA-256 of the full state, and the hash of the previous entry |
+| **chain head** | The hash of the last chain entry. It fixes the whole record |
+| **anchor** | `anchor.json`: the chain head and the release's file hashes, timestamped by DigiCert and FreeTSA (RFC 3161) |
+| **consistency check** | A check on a laptop: the released files match the timestamped record. It recomputes no training |
+| **verification** | Recomputing a segment from its checkpoint and comparing the result bit for bit |
 
 ## Repository
 
 | Path | What it is |
 |---|---|
-| [`simple/`](simple/README.md) | All the code: `ovl.py` (train, verify, fork, chat) and the scripts around it |
+| [`simple/`](simple/README.md) | `ovl.py` (train, verify, fork, chat) and the scripts around it |
+| [`frontend/`](frontend/README.md) | The project site and a local copy of the evidence |
 | `tests/` | Tests for `simple/`. They run on a CPU |
 | [`docs/`](docs/README.md) | [How it works](docs/how-it-works.md), [verify](docs/verify.md), [roadmap](docs/roadmap.md), the [GSoC 2026 report](docs/gsoc-2026-report.md) |
 | [`audit/`](audit/README.md) | Outside reviews and our responses |
@@ -125,24 +135,30 @@ Method, results, cost and lessons: [docs/how-it-works.md](docs/how-it-works.md).
 
 ## Development
 
-All the code is in [`simple/`](simple/README.md). `simple/ovl.py` is the training loop behind the
-released model. Open pull requests against `main`. Issues labeled `good first issue` are a good
-start, and the [roadmap](docs/roadmap.md) lists what is most useful.
-
-For a small fix (a typo, a doc fix, an obvious bug), open a pull request directly. For anything
-larger, open an issue first, or comment on an existing one. A change to determinism, the chain
-format or `verify` is much cheaper to discuss before you write it.
+See [Contributing](CONTRIBUTING.md) for the workflow, [site setup](frontend/README.md#commands)
+for the frontend and the [roadmap](docs/roadmap.md#next) for open work.
 
 ### Setup
 
-Use Python 3.12: the lock file was compiled for it, and `--require-hashes` installs can fail on
-other versions.
+Use Python 3.12 for the CPU tests. From the repository root on Linux or macOS, run
 
 ```bash
-git clone https://github.com/<your-username>/OpenVerifiableLLM
-cd OpenVerifiableLLM
-pip install --require-hashes -r requirements/preparation.lock   # the same CPU environment as CI
-pip install --require-hashes -r requirements/ci.lock            # pytest, ruff and the export tools
+python3.12 -m venv .venv
+source .venv/bin/activate
+```
+
+On Windows, use Git Bash and run these two commands instead.
+
+```bash
+py -3.12 -m venv .venv
+source .venv/Scripts/activate
+```
+
+In the activated environment, install both locks and run the checks.
+
+```bash
+python -m pip install --require-hashes -r requirements/preparation.lock   # the same CPU environment as CI
+python -m pip install --require-hashes -r requirements/ci.lock            # pytest, ruff and the export tools
 OVL_DEVICE=cpu OVL_TIMESTAMP=0 python -m pytest -q tests
 ruff check simple tests
 ```
@@ -167,7 +183,8 @@ This is verification software, so three rules apply:
 
 1. **Don't change the bits.** A change to seeds, data order, dtypes, kernels, determinism settings,
    RNG or optimizer state, or how `chain.jsonl` and checkpoints are written changes the hashes and
-   breaks verification of the published run. If a change must do this, say so in the PR.
+   can break verification of the published run. Discuss it on an issue first and describe the
+   effect in the PR.
 2. **Test the failure, not only the success.** A change to `verify`, the chain or checkpoints needs
    a test where honest input passes and a test where tampered input fails.
 3. **Fail closed.** A missing file, hash, timestamp or field must give a failure, never a silent
@@ -183,7 +200,7 @@ reproducibility problems, the GPU and CUDA version), what you expected and what 
 
 ## Join us
 
--   **Check a segment.** See step 3 above. It is the most useful contribution right now
+-   **Check a segment.** [Replay a segment](#replay-a-segment) and share the result.
 -   **Contribute code or docs.** Read [CONTRIBUTING.md](CONTRIBUTING.md)
 -   **Talk to us** in the project's
     [Discord channel](https://discord.com/channels/1022871757289422898/1472946773235466443) on the

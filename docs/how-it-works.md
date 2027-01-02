@@ -47,8 +47,8 @@ that it is exactly what the stated training on the stated data produces. In prio
 
 Not goals: proving that the model's answers are correct; bit-exact results across GPU types; large
 models before the method works on small ones; defending against a publisher who fakes a whole,
-internally consistent run with unlimited compute. What is in scope: any single forged or changed
-step is caught by a cheap independent check.
+internally consistent run with unlimited compute. A replay detects a discrepancy if it checks the affected interval and
+that discrepancy changes the committed state.
 
 ## Method
 
@@ -57,7 +57,8 @@ step is caught by a cheap independent check.
   articles and 7,118,121,139 training targets for Wikipedia, and 3,481 conversations and 1,278,137
   targets for the conversation phase.
 - **Exact coverage.** Every training step checks that its targets continue exactly where the
-  previous step stopped. Each phase must end with every target covered once.
+  previous step stopped. Each pass covers every included target once. The release made one
+  Wikipedia pass and three conversation passes.
 - **Determinism.** BF16 autocast with FP32 master weights, deterministic CUDA kernels, no TF32, no
   reduced-precision reductions, and a fixed cuBLAS workspace. The learning rate is a pure function
   of the step.
@@ -140,24 +141,27 @@ without some data. The release folder for this is `unlearning-3i-atlas`.
   without training. The coverage check then accepts a gap only at that range. Every retrained
   segment after the fork was recomputed and matched.
 - Loss on the article's text went from 3.3604 to 3.3860 (+0.0256). Mean loss on 50 control articles
-  from the same segment, which both models saw, went from 2.8710 to 2.8712 (+0.0002). That is about
+  sampled after the fork point went from 2.8710 to 2.8712 (+0.0002). That is about
   100 times more change on the removed article. One run, no variance estimate.
 
 This proves that the fork never trained on the article. It is exact retraining without a range
 that training hadn't reached. It is not unlearning in the research sense: it doesn't remove
 something a model already learned. Exclusion is by document: other articles that mention 3I/ATLAS
-stayed in, and how much of its content they carry hasn't been measured. The 50 controls were matched
-for length, not rarity. Both are on the [roadmap](roadmap.md).
+stayed in, and how much of its content they carry hasn't been measured. The [released sampler](https://github.com/AOSSIE-Org/OpenVerifiableLLM/blob/v1.1.0/simple/loo_eval.py#L73-L85)
+selected controls with 3,000–15,000 targets from the remaining Wikipedia range. It did not
+require the same segment or match individual articles by length or rarity. See the
+[planned comparison](roadmap.md#measure-what-excluding-one-article-changes).
 
 ## What "verified" means
 
 There are two kinds of check:
 
 - A **consistency check** (on a CPU) shows that the released files match the timestamped record:
-  the model is the record's final state, and the record hasn't changed since 2026-10-20. It
-  recomputes no training, and the record comes from the publisher.
+  the conversation weights match the model digest at the last entry. It recomputes no training.
+  The record comes from the publisher.
 - A **verification** recomputes one segment from its published checkpoint and compares the result
-  bit for bit. Checking every segment verifies the whole computation.
+  bit for bit. Checking all 37 intervals covers 34 segments with training updates and three
+  transitions. Rebuilding the data and checking the initial state are separate steps.
 
 What a verification relies on (the same GPU type, the same toolchain, enough independent checkers,
 honest reporting) is in [verify.md](verify.md#what-a-check-proves-and-what-it-relies-on).
@@ -165,10 +169,11 @@ honest reporting) is in [verify.md](verify.md#what-a-check-proves-and-what-it-re
 ## Limitations
 
 - The model is small: fluent, encyclopedia-style text, frequent factual errors, basic conversation.
-- Checking needs the same GPU architecture as training.
-- So far every segment check was run by the project, on separate machines. No independent third
-  party has run one yet. About 110 random independent checks are needed to catch one forged segment
-  with 95% probability.
+- Replaying training needs the same GPU architecture as training. The release file check runs on a CPU.
+- The [pinned results](../README.md#read-the-record) include project checks on the training pod
+  and other machines. None are independent checks. For one incorrect segment among 37, it takes
+  [110 independent uniform draws with replacement](verify.md#what-a-check-proves-and-what-it-relies-on)
+  to reach a 95% chance of selecting it.
 - Check results are self-reported text lines. They aren't signed.
 - The release timestamp proves that the record existed by 2026-10-20 14:38:43 UTC, not when or how
   training happened.
@@ -244,22 +249,22 @@ All times UTC.
 
 ## Questions
 
-**Isn't checking as expensive as training?** Checking everything costs about as much as training
-once. But nobody has to check everything: each segment takes about 20 minutes on one GPU, and many
-people checking one random segment each catch a forged segment with high probability.
+**Isn't checking as expensive as training?** A full replay takes roughly as much compute as
+training. A single full-length Wikipedia segment took about 20 minutes of GPU time. Downloads
+take extra time. Multiple checkers can split the work.
 
-**Couldn't the publisher fake the whole run?** A segment that wasn't really computed from its
-published checkpoint and the published data fails the first check that picks it. So a convincing
-fake would have to be a real training run on the published data, which is the thing being claimed.
-A check can't rule out a segment that nobody has checked yet. That is why independent checks matter.
+**What can a replay establish?** A mismatch shows that the checker did not reproduce the
+published state under the conditions tested. A match shows that the supplied inputs produced
+the recorded result on that setup. It leaves unchecked intervals open and cannot establish
+what the publisher originally ran.
 
 **Can a model "forget" a document?** Not in the sense of removing something it already learned.
 What the method shows is that a model never trained on a document. See
 [Verifiable exclusion](#verifiable-exclusion).
 
 **Is the model any good?** It's small. It writes fluent, encyclopedia-style text, often gets facts
-wrong, and holds a basic conversation. The point is the method, which works the same way for bigger
-models.
+wrong, and holds a basic conversation. The project has [cost projections](roadmap.md#planned-pending-funding)
+for larger models. Their replay results remain to be measured.
 
 **What happened to the older pipeline?** The project first built a large production pipeline with
 many safeguards around renting machines and moving checkpoints. It never trained on real data. The
