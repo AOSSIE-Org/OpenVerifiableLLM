@@ -54,6 +54,7 @@ import torch.nn.functional as F
 from data import PAD, BOS, EOS, USER, ASSISTANT, OFFSET, _collate, stream_arrays, configure
 from model import TinyGPT
 import stamp
+import segments as shared
 from segments import random_segments, update_segments
 
 RECIPE = {"batch_size": 32, "boundary_every": 18080, "context": 512, "init": "normal-0.02-tied-v1",
@@ -841,8 +842,13 @@ def check_anchor_timestamps(anchor, data, out=None):
 def first_own_segment(chain):
     """0, or K for a fork made at boundary K: it has entries 0..K of its source run but only the
     checkpoints from K on, so it can replay segments K and later. The chain links fix the fork
-    entry's position; nothing checks its from_entry, so it is not used."""
-    return next((e["index"] - 1 for e in chain[1:] if e.get("kind") == "fork"), 0)
+    entry's position; nothing checks its from_entry, so it is not used. The rule lives in
+    simple/segments.py, shared with verify_segment.sh; a record with more than one fork entry,
+    which `fork` cannot make, exits here."""
+    try:
+        return shared.first_own_segment(chain)
+    except ValueError as err:
+        sys.exit(str(err))
 
 
 def _write_verification_report(run, chain, report):
@@ -1094,7 +1100,7 @@ def main():
     v.add_argument("--run", required=True, help="the run directory: chain.jsonl, anchor.json, models")
     v.add_argument("--data", help="the prepared data directory; needed to recompute segments")
     v.add_argument("--segment", type=int, nargs="*", help="recompute these segments (k means boundary k to k+1)")
-    v.add_argument("--random", type=int, default=None, help="also recompute up to this many randomly chosen segments that train, plus every segment without a training update; on a fork run both start at the segment that ends at the last fork entry")
+    v.add_argument("--random", type=int, default=None, help="also recompute up to this many randomly chosen segments that train, plus every segment without a training update; on a fork, both from its own segments")
     v.add_argument("--all", action="store_true", help="recompute every segment; on a fork, every segment after the fork point")
     v.add_argument("--weights", help="check that this model file (.pt or .safetensors) is in the record")
     anchored = v.add_mutually_exclusive_group()

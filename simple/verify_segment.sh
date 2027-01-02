@@ -50,12 +50,15 @@ if segs_raw != "":
             chosen.append(idx)
     print(*sorted(chosen))
 else:
-    # Picks come from segments that train, at or after the last fork entry, and every segment
-    # without an update in that range is replayed too. The rule lives in simple/segments.py,
-    # which `ovl.py verify --random` also uses.
+    # Picks come from segments that train, from the fork point on, and every segment without an
+    # update in that range is replayed too. The rule lives in simple/segments.py, which
+    # `ovl.py verify --random` also uses. A record with more than one fork entry stops here.
     sys.path.insert(0, "simple")
     from segments import random_segments
-    print(*random_segments(entries, int(k_raw)))
+    try:
+        print(*random_segments(entries, int(k_raw)))
+    except ValueError as err:
+        sys.exit(f"random check: {err}")
 PY
 )
 read -r -a PICK_ARR <<< "$PICK"

@@ -245,18 +245,24 @@ exit 0
         text = VERIFY_SH.read_text(encoding="utf-8")
         self.assertLess(text.index('fetch "$RUN_PATH/chain.jsonl"'), text.index("$PREP_FILES"))
 
-    def test_fork_selector_picks_from_fork_point_on(self):
-        entries = [
-            {"index": i, "kind": "fork", "fork": {"from_entry": 30, "documents": []}}
-            if i == 31
-            else {"index": i, "kind": "progress"}
-            for i in range(39)
-        ]
+    def _fork_chain(self, forks=(31,), length=39):
+        # A fork entry keeps the global_step of the boundary it was made from.
+        steps = [10 * i - 10 * sum(f <= i for f in forks) for i in range(length)]
+        entries = [{"index": i, "kind": "fork" if i in forks else "progress", "control": {"global_step": s}}
+                   for i, s in enumerate(steps)]
         self.chain_path.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
 
+    def test_fork_selector_picks_from_fork_point_on(self):
+        self._fork_chain()
         rc, out = _exec_block(self.selector, [str(self.chain_path), "", "10"])
         self.assertEqual(rc, 0)
         self.assertEqual(out.strip(), "30 31 32 33 34 35 36 37")
+
+    def test_fork_selector_refuses_a_chain_with_two_fork_entries(self):
+        self._fork_chain(forks=(20, 31))
+        rc, msg = _exec_block(self.selector, [str(self.chain_path), "", "1"])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("the chain has 2 fork entries (20, 31)", msg)
 
     def test_fork_checkpoints_include_fork_entry_and_deduplicate(self):
         entries = [

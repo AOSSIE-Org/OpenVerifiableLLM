@@ -72,13 +72,59 @@ class UpdateSegmentsTests(unittest.TestCase):
         self.assertIs(ovl.random_segments, segments.random_segments)
 
 
+class ForkRuleTests(unittest.TestCase):
+    """One fork rule for ovl.py verify (#451) and verify_segment.sh (#515)."""
+
+    @staticmethod
+    def fork_chain(forks, length=8):
+        chain = chain_with_steps([10 * i - 10 * sum(f <= i for f in forks) for i in range(length)])
+        for f in forks:
+            chain[f]["kind"] = "fork"
+        return chain
+
+    def test_no_fork_starts_at_0(self):
+        self.assertEqual(segments.first_own_segment(chain_with_steps(RELEASE_TAIL_STEPS)), 0)
+
+    def test_one_fork_starts_at_the_segment_ending_at_it(self):
+        chain = self.fork_chain([4])
+        self.assertEqual(segments.first_own_segment(chain), 3)
+        self.assertEqual(ovl.first_own_segment(chain), 3)
+        with mock.patch.object(segments.secrets, "randbelow", return_value=0):
+            self.assertEqual(segments.random_segments(chain, 10), [3, 4, 5, 6])
+
+    def test_entry_0_is_never_a_fork_point(self):
+        chain = chain_with_steps([0, 10, 20])
+        chain[0]["kind"] = "fork"
+        self.assertEqual(segments.first_own_segment(chain), 0)
+
+    def test_two_fork_entries_are_refused_by_both_paths(self):
+        # `ovl.py fork` only forks an unforked boundary, so a real record has one fork entry at most;
+        # with two, neither the first (#451) nor the last (#515) is safe to guess.
+        chain = self.fork_chain([2, 5])
+        with self.assertRaisesRegex(ValueError, r"the chain has 2 fork entries \(2, 5\)"):
+            segments.first_own_segment(chain)
+        with self.assertRaises(ValueError):
+            segments.random_segments(chain, 1)
+        with self.assertRaisesRegex(SystemExit, "2 fork entries"):
+            ovl.first_own_segment(chain)
+
+    def test_ovl_uses_the_shared_rule(self):
+        self.assertIs(ovl.shared, segments)
+
+
 class VerifySelectionTests(unittest.TestCase):
     """cmd_verify with verify_segment mocked: which segments replay, and how they are reported."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.run = Path(self.tmp.name)
-        chain = chain_with_steps(RELEASE_TAIL_STEPS)
+        self.write_chain(chain_with_steps(RELEASE_TAIL_STEPS))
+
+    @staticmethod
+    def read_chain(run):
+        return [json.loads(line) for line in (Path(run) / "chain.jsonl").read_text().splitlines()]
+
+    def write_chain(self, chain):
         chain[0]["kind"] = "initial"
         (self.run / "chain.jsonl").write_text("".join(json.dumps(e) + "\n" for e in chain), encoding="utf-8")
 
@@ -96,8 +142,7 @@ class VerifySelectionTests(unittest.TestCase):
                                random=random_count, all=False, anchor=None, no_anchor=True)
         draws = iter(picks)
         out = io.StringIO()
-        with mock.patch.object(ovl, "read_chain", side_effect=lambda run: [
-                json.loads(line) for line in (Path(run) / "chain.jsonl").read_text().splitlines()]), \
+        with mock.patch.object(ovl, "read_chain", side_effect=self.read_chain), \
                 mock.patch.object(ovl, "check_recipe_and_data"), \
                 mock.patch.object(ovl, "check_anchor", return_value=None), \
                 mock.patch.object(ovl, "fresh", return_value=(mock.MagicMock(), mock.MagicMock())), \
@@ -155,6 +200,24 @@ class VerifySelectionTests(unittest.TestCase):
         self.assertEqual(ovl.segment_summary([{"segment": [0, 1], "match": True},
                                               {"segment": [2, 3], "updates": True, "match": False}]),
                          "training segments 0 MATCH, 2 MISMATCH")
+
+
+    def test_two_fork_entries_stop_verify(self):
+        self.write_chain(ForkRuleTests.fork_chain([2, 5]))
+        codes = []
+        seen, _, _ = self.verify_stopped(codes)
+        self.assertEqual(seen, [])
+        self.assertIn("the chain has 2 fork entries (2, 5)", codes[0])
+
+    def verify_stopped(self, codes):
+        with mock.patch.object(ovl, "read_chain", side_effect=self.read_chain), \
+                mock.patch.object(ovl, "verify_segment") as replay, mock.patch.object(ovl, "check_recipe_and_data"), \
+                redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit) as stop:
+                ovl.cmd_verify(argparse.Namespace(run=str(self.run), data="d", weights=None, segment=None,
+                                                  random=1, all=False, anchor=None, no_anchor=True))
+        codes.append(stop.exception.code)
+        return [c.args[3] for c in replay.call_args_list], None, None
 
 
 if __name__ == "__main__":
