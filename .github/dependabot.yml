@@ -1,4 +1,4 @@
-# Dependabot version updates, for the GitHub Actions only.
+# Dependabot version updates, for the GitHub Actions and the frontend's npm packages.
 # The Python dependencies are pinned by hash in requirements/preparation.lock, which is evidence for
 # the published run, so they are updated by hand, never automatically. A pip update here would only
 # change preparation.in or pyproject.toml and leave the lock behind (as in #232 and #233).
@@ -11,10 +11,34 @@ updates:
       day: "monday"
       time: "09:00"
     open-pull-requests-limit: 5
+    # The codeql-action steps of one job must be on one version, so update them in one pull request.
+    groups:
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
     labels:
       - "dependencies"
       - "github-actions"
     commit-message:
       prefix: "chore(deps)"
       include: "scope"
-
+  # The site's packages are locked in frontend/package-lock.json and are no evidence for the run.
+  - package-ecosystem: "npm"
+    directory: "/frontend"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+    open-pull-requests-limit: 5
+    groups:
+      frontend:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "chore(deps)"
+      include: "scope"
