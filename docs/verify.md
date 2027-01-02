@@ -134,6 +134,9 @@ The script downloads the prepared data (hash-checked), the record and only the c
 needs. It prints `segment k->k+1: MATCH` or `MISMATCH` for each segment. At `v1.1.0` and in the
 release bundle, `verify` appends to `verifications.jsonl`. The verifier on `main` appends the local
 result to `local-verifications.jsonl` (the published `verifications.jsonl` stays untouched).
+With `ovl.py` from `main`, a segment named more than once (`SEGMENTS="7 7"`) is checked and
+counted once. Older code, including the v1.1.0 tag and the release's `code/` folder, checks it
+each time it is named.
 
 The full path on `main` is `$WORK/hf/$RUN_PATH/local-verifications.jsonl`. The default directory
 is `/workspace/hf/release/simple-run` for each revision. Set `WORK` (default `/workspace`) to
