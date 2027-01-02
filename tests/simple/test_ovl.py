@@ -1,5 +1,6 @@
 """CPU-only checks of simple/ovl.py using tiny fake chains (no prepared data, no GPU)."""
 import argparse
+import copy
 from collections import defaultdict
 import hashlib
 import importlib.util
@@ -739,6 +740,23 @@ class ForkBoundaryTests(unittest.TestCase):
             ("opt state mismatch", {"control": self.chain[0]["control"],
                                     "model": self.model_state, "opt": altered_opt}, "state differs"),
         ]
+        # A setting of the optimizer is not in the state digest. Change each one in turn, so a setting
+        # that a later PyTorch or a later RECIPE adds is covered without a change to this test.
+        changed = {bool: lambda v: not v, float: lambda v: v + 0.5, int: lambda v: v + 1,
+                   tuple: lambda v: (v[0] / 2, *v[1:]), type(None): lambda v: True}
+        rejected = set()
+        for key in (k for k in self.opt_state["param_groups"][0] if k not in ("params", "lr")):
+            group = dict(self.opt_state["param_groups"][0])
+            group[key] = changed[type(group[key])](group[key])
+            opt_state = {**self.opt_state, "param_groups": [group]}
+            probe = ovl.optimizer(ovl.fresh()[0])
+            probe.load_state_dict(copy.deepcopy(opt_state))
+            if probe.param_groups[0][key] != group[key]:
+                continue  # PyTorch itself resets this setting on load, so the file cannot change it
+            rejected.add(key)
+            cases.append((f"optimizer setting {key}", {"control": self.chain[0]["control"], "model": self.model_state,
+                                                       "opt": opt_state}, "optimizer settings differ from the recipe"))
+        self.assertLessEqual({"weight_decay", "betas", "eps", "amsgrad", "maximize"}, rejected)
         for label, payload, pattern in cases:
             with self.subTest(label=label):
                 torch.save(payload, self.run / "ckpt-00000.pt")

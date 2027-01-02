@@ -137,6 +137,12 @@ def optimizer(model):
                              foreach=True, fused=False)
 
 
+def _optimizer_settings(opt):
+    """Every setting of every parameter group, except the parameters and the learning rate."""
+    return [{k: tuple(v) if isinstance(v, list) else v for k, v in sorted(g.items()) if k not in ("params", "lr")}
+            for g in opt.param_groups]
+
+
 def fresh():
     """Seeded CPU init exactly as the project defines it, then moved to the GPU."""
     deterministic()
@@ -521,6 +527,12 @@ def _verify_checkpoint(ckpt_path, entry, model, map_location=DEV):
         sys.exit(f"checkpoint {ckpt_path} is malformed: {err}")
     if state_digest(model, opt) != entry["state"]:
         sys.exit(f"checkpoint {entry['index']} state differs from the chain")
+    # state_digest hashes the optimizer's tensors, not its settings, and the released digests can't
+    # change. load_state_dict takes the settings (weight decay, betas, ...) from the file, so a run
+    # trained with other settings would replay to the same digests. Require the RECIPE's settings.
+    # The learning rate is left out: every update sets it from the schedule.
+    if _optimizer_settings(opt) != _optimizer_settings(optimizer(model)):
+        sys.exit(f"checkpoint {entry['index']} optimizer settings differ from the recipe")
     return ck, opt
 
 
