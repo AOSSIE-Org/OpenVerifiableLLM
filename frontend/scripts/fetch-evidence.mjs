@@ -118,6 +118,24 @@ function stampTime(bytes, name) {
   return `${y}-${mo}-${d}T${h}:${mi}:${s}Z`;
 }
 
+// Parses sha256sum text-mode ("<hash>  <name>") and binary-mode ("<hash> *<name>")
+// lines, rejecting malformed lines and duplicate filenames.
+export function parseReleaseHashes(text) {
+  const normalized = text.replace(/\r?\n$/, '');
+  must(normalized.trim().length > 0, 'release-hashes.txt must not be empty');
+  const releaseHashes = Object.create(null);
+  for (const [index, line] of normalized.split(/\r?\n/).entries()) {
+    const lineNumber = index + 1;
+    const match = /^([0-9a-f]{64}) (?: |\*)(\S*)$/.exec(line);
+    must(match, `Malformed release-hashes.txt line ${lineNumber}: ${JSON.stringify(line)}`);
+    const [, hash, name] = match;
+    must(name.length > 0, `Missing filename in release-hashes.txt line ${lineNumber}`);
+    must(!Object.hasOwn(releaseHashes, name), `Duplicate entry in release-hashes.txt line ${lineNumber}: ${name}`);
+    releaseHashes[name] = hash;
+  }
+  return releaseHashes;
+}
+
 export async function buildEvidenceData() {
   console.log(`Fetching pinned evidence from Hugging Face (${DATASET} @ ${REVISION})...`);
   const fetched = {};
@@ -187,11 +205,7 @@ export async function buildEvidenceData() {
   const hardwareMap = jsonLines(fetched[`${RUN}/hardware-map.jsonl`].text);
 
   // Release hashes: the record's own list, then the asset digests GitHub reports
-  const releaseHashes = {};
-  for (const line of fetched[`${RUN}/release-hashes.txt`].text.trim().split('\n')) {
-    const [hash, name] = line.trim().split(/\s+/);
-    if (hash && name) releaseHashes[name] = hash;
-  }
+  const releaseHashes = parseReleaseHashes(fetched[`${RUN}/release-hashes.txt`].text);
   const release = await fetchJson(`https://api.github.com/repos/${REPOSITORY}/releases/tags/${RELEASE_TAG}`);
   for (const name of RELEASE_ASSETS) {
     const asset = release.assets.find(a => a.name === name);
