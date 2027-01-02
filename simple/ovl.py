@@ -602,6 +602,16 @@ def _run_train(a, out):
     print("training complete", flush=True)
 
 
+def valid_exclusion_range(pair, cursor):
+    """True if pair is [target_start, targets] with int (not bool) values, start >= cursor, targets > 0."""
+    return (
+        type(cursor) is int
+        and isinstance(pair, (list, tuple)) and len(pair) == 2
+        and type(pair[0]) is int and type(pair[1]) is int
+        and pair[0] >= cursor and pair[1] > 0
+    )
+
+
 def cmd_fork(a):
     """Fork a published run at boundary K without some Wikipedia documents it had not reached.
 
@@ -623,15 +633,43 @@ def cmd_fork(a):
     check_recipe_and_data(chain, a.data)
     model, _ = fresh()
     ck, _ = _verify_checkpoint(ckpt_path, chain[k], model, map_location="cpu")
+    wikipedia = Path(a.data) / "wikipedia"
+    try:
+        manifest = (wikipedia / "stream.json").read_bytes()
+        if hashlib.sha256(manifest).hexdigest() != chain[0]["data"]["wikipedia"]:
+            raise ValueError("manifest differs from entry 0")
+        files = json.loads(manifest)["files"]
+        if not isinstance(files, list):
+            raise ValueError("files must be an array")
+        entries = [f for f in files if isinstance(f, dict) and f.get("path") == "documents.jsonl"]
+        if len(entries) != 1 or "sha256" not in entries[0]:
+            raise ValueError("expected one documents.jsonl entry with a sha256 digest")
+        expected = entries[0]["sha256"]
+    except (OSError, KeyError, TypeError, ValueError) as e:
+        sys.exit(f"invalid wikipedia/stream.json for documents.jsonl: {e}")
     pages, ranges, docs = set(a.exclude_page), [], []
-    with (Path(a.data) / "wikipedia" / "documents.jsonl").open("rb") as f:
-        for line in f:
-            d = json.loads(line)
-            if str(d["identity"][1]) in pages:
-                if d["target_start"] < start["cursor"]:
-                    sys.exit(f"page {d['identity'][1]} was already trained before boundary {k}")
-                ranges.append([d["target_start"], d["targets"]])
-                docs.append(d["identity"])
+    digest = hashlib.sha256()
+    try:
+        with (wikipedia / "documents.jsonl").open("rb") as f:
+            # Hash selection bytes once. Preparation's rows()/parse_json() cap the whole line, including '\n'.
+            while line := f.readline((1 << 24) + 1):
+                if len(line) > 1 << 24:
+                    raise ValueError("document index row exceeds 16 MiB")
+                digest.update(line)
+                d = json.loads(line)
+                if str(d["identity"][1]) in pages:
+                    ranges.append([d["target_start"], d["targets"]])
+                    docs.append(d["identity"])
+    except (OSError, KeyError, IndexError, TypeError, ValueError, RecursionError) as e:
+        sys.exit(f"cannot read wikipedia/documents.jsonl: {e}")
+    if digest.hexdigest() != expected:
+        sys.exit("wikipedia/documents.jsonl sha256 mismatch against wikipedia/stream.json")
+    for identity, pair in zip(docs, ranges):
+        target_start, target_count = pair
+        if type(start["cursor"]) is int and type(target_start) is int and target_start < start["cursor"]:
+            sys.exit(f"page {identity[1]} was already trained before boundary {k}")
+        if not valid_exclusion_range(pair, start["cursor"]):
+            sys.exit(f"page {identity[1]} has invalid target range [{target_start!r}, {target_count!r}]")
     if len(docs) != len(pages):
         sys.exit("not every requested page is in the Wikipedia stream")
     out.mkdir(parents=True, exist_ok=False)
@@ -675,12 +713,7 @@ def verify_segment(data, run, chain, k):
         ranges = excl.get("wikipedia") if isinstance(excl, dict) and set(excl) == {"wikipedia"} else None
         ok_ranges = (
             type(cursor) is int and isinstance(ranges, list) and bool(ranges)
-            and all(
-                isinstance(r, (list, tuple)) and len(r) == 2
-                and type(r[0]) is int and type(r[1]) is int
-                and r[0] >= cursor and r[1] > 0
-                for r in ranges
-            )
+            and all(valid_exclusion_range(r, cursor) for r in ranges)
         )
         ok = (want["state"] == chain[k]["state"] and want["model"] == chain[k]["model"] and
               added == chain[k]["control"] and "exclude" not in chain[k]["control"] and

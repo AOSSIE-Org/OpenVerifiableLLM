@@ -582,7 +582,15 @@ class ForkBoundaryTests(unittest.TestCase):
             (self.data / phase).mkdir(parents=True)
             (self.data / phase / "stream.json").write_text("{}")
         doc = {"identity": ["wikipedia", "42"], "target_start": 10, "targets": 3}
-        (self.data / "wikipedia" / "documents.jsonl").write_text(json.dumps(doc) + "\n")
+        index = self.data / "wikipedia" / "documents.jsonl"
+        index.write_text(json.dumps(doc) + "\n")
+        manifest = self.data / "wikipedia" / "stream.json"
+        manifest.write_text(json.dumps({"files": [{"path": "documents.jsonl",
+            "sha256": hashlib.sha256(index.read_bytes()).hexdigest()}]}))
+        self.chain[0]["data"] = {p: hashlib.sha256((self.data / p / "stream.json").read_bytes()).hexdigest()
+                                 for p in ("wikipedia", "conversation")}
+        self.chain[1]["previous"] = link(self.chain[0])
+        write_chain(self.run, self.chain)
         for k in range(2):
             torch.save({"control": self.chain[k]["control"], "model": self.model_state, "opt": self.opt_state},
                        self.run / f"ckpt-{k:05d}.pt")
@@ -614,6 +622,37 @@ class ForkBoundaryTests(unittest.TestCase):
                 self.assertEqual(fork[-1]["control"]["exclude"], {"wikipedia": [[10, 3]]})
                 self.assertEqual((out / f"ckpt-{k:05d}.pt").read_bytes(),
                                  (self.run / f"ckpt-{k:05d}.pt").read_bytes())
+
+    def test_invalid_target_ranges_fail_before_creating_output(self):
+        cases = (
+            (10, 0),
+            (10, -1),
+            (10, True),
+            (10, False),
+            (10, "3"),
+            (10, 3.0),
+            (True, 3),
+            (False, 3),
+            ("10", 3),
+            (10.0, 3),
+        )
+        index = self.data / "wikipedia" / "documents.jsonl"
+        manifest = self.data / "wikipedia" / "stream.json"
+        for target_start, targets in cases:
+            with self.subTest(target_start=target_start, targets=targets):
+                doc = {"identity": ["wikipedia", "42"], "target_start": target_start, "targets": targets}
+                index.write_text(json.dumps(doc) + "\n")
+                manifest.write_text(json.dumps({"files": [{
+                    "path": "documents.jsonl",
+                    "sha256": hashlib.sha256(index.read_bytes()).hexdigest(),
+                }]}))
+                self.chain[0]["data"]["wikipedia"] = hashlib.sha256(manifest.read_bytes()).hexdigest()
+                self.chain[1]["previous"] = link(self.chain[0])
+                write_chain(self.run, self.chain)
+                a = self.args(0)
+                with self.assertRaisesRegex(SystemExit, "invalid target range"):
+                    ovl.cmd_fork(a)
+                self.assertFalse(Path(a.out).exists())
 
     def test_valid_index_still_requires_unforked_wikipedia_boundary(self):
         for change in ({"phase": "conversation"}, {"exclude": {"wikipedia": []}}):
