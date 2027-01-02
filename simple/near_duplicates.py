@@ -70,7 +70,16 @@ def build_entity_patterns(tokenizer, entity, extra_aliases=None):
     return patterns
 
 
-def _emit_doc_windows(d, page_id, ident, match_idx, pat_text, pat_len, ctx):
+def _target_boundaries(d, mask, ctx):
+    """Absolute target offsets at each window boundary, including the document end."""
+    # Match ovl.fast_batches: only nonzero mask entries advance the target cursor.
+    start = d["offset"]
+    valid = mask[start : start + d["tokens"]] != 0
+    counts = np.add.reduceat(valid, np.arange(0, len(valid), ctx), dtype=np.int64)
+    return np.cumsum(np.concatenate(([d["target_start"]], counts))).tolist()
+
+
+def _emit_doc_windows(d, page_id, ident, match_idx, pat_text, pat_len, ctx, boundaries):
     """Build training-chunk aligned window entries for one match inside a document."""
     doc_offset = d["offset"]
     doc_len = d["tokens"]
@@ -83,9 +92,8 @@ def _emit_doc_windows(d, page_id, ident, match_idx, pat_text, pat_len, ctx):
         span_start = max(0, match_idx - k * ctx)
         span_end = min(win_len, match_idx + pat_len - k * ctx)
 
-        # Target offset within target token stream
-        target_start = d["target_start"] + min(k * ctx, d["targets"])
-        target_len = min(ctx, max(0, d["targets"] - k * ctx))
+        target_start = boundaries[k]
+        target_len = boundaries[k + 1] - target_start
 
         entries.append(
             {
@@ -115,7 +123,7 @@ def scan_entity_mentions_reference(data_dir, patterns, excluded_pages=None, ctx=
     if not doc_path.is_file():
         sys.exit(f"documents file {doc_path} not found")
 
-    tok, _mask = stream_arrays(data_path)
+    tok, mask = stream_arrays(data_path)
     excluded_set = {str(p) for p in (excluded_pages or [])}
 
     results = []
@@ -134,14 +142,17 @@ def scan_entity_mentions_reference(data_dir, patterns, excluded_pages=None, ctx=
             doc_offset = d["offset"]
             doc_len = d["tokens"]
             doc_tok = tok[doc_offset : doc_offset + doc_len]
+            boundaries = None
 
             for pat in patterns:
                 matches = find_token_subsequences(doc_tok, pat["tokens"])
+                if matches and boundaries is None:
+                    boundaries = _target_boundaries(d, mask, ctx)
                 pat_len = len(pat["tokens"])
                 for match_idx in matches:
                     results.extend(
                         _emit_doc_windows(
-                            d, page_id, ident, match_idx, pat["text"], pat_len, ctx
+                            d, page_id, ident, match_idx, pat["text"], pat_len, ctx, boundaries
                         )
                     )
     return results
@@ -207,7 +218,7 @@ def scan_pattern_groups(
     if not doc_path.is_file():
         sys.exit(f"documents file {doc_path} not found")
 
-    tok, _mask = stream_arrays(data_path)
+    tok, mask = stream_arrays(data_path)
     excluded_set = {str(p) for p in (excluded_pages or [])}
     results_by_group = {k: [] for k in pattern_groups}
 
@@ -252,6 +263,7 @@ def scan_pattern_groups(
                     (local_pat_idx, g_idx, pat_text, pat_len)
                 )
 
+            boundaries = _target_boundaries(d, mask, ctx)
             for group_key, g_hits in doc_hits_by_group.items():
                 g_hits.sort(key=lambda item: (item[0], item[1]))
                 for _, g_idx, pat_text, pat_len in g_hits:
@@ -264,6 +276,7 @@ def scan_pattern_groups(
                             pat_text,
                             pat_len,
                             ctx,
+                            boundaries,
                         )
                     )
     return results_by_group
@@ -845,11 +858,17 @@ def main():
     )
 
     # 7. Generate filter specification
+    # Target IDs skip masked tokens. Prefer the manifest to scanning the entire mask.
+    stream_targets = (
+        ovl.targets(a.data, "wikipedia")
+        if (Path(a.data) / "wikipedia" / "stream.json").is_file()
+        else int(np.count_nonzero(mask_stream))
+    )
     filter_spec = make_topic_filter_spec(
         a.entity,
         patterns,
         windows,
-        stream_targets=tok_stream.shape[0],
+        stream_targets=stream_targets,
         tokenizer_sha256=tokenizer_sha256,
         aliases=a.alias,
         sample_check_path=a.sample_check,

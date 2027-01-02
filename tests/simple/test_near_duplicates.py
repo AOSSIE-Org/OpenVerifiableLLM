@@ -194,6 +194,37 @@ class ScanEntityMentionsTests(unittest.TestCase):
         self.assertEqual(results[1]["window_idx"], 1)
         self.assertEqual(results[1]["mention_span"], (0, 1))
 
+    def test_masked_window_ranges_match_training_loaders(self):
+        # Page 102 has eight targets in its first window and ten in its second.
+        docs_path = self.wiki_dir / "documents.jsonl"
+        docs = [json.loads(line) for line in docs_path.read_text().splitlines()]
+        docs[1]["targets"] = 18
+        docs[2]["target_start"] = 28
+        docs_path.write_text("".join(json.dumps(d) + "\n" for d in docs), encoding="utf-8")
+        mask = np.ones(45, dtype=np.uint8)
+        mask[10:12] = 0
+        mask.tofile(self.wiki_dir / "mask.u8")
+        tokens = np.zeros(45, dtype=np.uint16)
+        tokens[19:21] = [99, 100]  # One mention spanning both windows.
+        tokens.tofile(self.wiki_dir / "tokens.u16")
+        patterns = [{"text": "comet", "tokens": np.array([99, 100], dtype=np.uint16)}]
+
+        with patch.dict(ovl.RECIPE, context=10, batch_size=1):
+            for loader in (ovl.stream_batches, ovl.fast_batches):
+                batches = list(loader(self.wiki_dir, [0, 0]))
+                ids = [b["target_ids"][b["mask"]].tolist() for b, _ in batches[1:3]]
+                self.assertEqual(ids, [list(range(10, 18)), list(range(18, 28))])
+
+        for scan in (nd.scan_entity_mentions, nd.scan_entity_mentions_reference):
+            with self.subTest(scanner=scan.__name__):
+                windows = scan(self.tmp.name, patterns, ctx=10)
+                self.assertEqual(
+                    [(w["target_start"], w["target_len"]) for w in windows],
+                    [(10, 8), (18, 10)],
+                )
+                spec = nd.make_topic_filter_spec("comet", patterns, windows[1:])
+                self.assertEqual(spec["ranges"], [[18, 10]])
+
     def test_deduplicate_windows_preserves_multiple_spans(self):
         w1 = {
             "window_start": 10,
@@ -771,6 +802,40 @@ class NearDuplicatesCliTests(unittest.TestCase):
         report = json.loads(buf.getvalue())
         self.assertEqual(report["near_duplicate_mentions_found"], 0)
         self.assertEqual(report["statistics"], {"error": "no target deltas"})
+
+    def test_filter_omits_empty_window_and_counts_partial_tail(self):
+        for directory in (self.orig_dir, self.fork_dir):
+            path = directory / "recipe.json"
+            recipe = json.loads(path.read_text(encoding="utf-8"))
+            recipe["context"] = 8
+            path.write_text(json.dumps(recipe), encoding="utf-8")
+        # Page 102 has three windows with 0, 8 and 3 targets. Only the first
+        # and last contain a match. The empty one must not affect fork timing.
+        path = self.wiki_dir / "documents.jsonl"
+        docs = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        docs[1]["targets"] = 11
+        docs[2]["target_start"] = 21
+        path.write_text("".join(json.dumps(d) + "\n" for d in docs), encoding="utf-8")
+        mask = np.ones(50, dtype=np.uint8)
+        mask[10:18] = 0
+        mask[26] = 0
+        mask.tofile(self.wiki_dir / "mask.u8")
+        tokens = np.fromfile(self.wiki_dir / "tokens.u16", dtype=np.uint16)
+        tokens[28] = 1 + OFFSET
+        tokens.tofile(self.wiki_dir / "tokens.u16")
+        (self.wiki_dir / "stream.json").write_text('{"targets": 41}', encoding="utf-8")
+
+        output = self.root / "filter.json"
+        args = ["near_duplicates.py", "--data", str(self.data_dir),
+                "--original", str(self.orig_dir), "--fork", str(self.fork_dir),
+                "--out-filter", str(output)]
+        buf = io.StringIO()
+        with patch("sys.argv", args), patch("sys.stdout", buf):
+            nd.main()
+        report = json.loads(buf.getvalue())
+        self.assertEqual(json.loads(output.read_text(encoding="utf-8"))["ranges"], [[18, 3]])
+        self.assertEqual(report["fork_boundary"]["earliest_target_start"], 18)
+        self.assertEqual(report["fork_boundary"]["windows_at_or_after_cursor"], 1)
 
     def test_cli_end_to_end_with_sample_check(self):
         filter_out = self.root / "topic_filter_sample.json"
