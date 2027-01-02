@@ -70,6 +70,9 @@ OVL_DEVICE=cpu python ovl-code/simple/ovl.py verify --run . --weights conversati
    `local-verifications.jsonl`, and only the digest is compared. Reports written before this field
    existed have no `shapes_checked`: a missing field means the report doesn't say whether the shapes
    were checked, not that they were.
+   For an FP32 `.gguf` file or an extensionless Ollama blob, use a checkout with GGUF support.
+   GGUF verification requires the recipe committed at entry 0 and always checks tensor shapes.
+   See the [GGUF verification instructions](../simple/README.md#run-the-model-in-ollama).
 
 It fails if any of these fails, or if `anchor.json` or a timestamp is missing. `--no-anchor` and
 `--no-timestamps` skip those checks and print a warning; use them only for a run that has no anchor
