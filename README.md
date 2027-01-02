@@ -1,104 +1,92 @@
-# OpenVerifiableLLM: <br/> Language models you can check yourself
+<a name="openverifiablellm--language-models-you-can-check-yourself"></a>
 
-<p align="center">
-  <img src="docs/images/openverifiablellm_logo.png" width="160" alt="OpenVerifiableLLM logo: a speech bubble with a check mark">
-</p>
+# OpenVerifiable<wbr>LLM
 
-<p align="center">
-  <a href="https://scorecard.dev/viewer/?uri=github.com/AOSSIE-Org/OpenVerifiableLLM"><img src="https://api.scorecard.dev/projects/github.com/AOSSIE-Org/OpenVerifiableLLM/badge" alt="OpenSSF Scorecard"></a>
-  <a href="https://www.bestpractices.dev/projects/15952"><img src="https://www.bestpractices.dev/projects/15952/badge" alt="OpenSSF Best Practices"></a>
-  <a href="BestPracticesChecklist.md"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FAOSSIE-Org%2FOpenVerifiableLLM%2Fmain%2Fchecklist-status.json&query=%24.percent&suffix=%25&label=Best%20Practices&logo=openssf" alt="Best Practices"></a>
-  <a href="https://discord.gg/hjUhu33uAn"><img src="https://img.shields.io/discord/1022871757289422898?logo=discord&logoColor=white&label=Discord&labelColor=5865F2&color=57F287" alt="Discord"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License: GPL-3.0"></a>
-</p>
+<img align="right" width="64" src="docs/images/openverifiablellm_logo.png" alt="">
 
-**Replay part of a language model’s training.** Start at a published checkpoint, repeat the next
-steps and compare the result bit for bit. You can inspect the evidence without a GPU.
+**Replay one segment of training and compare the result bit for bit.**
+OpenVerifiableLLM publishes the data, code and checkpoints for a
+[23.1M-parameter language model](https://huggingface.co/AOSSIE/OpenVerifiableLLM-23M).
 
-[Try the model](#try-the-model) · [Inspect the evidence](#read-the-record) · [Check the files](#check-the-release-on-a-cpu) · [Replay a segment](#replay-a-segment) · [Contribute](CONTRIBUTING.md)
+The project reproduced **37 of 37 segments** on a second RTX 5090.
+The [published reports](#read-the-record) include **no checks from outside the project**.
 
-The project trained the [23.1M-parameter model](https://huggingface.co/AOSSIE/OpenVerifiableLLM-23M)
-with one pass over eligible English Wikipedia articles, then three passes over 3,481 conversations.
-It often gives wrong answers.
+[CPU check](#check-the-release-on-a-cpu) · [RTX 5090 replay](#replay-a-segment) · [Ollama demo](#try-the-model) · [Contribute](CONTRIBUTING.md)
 
-## Getting started
+<a name="getting-started"></a>
 
-### Try the model
+## Check the release on a CPU
 
-[Install Ollama](https://ollama.com/download), then run this command on your computer.
+Check the weights against the timestamped record. Allow about 189 MiB for release files plus
+space for Python dependencies in `./ovl-check/`.
 
-```bash
-ollama run ryoari/openverifiablellm "Tell me about the Moon."
-```
-
-The first run downloads about 143 MB of weights. This demo generates text. The CPU check below
-uses separate PyTorch files. [Check the Ollama model digest](simple/README.md#run-the-model-in-ollama).
-
-### Read the record
-
-Open the [published check results](https://huggingface.co/datasets/AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence/blob/96dc282a/release/simple-run/verifications.jsonl)
-in your browser. Find `"segment": 8`. The same row names the checker (`project second pod`) and
-shows `MATCH`. Count distinct segment numbers to measure coverage. A repeat adds a row without
-covering another segment. These rows are project reports. The timestamped release hash list
-does not include `verifications.jsonl`.
-
-| In the [release snapshot](https://huggingface.co/datasets/AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence/tree/96dc282a/release/simple-run) | Result |
-|---|---|
-| Recorded checks | 46 |
-| Segments the project reproduced on a second RTX 5090 | **37 of 37** |
-| Checks from outside the project in this snapshot | **0** |
-
-Of the 37 segments, 34 contain training updates. Segments 31, 33 and 35 only change the training
-phase or epoch. See [how to read the evidence](docs/how-it-works.md#results).
-
-### Check the release on a CPU
-
-Use Bash, Git, Python 3.12 or newer with `venv` and pip, OpenSSL, system CA certificates and
-an internet connection. On macOS, [set up OpenSSL 3 first](docs/verify.md#macos-setup).
+Use Bash, Git, Python 3.12 or newer with `venv` and pip, OpenSSL, system CA certificates
+and an internet connection. On macOS, [set up OpenSSL 3 first](docs/verify.md#macos-setup).
 
 ```bash
 git clone --depth 1 https://github.com/AOSSIE-Org/OpenVerifiableLLM
 bash OpenVerifiableLLM/simple/check_release.sh
 ```
 
-From an existing clone, run `bash simple/check_release.sh` instead. By default, the script creates
-`./ovl-check/` in your current directory. It downloads about 189 MiB of release files and installs
-the Python dependencies in a virtual environment.
-It checks file hashes, the chain, both timestamps and the conversation weights. Look for these lines.
+From an existing clone, run `bash simple/check_release.sh` instead. Look for both lines.
 
 ```text
 verify PASS: 2 checks; 0 of 37 segments
 OVL release check PASS: the released model matches its timestamped training record.
 ```
 
-**Zero is expected.** This checks consistency without repeating training.
-[Find the report or troubleshoot a failure](docs/verify.md#1-consistency-check-without-a-gpu).
-You can also [chat with the files you just checked](simple/README.md#chat-with-the-checked-weights).
+**Why zero?** The script checks file hashes, the chain, both timestamps and the conversation
+weights. It repeats no training. The final line confirms the check passed.
 
-### Replay a segment
+[Find the report or fix a failed check](docs/verify.md#1-consistency-check-without-a-gpu) · [Chat with the checked weights](simple/README.md#chat-with-the-checked-weights)
 
-On an **RTX 5090**, you can repeat one interval of training. For example, load checkpoint 8,
-run segment 8 and compare the full state with entry 9. A match applies to that interval.
+## Replay a segment
 
-[Read the GPU instructions](docs/verify.md#2-one-segment-one-click) before renting. Allow about
-22 GB of downloads and an hour. The project estimated US$1–1.50 at the time. Check the current
-rate and terminate the pod even if the check fails.
+On an **RTX 5090**, load checkpoint 8, repeat the training steps in segment 8 and compare
+the hash of the resulting model and optimizer state with entry 9. A match covers that segment.
+
+[Follow the replay instructions](docs/verify.md#2-one-segment-one-click) before renting.
+Allow about 22 GB of downloads and an hour. The project estimated US$1–1.50 at the time.
+Check the current rate and terminate the pod even if the check fails.
+
+## Try the model
+
+[Install Ollama](https://ollama.com/download) to generate text locally. The first run downloads
+about 143 MB of weights, separate from the PyTorch files above.
+
+```bash
+ollama run ryoari/openverifiablellm "Tell me about the Moon."
+```
+
+The model often gets facts wrong. In [one CPU example](simple/README.md#chat-with-the-checked-weights)
+it described the Moon as a game. [Check the Ollama model digest](simple/README.md#run-the-model-in-ollama).
+
+## Read the record
+
+[Open the report for segment 8](https://huggingface.co/datasets/AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence/blob/96dc282a/release/simple-run/verifications.jsonl#L9)
+in a browser. The checker is `project second pod` and the result is `MATCH`.
+
+The [release snapshot](https://huggingface.co/datasets/AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence/tree/96dc282a/release/simple-run)
+contains **46 reports for 37 distinct segments**. Repeated checks add rows without increasing
+coverage. The timestamped release hash list excludes this report file, `verifications.jsonl`.
+
+| What the project replayed | Segments |
+|---|---:|
+| Training updates | 34 |
+| Phase or epoch changes only (31, 33 and 35) | 3 |
+
+[How to interpret the results](docs/how-it-works.md#results)
 
 ## How it works
 
-```text
- raw Wikipedia dump ──rebuild──▶ prepared tokens ──┐
-                                                    ▼
- entry 0 ─▶ entry 1 ─▶ entry 2 ─▶ … ─▶ entry 37     chain.jsonl: each entry hashes the full
-   │          │          │                │          model + optimizer state, the data
- ckpt 0     ckpt 1     ckpt 2    …     ckpt 37       position and the previous entry
-
- check segment k: load ckpt k ─▶ replay to boundary k+1 ─▶ compare with entry k+1, bit for bit
-```
-
-The project fixed the seed and CUDA kernels and disabled TF32. Each entry links to the previous
-one. DigiCert and FreeTSA timestamped the release record on 20 October 2026. That shows the
-record existed by that date. It cannot establish when or how training took place.
+1. **Training data.** The model saw each eligible English Wikipedia article once, then
+   made three passes over 3,481 conversations.
+2. **Checkpoints.** Each of the 38 entries in `chain.jsonl` records the training
+   position and a hash of the full model and optimizer state. Each entry after the first
+   links to the previous one. The run used a fixed seed and CUDA kernels with TF32 disabled.
+3. **Timestamps.** DigiCert and FreeTSA timestamped the release record on
+   20 October 2026. This shows it existed by that date. It cannot establish when or how
+   training took place.
 
 [Method and limits](docs/how-it-works.md) · [Excluding one article](docs/how-it-works.md#verifiable-exclusion) · [Releases](https://github.com/AOSSIE-Org/OpenVerifiableLLM/releases)
 
@@ -199,6 +187,14 @@ A good bug report has the exact command, your OS, Python and PyTorch versions (a
 reproducibility problems, the GPU and CUDA version), what you expected and what happened.
 
 ## Join us
+
+<p align="center">
+  <a href="https://scorecard.dev/viewer/?uri=github.com/AOSSIE-Org/OpenVerifiableLLM"><img src="https://api.scorecard.dev/projects/github.com/AOSSIE-Org/OpenVerifiableLLM/badge" alt="OpenSSF Scorecard"></a>
+  <a href="https://www.bestpractices.dev/projects/15952"><img src="https://www.bestpractices.dev/projects/15952/badge" alt="OpenSSF Best Practices"></a>
+  <a href="BestPracticesChecklist.md"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FAOSSIE-Org%2FOpenVerifiableLLM%2Fmain%2Fchecklist-status.json&query=%24.percent&suffix=%25&label=Best%20Practices&logo=openssf" alt="Best Practices"></a>
+  <a href="https://discord.gg/hjUhu33uAn"><img src="https://img.shields.io/discord/1022871757289422898?logo=discord&logoColor=white&label=Discord&labelColor=5865F2&color=57F287" alt="Discord"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License: GPL-3.0"></a>
+</p>
 
 -   **Check a segment.** [Replay a segment](#replay-a-segment) and share the result.
 -   **Contribute code or docs.** Read [CONTRIBUTING.md](CONTRIBUTING.md)
