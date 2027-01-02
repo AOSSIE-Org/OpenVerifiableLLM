@@ -65,7 +65,11 @@ OVL_DEVICE=cpu python ovl-code/simple/ovl.py verify --run . --weights conversati
    result (it needs `pip install safetensors`). With `ovl.py` from `main` (the check is not in the
    v1.1.0 tag used above yet), each tensor must also have the shape this recipe builds, when entry 0
    records the recipe, as the release does: the digest covers a tensor's bytes and element count but
-   not its shape, so a reshaped copy fails here.
+   not its shape, so a reshaped copy fails here. If entry 0 records no recipe, or a different
+   one, the shapes can't be checked: it prints a `WARNING` and records `"shapes_checked": false` in
+   `local-verifications.jsonl`, and only the digest is compared. Reports written before this field
+   existed have no `shapes_checked`: a missing field means the report doesn't say whether the shapes
+   were checked, not that they were.
 
 It fails if any of these fails, or if `anchor.json` or a timestamp is missing. `--no-anchor` and
 `--no-timestamps` skip those checks and print a warning; use them only for a run that has no anchor
