@@ -97,6 +97,9 @@ export const copy = {
       tooLarge: 'is too large for these files. Check model files with sha256sum.',
       unreadable: "couldn't be read, so it wasn't checked.",
       uncheckable: "couldn't be checked.",
+      diagnostics: 'Where it differs (hints from comparing lines and fields; the verdict comes from the exact bytes):',
+      comparedWith: 'Your browser compared these local files with evidence snapshot',
+      notVerified: 'It has not independently verified a timestamp or replayed training.',
       expected: 'Release SHA-256',
       actual: 'Your SHA-256',
       limit:

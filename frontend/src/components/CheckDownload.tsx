@@ -117,12 +117,15 @@ export const CheckDownload: React.FC<CheckDownloadProps> = ({ evidence }) => {
                       {outcome.check.match ? `✓ ${text.same}` : `✗ ${text.differs}`}
                     </strong>
                   </p>
-                  {outcome.check.findings.length > 0 && (
-                    <ul>
-                      {outcome.check.findings.map(finding => (
-                        <li key={finding}>{finding}</li>
-                      ))}
-                    </ul>
+                  {outcome.check.diagnostics.length > 0 && (
+                    <div className="dl-diagnostics">
+                      <p className="source">{text.diagnostics}</p>
+                      <ul>
+                        {outcome.check.diagnostics.map(diagnostic => (
+                          <li key={diagnostic}>{diagnostic}</li>
+                        ))}
+                      </ul>
+                    </div>
                   )}
                   <details className="more">
                     <summary>SHA-256</summary>
@@ -136,6 +139,11 @@ export const CheckDownload: React.FC<CheckDownloadProps> = ({ evidence }) => {
               ),
             )}
           </ul>
+        )}
+        {!busy && outcomes.some(outcome => outcome.kind === 'checked') && (
+          <p className="source dl-compared">
+            {text.comparedWith} <code>{evidence.revision}</code>. {text.notVerified}
+          </p>
         )}
       </div>
       <p className="source">{text.limit}</p>

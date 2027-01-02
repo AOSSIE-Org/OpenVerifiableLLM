@@ -71,6 +71,26 @@ describe('CheckDownload component', () => {
     expect(zone).not.toHaveClass('over');
   });
 
+  it('fails a CRLF copy on its bytes, explains it separately, and names the snapshot it compared with', async () => {
+    render(<CheckDownload evidence={evidence} />);
+    await userEvent.upload(
+      screen.getByLabelText('Choose files', { selector: 'input' }),
+      new File([chainText.replaceAll('\n', '\r\n')], 'chain.jsonl'),
+    );
+    const verdict = await screen.findByText(/Differs from the release/);
+    const item = verdict.closest('li') as HTMLElement;
+    expect(within(item).getByText(/the verdict comes from the exact bytes/)).toBeInTheDocument();
+    expect(within(item).getByText(/CRLF/)).toBeInTheDocument();
+    const compared = screen.getByText(/compared these local files with evidence snapshot/);
+    expect(compared).toHaveTextContent(evidence.revision);
+    expect(compared).toHaveTextContent('has not independently verified a timestamp or replayed training');
+  });
+
+  it('names no snapshot before any file is checked', () => {
+    render(<CheckDownload evidence={evidence} />);
+    expect(screen.queryByText(/compared these local files/)).not.toBeInTheDocument();
+  });
+
   it('says what it does not check', () => {
     render(<CheckDownload evidence={evidence} />);
     expect(screen.getByText(/run ovl.py verify/)).toBeInTheDocument();

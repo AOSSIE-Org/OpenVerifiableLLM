@@ -58,7 +58,7 @@ describe('checkFile on the honest release files', () => {
     const check = checkFile(evidence, file, encode(text));
     expect(check.actual).toBe(expectedHashes(evidence)[file]);
     expect(check.match).toBe(true);
-    expect(check.findings).toEqual([]);
+    expect(check.diagnostics).toEqual([]);
   });
 });
 
@@ -70,7 +70,7 @@ describe('checkFile on changed files', () => {
     lines[12] = JSON.stringify(sorted(record)).replaceAll('":', '": ').replaceAll(',"', ', "');
     const check = checkFile(evidence, 'chain.jsonl', encode(`${lines.join('\n')}\n`));
     expect(check.match).toBe(false);
-    expect(check.findings).toEqual([
+    expect(check.diagnostics).toEqual([
       'Boundary 12: model differs from the release.',
       'Broken chain link or index at boundary 13.',
     ]);
@@ -83,7 +83,7 @@ describe('checkFile on changed files', () => {
     lines[lines.length - 1] = JSON.stringify(last);
     const check = checkFile(evidence, 'chain.jsonl', encode(lines.join('\n') + '\n'));
     expect(check.match).toBe(false);
-    expect(check.findings).toContain('The computed chain head differs from the release anchor.');
+    expect(check.diagnostics).toContain('The computed chain head differs from the release anchor.');
   });
 
   it('checks indexes even when the previous pointers match', () => {
@@ -92,7 +92,7 @@ describe('checkFile on changed files', () => {
     record.index = 2;
     lines[0] = JSON.stringify(record);
     const check = checkFile(evidence, 'chain.jsonl', encode(lines.join('\n') + '\n'));
-    expect(check.findings).toContain('Broken chain link or index at boundary 0.');
+    expect(check.diagnostics).toContain('Broken chain link or index at boundary 0.');
   });
 
   it.each(['0.0', '0e0', '0E+0'])('rejects a non-integer index token %s', token => {
@@ -100,8 +100,8 @@ describe('checkFile on changed files', () => {
     lines[0] = lines[0].replace(/"index": 0(?=,|})/, '"index": ' + token);
     const check = checkFile(evidence, 'chain.jsonl', encode(lines.join('\n') + '\n'));
     expect(check.match).toBe(false);
-    expect(check.findings).toContain('Boundary 0: index differs from the release.');
-    expect(check.findings).toContain('Broken chain link or index at boundary 0.');
+    expect(check.diagnostics).toContain('Boundary 0: index differs from the release.');
+    expect(check.diagnostics).toContain('Broken chain link or index at boundary 0.');
   });
 
   it('accepts an integer negative zero index for chain-link diagnostics', () => {
@@ -109,7 +109,7 @@ describe('checkFile on changed files', () => {
     lines[0] = lines[0].replace(/"index": 0(?=,|})/, '"index": -0');
     const check = checkFile(evidence, 'chain.jsonl', encode(lines.join('\n') + '\n'));
     expect(check.match).toBe(false);
-    expect(check.findings).toEqual([
+    expect(check.diagnostics).toEqual([
       'Boundary 0: same values, written differently (spacing or key order), which changes its hash.',
     ]);
   });
@@ -120,7 +120,7 @@ describe('checkFile on changed files', () => {
     lines[12] = lines[12].replace(record.model, '0'.repeat(64));
     const check = checkFile(evidence, 'chain.jsonl', encode(lines.join('\r\n') + '\r\n'));
     expect(check.match).toBe(false);
-    expect(check.findings).toEqual([
+    expect(check.diagnostics).toEqual([
       'Boundary 12: model differs from the release.',
       'Broken chain link or index at boundary 13.',
     ]);
@@ -130,20 +130,29 @@ describe('checkFile on changed files', () => {
     const changed = hashListText.replace(evidence.releaseHashes['chain.jsonl'], 'a'.repeat(64));
     const check = checkFile(evidence, 'release-hashes.txt', encode(changed.replaceAll('\n', '\r\n')));
     expect(check.match).toBe(false);
-    expect(check.findings).toEqual(['Different hash for chain.jsonl.']);
+    expect(check.diagnostics).toEqual(['Different hash for chain.jsonl.']);
   });
 
   it('reports a truncated chain', () => {
     const lines = evidence.chain.map(entry => entry.record).slice(0, -1);
     const check = checkFile(evidence, 'chain.jsonl', encode(`${lines.join('\n')}\n`));
-    expect(check.findings[0]).toBe(`The file has ${lines.length} entries; the release has ${evidence.chain.length}.`);
+    expect(check.diagnostics[0]).toBe(`The file has ${lines.length} entries; the release has ${evidence.chain.length}.`);
+  });
+
+  it('reports a last entry cut off partway through', () => {
+    const lines = evidence.chain.map(entry => entry.record);
+    const last = lines[lines.length - 1];
+    lines[lines.length - 1] = last.slice(0, Math.floor(last.length / 2));
+    const check = checkFile(evidence, 'chain.jsonl', encode(lines.join('\n')));
+    expect(check.match).toBe(false);
+    expect(check.diagnostics).toContain(`Line ${lines.length} is not a JSON chain entry.`);
   });
 
   it('tells a reformatted entry from a changed one', () => {
     const lines = evidence.chain.map(entry => entry.record);
     lines[3] = JSON.stringify(JSON.parse(lines[3]));
     const check = checkFile(evidence, 'chain.jsonl', encode(`${lines.join('\n')}\n`));
-    expect(check.findings).toEqual([
+    expect(check.diagnostics).toEqual([
       'Boundary 3: same values, written differently (spacing or key order), which changes its hash.',
     ]);
   });
@@ -163,7 +172,7 @@ describe('checkFile on changed files', () => {
     try {
       const check = checkFile(evidence, 'chain.jsonl', encode(lines.join('\n') + '\n'));
       expect(check.match).toBe(false);
-      expect(check.findings).toEqual([
+      expect(check.diagnostics).toEqual([
         'Boundary 3: model differs from the release.',
         'Boundary 4: same values, written differently (spacing or key order), which changes its hash.',
         'This browser cannot verify chain links and head for changed records; the exact-byte comparison is still valid.',
@@ -177,21 +186,21 @@ describe('checkFile on changed files', () => {
   it('points at Windows line endings and nothing else', () => {
     const check = checkFile(evidence, 'chain.jsonl', encode(chainText.replaceAll('\n', '\r\n')));
     expect(check.match).toBe(false);
-    expect(check.findings).toHaveLength(1);
-    expect(check.findings[0]).toMatch(/CRLF/);
+    expect(check.diagnostics).toHaveLength(1);
+    expect(check.diagnostics[0]).toMatch(/CRLF/);
   });
 
   it('does not claim CRLF is the only difference if a BOM is present', () => {
     const check = checkFile(evidence, 'chain.jsonl', encode('\ufeff' + chainText.replaceAll('\n', '\r\n')));
     expect(check.match).toBe(false);
-    expect(check.findings.some(f => f.includes('Only the line endings'))).toBe(false);
-    expect(check.findings.some(f => f.includes('BOM'))).toBe(true);
+    expect(check.diagnostics.some(f => f.includes('Only the line endings'))).toBe(false);
+    expect(check.diagnostics.some(f => f.includes('BOM'))).toBe(true);
   });
 
   it('names a changed anchor field', () => {
     const changed = anchorText.replace(anchorFields.chain_head_sha256, 'f'.repeat(64));
     const check = checkFile(evidence, 'anchor.json', encode(changed));
-    expect(check.findings).toEqual(["chain_head_sha256 differs from the release's anchor."]);
+    expect(check.diagnostics).toEqual(["chain_head_sha256 differs from the release's anchor."]);
   });
 
   it('names changed, missing and extra files in release-hashes.txt', () => {
@@ -201,7 +210,7 @@ describe('checkFile on changed files', () => {
       .map(line => (line.endsWith('  chain.jsonl') ? `${'a'.repeat(64)}  chain.jsonl` : line));
     changed.push(`${'b'.repeat(64)}  extra.bin`);
     const check = checkFile(evidence, 'release-hashes.txt', encode(`${changed.join('\n')}\n`));
-    expect(check.findings).toEqual([
+    expect(check.diagnostics).toEqual([
       'Different hash for chain.jsonl.',
       'Missing: recipe.json.',
       'Not in the release: extra.bin.',
@@ -211,14 +220,14 @@ describe('checkFile on changed files', () => {
   it('reports a duplicate filename even when the correct hash follows it', () => {
     const check = checkFile(evidence, 'release-hashes.txt', encode('0'.repeat(64) + '  chain.jsonl\n' + hashListText));
     expect(check.match).toBe(false);
-    expect(check.findings.some(f => f.includes('duplicate filename chain.jsonl'))).toBe(true);
+    expect(check.diagnostics.some(f => f.includes('duplicate filename chain.jsonl'))).toBe(true);
   });
 
-  it('bounds findings for a large malformed hash list', () => {
+  it('bounds diagnostics for a large malformed hash list', () => {
     const check = checkFile(evidence, 'release-hashes.txt', encode('bad\n'.repeat(200_000)));
     expect(check.match).toBe(false);
-    expect(check.findings).toContain('199995 more malformed lines.');
-    expect(check.findings.length).toBeLessThan(10);
+    expect(check.diagnostics).toContain('199995 more malformed lines.');
+    expect(check.diagnostics.length).toBeLessThan(10);
   });
 
   it('fails a one-byte change in every file', () => {
@@ -231,13 +240,13 @@ describe('checkFile on changed files', () => {
       bytes[10] ^= 1;
       const check = checkFile(evidence, file, bytes);
       expect(check.match, file).toBe(false);
-      expect(check.findings.length, file).toBeGreaterThan(0);
+      expect(check.diagnostics.length, file).toBeGreaterThan(0);
     }
   });
 
   it('rejects bytes that are not text', () => {
     const check = checkFile(evidence, 'anchor.json', new Uint8Array([0xff, 0xfe, 0x00]));
-    expect(check.findings).toEqual(['It is not UTF-8 text, so it is not this release file.']);
+    expect(check.diagnostics).toEqual(['It is not UTF-8 text, so it is not this release file.']);
   });
 });
 

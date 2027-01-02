@@ -973,6 +973,15 @@ table.sr-only {
   font-size: var(--fs-sm);
 }
 
+/* The hints sit under the verdict, labelled, so they read as an explanation and not a second verdict */
+.dl-diagnostics {
+  margin-top: 6px;
+}
+
+.dl-compared {
+  margin-top: 10px;
+}
+
 /* A tick or a cross as well as colour */
 .dl-same {
   color: var(--match);

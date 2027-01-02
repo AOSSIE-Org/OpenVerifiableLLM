@@ -1,6 +1,6 @@
 // Compares files a visitor downloaded with the release, in the browser. A file matches only
 // if its exact bytes hash to the value in the snapshot, as with sha256sum. When it doesn't,
-// the findings say where it differs. This checks the download against the snapshot the page
+// the diagnostics say where it differs. This checks the download against the snapshot the page
 // shows; it doesn't check the timestamps or recompute training. Use `ovl.py verify` for timestamps and segment replay for training.
 import type { EvidenceData } from './contracts';
 import { sha256Bytes, sha256Hex } from './sha256';
@@ -14,11 +14,14 @@ export interface FileCheck {
   file: CheckedFile;
   // The name the visitor's file had, which can differ (chain (1).jsonl)
   name: string;
+  // The verdict: true only if the exact bytes hash to the released value. Nothing below changes it.
   match: boolean;
   expected: string;
   actual: string;
-  // Where the file differs from the release, most useful first. Empty when it matches.
-  findings: string[];
+  // Hints from comparing parsed lines and fields with the snapshot, most useful first. They explain
+  // a mismatch but never decide it: a CRLF file fails the verdict even though every field is equal.
+  // Empty when the file matches.
+  diagnostics: string[];
 }
 
 // The snapshot's anchor adds the timestamp list; the anchor.json file has no such field.
@@ -56,38 +59,38 @@ export function identifyFile(name: string, bytes: Uint8Array): CheckedFile | nul
 export function checkFile(evidence: EvidenceData, file: CheckedFile, bytes: Uint8Array, name: string = file): FileCheck {
   const expected = expectedHashes(evidence)[file];
   const actual = sha256Bytes(bytes);
-  const result: FileCheck = { file, name, match: actual === expected, expected, actual, findings: [] };
+  const result: FileCheck = { file, name, match: actual === expected, expected, actual, diagnostics: [] };
   if (result.match) return result;
 
   const text = decode(bytes);
   if (text === null) {
-    result.findings.push('It is not UTF-8 text, so it is not this release file.');
+    result.diagnostics.push('It is not UTF-8 text, so it is not this release file.');
     return result;
   }
   const hasBom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
   const normalized = text.replaceAll('\r\n', '\n');
   if (text.includes('\r\n') && sha256Hex((hasBom ? '\ufeff' : '') + normalized) === expected) {
-    result.findings.push(
+    result.diagnostics.push(
       'Only the line endings differ: the file has Windows (CRLF) line endings. With LF line endings it is the released file.',
     );
     return result;
   }
   // Even if diagnostics cannot be computed, the exact-byte verdict is already known.
   try {
-    result.findings = file === 'chain.jsonl'
-      ? chainFindings(evidence, normalized)
+    result.diagnostics = file === 'chain.jsonl'
+      ? chainDiagnostics(evidence, normalized)
       : file === 'anchor.json'
-        ? anchorFindings(evidence, normalized)
-        : hashListFindings(evidence, normalized);
-    if (hasBom) result.findings.unshift('The file starts with a UTF-8 byte order mark (BOM).');
-    if (!result.findings.length) result.findings.push('The bytes differ from the release, but no single line or field explains it.');
+        ? anchorDiagnostics(evidence, normalized)
+        : hashListDiagnostics(evidence, normalized);
+    if (hasBom) result.diagnostics.unshift('The file starts with a UTF-8 byte order mark (BOM).');
+    if (!result.diagnostics.length) result.diagnostics.push('The bytes differ from the release, but no single line or field explains it.');
   } catch {
-    result.findings = ['The bytes differ from the release; detailed differences could not be computed.'];
+    result.diagnostics = ['The bytes differ from the release; detailed differences could not be computed.'];
   }
   return result;
 }
 
-function chainFindings(evidence: EvidenceData, text: string): string[] {
+function chainDiagnostics(evidence: EvidenceData, text: string): string[] {
   const lines = splitLines(text);
   const records = evidence.chain.map(entry => entry.record);
   const differing: string[] = [];
@@ -111,19 +114,19 @@ function chainFindings(evidence: EvidenceData, text: string): string[] {
         : `Boundary ${i}: same values, written differently (spacing or key order), which changes its hash.`,
     );
   }
-  const findings = [...differing];
-  if (count > differing.length) findings.push(`${count - differing.length} more entries differ.`);
+  const diagnostics = [...differing];
+  if (count > differing.length) diagnostics.push(`${count - differing.length} more entries differ.`);
   if (lines.length !== records.length) {
-    findings.unshift(`The file has ${lines.length} entries; the release has ${records.length}.`);
+    diagnostics.unshift(`The file has ${lines.length} entries; the release has ${records.length}.`);
   }
-  findings.push(...chainLinkFindings(evidence, lines));
-  return findings;
+  diagnostics.push(...chainLinkDiagnostics(evidence, lines));
+  return diagnostics;
 }
 
 // ovl.py read_chain checks each index and previous pointer against the prior
 // parsed, canonical record, and check_anchor compares the computed head.
-function chainLinkFindings(evidence: EvidenceData, lines: string[]): string[] {
-  const findings: string[] = [];
+function chainLinkDiagnostics(evidence: EvidenceData, lines: string[]): string[] {
+  const diagnostics: string[] = [];
   let broken = 0;
   let previous: string | null | undefined = null;
   // A legitimate release chain is small. Avoid hashing millions of tiny malicious entries.
@@ -137,7 +140,7 @@ function chainLinkFindings(evidence: EvidenceData, lines: string[]): string[] {
   for (let i = 0; i < lines.length; i++) {
     const { record, nonIntegerIndex } = parseChainEntry(lines[i]);
     if (!isObject(record) || nonIntegerIndex || record.index !== i || (previous !== undefined && record.previous !== previous)) {
-      if (broken++ < MAX_LISTED) findings.push(`Broken chain link or index at boundary ${i}.`);
+      if (broken++ < MAX_LISTED) diagnostics.push(`Broken chain link or index at boundary ${i}.`);
     }
     if (!isObject(record)) {
       previous = undefined;
@@ -150,16 +153,16 @@ function chainLinkFindings(evidence: EvidenceData, lines: string[]): string[] {
         : sha256Hex(canonicalRecord(lines[i]));
     } catch {
       previous = undefined;
-      if (broken++ < MAX_LISTED) findings.push(`Cannot compute the canonical hash at boundary ${i}.`);
+      if (broken++ < MAX_LISTED) diagnostics.push(`Cannot compute the canonical hash at boundary ${i}.`);
     }
   }
-  if (broken > MAX_LISTED) findings.push(`${broken - MAX_LISTED} more chain link or hash findings.`);
-  if (previous === undefined) findings.push('The chain head could not be computed.');
-  else if (previous !== evidence.anchor.chain_head_sha256) findings.push('The computed chain head differs from the release anchor.');
-  return findings;
+  if (broken > MAX_LISTED) diagnostics.push(`${broken - MAX_LISTED} more chain link or hash diagnostics.`);
+  if (previous === undefined) diagnostics.push('The chain head could not be computed.');
+  else if (previous !== evidence.anchor.chain_head_sha256) diagnostics.push('The computed chain head differs from the release anchor.');
+  return diagnostics;
 }
 
-function anchorFindings(evidence: EvidenceData, text: string): string[] {
+function anchorDiagnostics(evidence: EvidenceData, text: string): string[] {
   const parsed = parseJson(text);
   if (!isObject(parsed)) return ['It is not a JSON object, so it is not an anchor file.'];
   const published = Object.fromEntries(
@@ -171,34 +174,34 @@ function anchorFindings(evidence: EvidenceData, text: string): string[] {
     : ['Same values as the release, written differently (spacing or key order), which changes its hash.'];
 }
 
-function hashListFindings(evidence: EvidenceData, text: string): string[] {
+function hashListDiagnostics(evidence: EvidenceData, text: string): string[] {
   const listed = new Map<string, string>();
-  const findings: string[] = [];
+  const diagnostics: string[] = [];
   let malformed = 0;
   let duplicates = 0;
   splitLines(text).forEach((line, i) => {
     const match = HASH_LINE.exec(line);
     if (!match) {
-      if (malformed++ < MAX_LISTED) findings.push(`Line ${i + 1} is not a sha256sum line.`);
+      if (malformed++ < MAX_LISTED) diagnostics.push(`Line ${i + 1} is not a sha256sum line.`);
       return;
     }
     const [, hash, name] = match;
     if (listed.has(name)) {
-      if (duplicates++ < MAX_LISTED) findings.push(`Line ${i + 1}: duplicate filename ${name}.`);
+      if (duplicates++ < MAX_LISTED) diagnostics.push(`Line ${i + 1}: duplicate filename ${name}.`);
       return;
     }
     listed.set(name, hash);
   });
-  if (malformed > MAX_LISTED) findings.push(`${malformed - MAX_LISTED} more malformed lines.`);
-  if (duplicates > MAX_LISTED) findings.push(`${duplicates - MAX_LISTED} more duplicate filenames.`);
+  if (malformed > MAX_LISTED) diagnostics.push(`${malformed - MAX_LISTED} more malformed lines.`);
+  if (duplicates > MAX_LISTED) diagnostics.push(`${duplicates - MAX_LISTED} more duplicate filenames.`);
   const published = Object.entries(evidence.releaseHashes).filter(([name]) => !NOT_IN_HASH_LIST.includes(name));
   const changed = published.filter(([name, hash]) => listed.has(name) && listed.get(name) !== hash).map(([name]) => name);
   const missing = published.filter(([name]) => !listed.has(name)).map(([name]) => name);
   const extra = [...listed.keys()].filter(name => !published.some(([known]) => known === name));
-  if (changed.length) findings.push(`Different hash for ${list(changed)}.`);
-  if (missing.length) findings.push(`Missing: ${list(missing)}.`);
-  if (extra.length) findings.push(`Not in the release: ${list(extra)}.`);
-  return findings;
+  if (changed.length) diagnostics.push(`Different hash for ${list(changed)}.`);
+  if (missing.length) diagnostics.push(`Missing: ${list(missing)}.`);
+  if (extra.length) diagnostics.push(`Not in the release: ${list(extra)}.`);
+  return diagnostics;
 }
 
 function changedFields(published: Record<string, unknown>, theirs: Record<string, unknown>): string[] {
