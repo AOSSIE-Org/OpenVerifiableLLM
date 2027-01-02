@@ -935,9 +935,14 @@ def _chat_config(run_dir):
     if not isinstance(data, dict) or not isinstance(data.get("model"), dict):
         sys.exit(f"{recipe_file} is missing a valid 'model' configuration")
     model_cfg = data["model"]
+    _positive_int(model_cfg.get("vocab_size"), "vocab_size", recipe_file)
     max_seq = _positive_int(model_cfg.get("max_seq_len", 256), "max_seq_len", recipe_file)
     embed_dim = _positive_int(model_cfg.get("embed_dim", 384), "embed_dim", recipe_file)
     num_heads = _positive_int(model_cfg.get("num_heads", 6), "num_heads", recipe_file)
+    _positive_int(model_cfg.get("num_layers", 6), "num_layers", recipe_file)
+    dropout = model_cfg.get("dropout", 0.1)
+    if isinstance(dropout, bool) or not isinstance(dropout, (int, float)) or not math.isfinite(dropout) or not 0 <= dropout < 1:
+        sys.exit(f"{recipe_file} has an invalid dropout: {dropout}")
     if embed_dim % num_heads != 0:
         sys.exit(
             f"{recipe_file} requires embed_dim ({embed_dim}) to be divisible by num_heads ({num_heads})"
@@ -976,7 +981,7 @@ def cmd_chat(a):
 
     try:
         model = TinyGPT(**model_cfg).to(DEV)
-    except (TypeError, ValueError) as err:
+    except (TypeError, ValueError, RuntimeError) as err:
         sys.exit(f"invalid model configuration in recipe: {err}")
 
     try:
