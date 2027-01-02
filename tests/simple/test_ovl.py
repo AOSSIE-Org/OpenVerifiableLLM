@@ -179,6 +179,23 @@ class ChainLinkTests(unittest.TestCase):
         )
         self.assertEqual(ovl.read_chain(self.run), self.chain)
 
+    def test_chain_with_literal_u2028_in_json_string_reads(self):
+        self.chain[0]["comment"] = "Text before\u2028Text after"
+
+        for i in range(1, len(self.chain)):
+            self.chain[i]["previous"] = link(self.chain[i - 1])
+
+        content = "".join(
+            json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n"
+            for entry in self.chain
+        ).encode("utf-8")
+
+        path = self.run / "chain.jsonl"
+        path.write_bytes(content)
+
+        self.assertIn(b"\xe2\x80\xa8", content)
+        self.assertEqual(ovl.read_chain(self.run), self.chain)
+
     def test_line_that_is_not_a_json_object_is_reported_with_its_line_number(self):
         for bad in ("null", "5", "[]", '"text"'):
             with self.subTest(line=bad):
