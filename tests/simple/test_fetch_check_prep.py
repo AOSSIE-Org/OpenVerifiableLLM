@@ -37,8 +37,38 @@ def run_check_prep(prep, tmp, **env):
     return subprocess.run([BASH, "-c", script], env=env, capture_output=True, text=True)
 
 
-@unittest.skipIf(sys.platform == "win32" or not BASH, "needs POSIX bash")
+
+def bash_can_run_fixture():
+    """Probe the capability check_prep needs: Bash running a stub from a temp bin dir."""
+    with tempfile.TemporaryDirectory() as tmp:
+        bin_dir = Path(tmp) / "bin"
+        bin_dir.mkdir()
+        stub = bin_dir / "python3"
+        stub.write_text("#!/usr/bin/env bash\nprintf '%s' \"$1\"\n", encoding="utf-8")
+        stub.chmod(0o755)
+        sentinel = str(Path(tmp) / "probe path.txt")
+        env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+        cmd = [BASH, "-c", 'python3 "$1"', "check-prep-probe", sentinel]
+        try:
+            r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=10)
+        except OSError as e:
+            return False, f"bash {BASH!r} could not start probe command {cmd!r}: {e}"
+        if r.returncode != 0 or r.stdout != sentinel:
+            return False, (
+                f"bash {BASH!r} cannot run fixture stub: command {cmd!r} "
+                f"returned {r.returncode}, stdout {r.stdout!r} (expected {sentinel!r}), "
+                f"stderr {r.stderr.strip()!r}"
+            )
+        return True, ""
+
 class CheckPrepTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not BASH:
+            raise unittest.SkipTest("bash not found on PATH")
+        ok, reason = bash_can_run_fixture()
+        if not ok:
+            raise unittest.SkipTest(reason)
     def test_honest_prep_passes_and_is_marked_verified(self):
         with tempfile.TemporaryDirectory() as tmp:
             prep = Path(tmp) / "prep"
@@ -63,6 +93,13 @@ class CheckPrepTests(unittest.TestCase):
 @unittest.skipUnless(BASH, "needs bash")
 class Aria2Tests(unittest.TestCase):
     """PATH holds only the stubs, so the machine's own aria2c and apt-get are never used."""
+    @classmethod
+    def setUpClass(cls):
+        if not BASH:
+            raise unittest.SkipTest(chr(34)+chr(98)+chr(97)+chr(115)+chr(104)+chr(34))
+        ok, reason = bash_can_run_fixture()
+        if not ok:
+            raise unittest.SkipTest(reason)
 
     def source_fetch(self, tmp, **stubs):
         for name, body in stubs.items():
