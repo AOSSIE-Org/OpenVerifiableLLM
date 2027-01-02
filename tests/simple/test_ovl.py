@@ -539,6 +539,27 @@ class BenchTests(unittest.TestCase):
         req.assert_not_called()
         fresh.assert_not_called()
 
+    def test_benchmark_succeeds_with_exactly_51_updates(self):
+        loss = mock.Mock()
+        loss.item.return_value = 0.5
+
+        def fake_step(model, opt, batch, ctl):
+            return loss, ctl["cursor"] + 1, b""
+
+        batches = [(None, None) for _ in range(51)]
+        args = argparse.Namespace(data="unused", seconds=1)
+
+        with mock.patch.object(ovl, "fresh", return_value=(None, None)), \
+             mock.patch.object(ovl, "step", side_effect=fake_step), \
+             mock.patch.object(ovl, "prefetch", return_value=batches), \
+             mock.patch.object(ovl.time, "time", return_value=100.0), \
+             mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            ovl.cmd_bench(args)
+
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["updates_timed"], 1)
+
+
 
 class ForkBoundaryTests(unittest.TestCase):
     TINY_RECIPE = {
@@ -1072,28 +1093,6 @@ class AtomicSaveTests(unittest.TestCase):
         self.assertFalse(model_tmp.exists())
         self.assertFalse((self.run / "chain.jsonl").exists())
         self.assertTrue((self.run / "ckpt-00000.pt").is_file())
-
-
-class BenchTests(unittest.TestCase):
-    def test_benchmark_succeeds_with_exactly_51_updates(self):
-        loss = mock.Mock()
-        loss.item.return_value = 0.5
-
-        def fake_step(model, opt, batch, ctl):
-            return loss, ctl["cursor"] + 1, b""
-
-        batches = [(None, None) for _ in range(51)]
-        args = argparse.Namespace(data="unused", seconds=1)
-
-        with mock.patch.object(ovl, "fresh", return_value=(None, None)), \
-             mock.patch.object(ovl, "step", side_effect=fake_step), \
-             mock.patch.object(ovl, "prefetch", return_value=batches), \
-             mock.patch.object(ovl.time, "time", return_value=100.0), \
-             mock.patch("sys.stdout", new_callable=io.StringIO) as out:
-            ovl.cmd_bench(args)
-
-        report = json.loads(out.getvalue())
-        self.assertEqual(report["updates_timed"], 1)
 
 
 
