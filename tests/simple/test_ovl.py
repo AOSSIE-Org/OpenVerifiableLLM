@@ -586,7 +586,7 @@ class ForkBoundaryTests(unittest.TestCase):
         index = self.data / "wikipedia" / "documents.jsonl"
         index.write_text(json.dumps(doc) + "\n")
         manifest = self.data / "wikipedia" / "stream.json"
-        manifest.write_text(json.dumps({"files": [{"path": "documents.jsonl",
+        manifest.write_text(json.dumps({"targets": 100, "files": [{"path": "documents.jsonl",
             "sha256": hashlib.sha256(index.read_bytes()).hexdigest()}]}))
         self.chain[0]["data"] = {p: hashlib.sha256((self.data / p / "stream.json").read_bytes()).hexdigest()
                                  for p in ("wikipedia", "conversation")}
@@ -658,6 +658,52 @@ class ForkBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "checkpoint.*not found"):
             ovl.cmd_fork(self.args(0))
         self.assertFalse(Path(self.args(0).out).exists())
+
+    def _write_committed_docs(self, docs, total=100):
+        index = self.data / "wikipedia" / "documents.jsonl"
+        index.write_text("".join(json.dumps(d) + "\n" for d in docs))
+        manifest = self.data / "wikipedia" / "stream.json"
+        manifest.write_text(json.dumps({"targets": total, "files": [{"path": "documents.jsonl",
+            "sha256": hashlib.sha256(index.read_bytes()).hexdigest()}]}))
+        self.chain[0]["data"]["wikipedia"] = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        self.chain[1]["previous"] = link(self.chain[0])
+        write_chain(self.run, self.chain)
+
+    def test_fork_validates_committed_range_bounds_and_overlaps(self):
+        valid_cases = [
+            ("end_at_total", [{"identity": ["wikipedia", "42"], "target_start": 97, "targets": 3}], [[97, 3]]),
+            ("adjacent", [
+                {"identity": ["wikipedia", "42"], "target_start": 10, "targets": 5},
+                {"identity": ["wikipedia", "43"], "target_start": 15, "targets": 3},
+            ], [[10, 5], [15, 3]]),
+        ]
+        for label, docs, want in valid_cases:
+            with self.subTest(label=label):
+                self._write_committed_docs(docs)
+                out = self.root / f"fork-ok-{label}"
+                a = argparse.Namespace(run=str(self.run), out=str(out), at=0, data=str(self.data),
+                                       exclude_page=[d["identity"][1] for d in docs])
+                ovl.cmd_fork(a)
+                self.assertEqual(ovl.read_chain(out)[-1]["control"]["exclude"], {"wikipedia": want})
+
+        invalid_cases = [
+            ("one_past_total", [{"identity": ["wikipedia", "42"], "target_start": 98, "targets": 3}]),
+            ("overlapping", [
+                {"identity": ["wikipedia", "42"], "target_start": 10, "targets": 5},
+                {"identity": ["wikipedia", "43"], "target_start": 14, "targets": 3},
+            ]),
+            ("zero_count", [{"identity": ["wikipedia", "42"], "target_start": 10, "targets": 0}]),
+            ("non_int_start", [{"identity": ["wikipedia", "42"], "target_start": "10", "targets": 3}]),
+        ]
+        for label, docs in invalid_cases:
+            with self.subTest(label=label):
+                self._write_committed_docs(docs)
+                out = self.root / f"fork-bad-{label}"
+                a = argparse.Namespace(run=str(self.run), out=str(out), at=0, data=str(self.data),
+                                       exclude_page=[d["identity"][1] for d in docs])
+                with self.assertRaisesRegex(SystemExit, "invalid fork exclusion ranges"):
+                    ovl.cmd_fork(a)
+                self.assertFalse(out.exists())
 
     def verify_fork(self, segment=None, random=0, all_=False):
         """Run verify on a fork made at entry 1; return the segments it replayed."""

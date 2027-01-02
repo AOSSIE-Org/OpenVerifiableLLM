@@ -628,12 +628,16 @@ def cmd_fork(a):
         manifest = (wikipedia / "stream.json").read_bytes()
         if hashlib.sha256(manifest).hexdigest() != chain[0]["data"]["wikipedia"]:
             raise ValueError("manifest differs from entry 0")
-        files = json.loads(manifest)["files"]
+        manifest_data = json.loads(manifest)
+        files = manifest_data["files"]
         if not isinstance(files, list):
             raise ValueError("files must be an array")
         entries = [f for f in files if isinstance(f, dict) and f.get("path") == "documents.jsonl"]
         if len(entries) != 1 or "sha256" not in entries[0]:
             raise ValueError("expected one documents.jsonl entry with a sha256 digest")
+        total = manifest_data["targets"]
+        if type(total) is not int or total < 0:
+            raise ValueError("targets must be a non-negative integer")
         expected = entries[0]["sha256"]
     except (OSError, KeyError, TypeError, ValueError) as e:
         sys.exit(f"invalid wikipedia/stream.json for documents.jsonl: {e}")
@@ -655,10 +659,12 @@ def cmd_fork(a):
     if digest.hexdigest() != expected:
         sys.exit("wikipedia/documents.jsonl sha256 mismatch against wikipedia/stream.json")
     for identity, (target_start, _) in zip(docs, ranges):
-        if target_start < start["cursor"]:
+        if type(target_start) is int and type(start["cursor"]) is int and target_start < start["cursor"]:
             sys.exit(f"page {identity[1]} was already trained before boundary {k}")
     if len(docs) != len(pages):
         sys.exit("not every requested page is in the Wikipedia stream")
+    if not _valid_fork_ranges({"wikipedia": ranges}, start["cursor"], total):
+        sys.exit("invalid fork exclusion ranges")
     try:
         out.mkdir(parents=True, exist_ok=False)
     except FileExistsError:
