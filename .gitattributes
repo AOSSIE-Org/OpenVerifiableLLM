@@ -3,3 +3,7 @@
 # Raw receipts/test output are byte-preserved evidence, including HTTP CRLF and
 # captured diagnostic whitespace. Source code retains ordinary whitespace checks.
 project/evidence/** -text -whitespace
+
+# Keep committed LF bytes on checkout so the SHA-256 check in test_checker_pod.py
+# matches the file fetched by checker_pod.sh and hwmap_check.sh.
+requirements/pod.lock text eol=lf

@@ -89,6 +89,30 @@ class CheckpointReviewTests(unittest.TestCase):
         self.assertEqual((code, result["result"]), (1, "FAIL"))
         self.assertIn("weights differ from the committed chain entry", result["problems"])
 
+    def test_model_file_with_reshaped_tensor_fails(self):
+        attn = "transformer.h.0.attn.c_attn.weight"
+        rows, cols = self.ck["model"][attn].shape
+        for kind, model_name, tensor_name, shape in (
+            ("base", "base-model.pt", attn, (cols, rows)),
+            ("final", "conversation-model.pt", "transformer.wte.weight", (-1,)),
+        ):
+            with self.subTest(model_name=model_name, tensor_name=tensor_name):
+                run = self.run / f"reshaped-{kind}"
+                run.mkdir()
+                sd = {k: v.clone() for k, v in self.ck["model"].items()}
+                expected_shape = tuple(sd[tensor_name].shape)
+                sd[tensor_name] = sd[tensor_name].reshape(shape).contiguous()
+                self.assertEqual(ovl.model_digest(sd), self.entry["model"])
+                torch.save(sd, run / model_name)
+                write_chain(run, [{**self.entry, "kind": kind}])
+                code, out = run_main(run)
+                result = json.loads(out)
+                self.assertEqual((code, result["result"]), (1, "FAIL"))
+                self.assertIn(
+                    f"{tensor_name} has shape {tuple(sd[tensor_name].shape)}, expected {expected_shape}",
+                    result["problems"],
+                )
+
     def test_extra_top_level_key_fails(self):
         code, result = self.review(ck={**self.ck, "extra": torch.zeros(1)})
         self.assertEqual((code, result["result"]), (1, "FAIL"))
