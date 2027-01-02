@@ -38,18 +38,18 @@ def run_check_prep(prep, tmp, **env):
 
 
 
-def bash_can_run_fixture():
+def bash_can_run_fixture(stub_name="python3", shebang="/usr/bin/env bash"):
     """Probe the capability check_prep needs: Bash running a stub from a temp bin dir."""
     with tempfile.TemporaryDirectory() as tmp:
         bin_dir = Path(tmp) / "bin"
         bin_dir.mkdir()
-        stub = bin_dir / "python3"
-        stub.write_text("#!/usr/bin/env bash\nprintf '%s' \"$1\" > \"$2\"\n", encoding="utf-8")
+        stub = bin_dir / stub_name
+        stub.write_text(f"#!{shebang}\nprintf '%s' \"$1\" > \"$2\"\n", encoding="utf-8")
         stub.chmod(0o755)
         sentinel = str(Path(tmp) / "probe path.txt")
         out = Path(tmp) / "probe out.txt"
         env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
-        cmd = [BASH, "-c", 'python3 "$1" "$2"', "check-prep-probe", sentinel, str(out)]
+        cmd = [BASH, "-c", f'{stub_name} "$1" "$2"', "check-prep-probe", sentinel, str(out)]
         try:
             r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=10)
         except subprocess.TimeoutExpired:
@@ -100,7 +100,7 @@ class Aria2Tests(unittest.TestCase):
     def setUpClass(cls):
         if not BASH:
             raise unittest.SkipTest("bash not found on PATH")
-        ok, reason = bash_can_run_fixture()
+        ok, reason = bash_can_run_fixture("apt-get", Path(BASH).as_posix())
         if not ok:
             raise unittest.SkipTest(reason)
 
