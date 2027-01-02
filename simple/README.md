@@ -15,10 +15,10 @@ see [verify](../docs/verify.md).
 | Check one training segment of the release | `bash simple/verify_segment.sh` | RTX 5090 |
 | Do that in one click on a fresh pod | the RunPod template in [`checker_template.md`](checker_template.md), which runs [`checker_pod.sh`](checker_pod.sh) | RTX 5090 pod |
 | Chat with a trained model | `python simple/ovl.py chat --run RUN --tokenizer PREP/tokenizer/tokenizer.json "..."` | any CPU |
-| Check the release's timestamps | `python simple/stamp.py RUN --check` | `openssl` |
+| Check the per-entry timestamps of a run you trained (the release has only the anchor's, which `verify` checks) | `python simple/stamp.py RUN --check` | `openssl` |
 | Map an article to chain segments | `python simple/proof.py --data PREP --run RUN --article 12` | any CPU |
 | Train a model from scratch | `bash simple/run_full.sh` | RTX 5090 pod |
-| Rebuild the training data from the raw dump | `bash simple/rebuild_prep.sh` | CPU, ~150 GB disk, ~1 day |
+| Rebuild the training data from the raw dump | `bash simple/rebuild_prep.sh` | Linux, CPU, ~150 GB disk, ~1 day |
 | Test whether another GPU reproduces the bits | `bash simple/hwmap_check.sh` | any GPU |
 | Remove documents from a run and retrain | `python simple/ovl.py fork ...`, then `loo_eval.py` | RTX 5090 |
 | Estimate the cost of a bigger model | `python simple/bench_sizes.py --data PREP` | RTX 5090 |
@@ -29,6 +29,9 @@ data directory, `prepared/8de1d600…` in the
 [release dataset](https://huggingface.co/datasets/AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence).
 On a CPU, set `OVL_DEVICE=cpu`.
 
+`chat` rejects encoded input IDs outside the model's embedding vocabulary and generated text
+IDs absent from the supplied tokenizer. Unused embedding entries are allowed; these checks do
+not establish that the supplied tokenizer is the one used for training.
 `run_full.sh` determines training completion from the last validated entry in `chain.jsonl`.
 An incomplete record resumes from its last committed checkpoint even if `conversation-model.pt`
 was already installed. A missing or empty record starts training normally; an invalid record
@@ -37,6 +40,15 @@ which rejects a missing released model rather than regenerating it.
 
 `fork --at K` requires an existing, nonnegative boundary index in the source chain.
 Out-of-range indices are rejected before creating the fork output directory.
+When resolving article IDs to exclusion ranges, `fork` checks `wikipedia/documents.jsonl`
+against its SHA-256 entry in the chain-committed `wikipedia/stream.json`. A missing index,
+invalid hash entry or hash mismatch is rejected before the output directory is created.
+Hashing and candidate collection share one binary pass. The complete index digest is checked
+before the already-trained-page and missing-page checks, so unauthenticated candidates cannot
+determine the fork's exclusions. The row-size bound matches pinned preparation revision `3f882ad`:
+[`rows()`](https://github.com/AOSSIE-Org/OpenVerifiableLLM/blob/3f882ad9d57a0eeacb7c5db288af4242f8de5779/src/ovl_pipeline/data.py#L25-L30)
+calls [`parse_json()`](https://github.com/AOSSIE-Org/OpenVerifiableLLM/blob/3f882ad9d57a0eeacb7c5db288af4242f8de5779/src/ovl_pipeline/canonical.py#L42-L44),
+which limits the complete line, including its newline, to 16 MiB.
 
 If a fork excludes every remaining Wikipedia document, resuming `train` still records a
 `base` boundary and writes `base-model.pt` before conversation training. This boundary keeps
@@ -78,7 +90,7 @@ it mostly changes other layers.
 |---|---|
 | [`ovl.py`](ovl.py) | The loop. Commands: `train` (re-running it with the same `--out` resumes, after checking that the recipe and the prepared data are the ones entry 0 recorded), `verify` (`--weights`, `--segment`, `--random`, `--all`, `--data`; it needs the run's `anchor.json` and its two timestamps, or `--anchor FILE`; `--no-anchor` and `--no-timestamps` are only for a run that hasn't been anchored yet), `fork`, `chat`, `bench` |
 | [`model.py`](model.py), [`data.py`](data.py) | The GPT model, and the token ids, batch layout and seeding shared with the data preparation (copied unchanged from commit `3f882ad`) |
-| [`stamp.py`](stamp.py) | RFC 3161 timestamps (FreeTSA and DigiCert) for each chain entry while training runs; `--check` verifies them. `OVL_TIMESTAMP=0` turns stamping off. `OVL_OPENSSL` points verification at a specific openssl binary; on macOS use Homebrew `openssl@3`, because the system LibreSSL cannot verify the DigiCert chain |
+| [`stamp.py`](stamp.py) | RFC 3161 timestamps (FreeTSA and DigiCert) for each chain entry while training runs; `--check` verifies them. Both stop first if a line of `chain.jsonl` is not a chain entry or a link is broken, as `ovl.py verify` does. `OVL_TIMESTAMP=0` turns stamping off. `OVL_OPENSSL` points verification at a specific openssl binary; on macOS use Homebrew `openssl@3`, because the system LibreSSL cannot verify the DigiCert chain |
 | [`check_release.sh`](check_release.sh) | The laptop check in one command: a CPU-only Python environment, the release without its checkpoints, the hash list, then `ovl.py verify` |
 | [`verify_segment.sh`](verify_segment.sh) | Downloads the release's data, record and the needed checkpoints, then checks `K` random segments (or `SEGMENTS="7 8"`) |
 | [`checker_pod.sh`](checker_pod.sh) | One-click check for a fresh RTX 5090 pod: fetches the release code at a pinned revision, runs `verify_segment.sh`, prints one result line to share |

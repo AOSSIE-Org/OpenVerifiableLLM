@@ -13,8 +13,9 @@ PREP=prepared/8de1d60065b1e8e084c31c202e47367f28c8b89f11b4e895873f775bc0f7ba68
 mkdir -p "$WORK" && cd "$WORK"
 # Hash-pinned install on top of the image (which has torch and numpy). The lock is fetched from
 # GitHub and must have this exact SHA-256 (requirements/pod.lock; pod.in lists the packages).
+POD_LOCK_COMMIT=06bf3d5cd906afcf6c4353ee2b9548df12e73cbe
 POD_LOCK_SHA256=026ab3c377855e32bdfa81b48a561f67cb77afa81fa6bfef4211ec4ca6a01f2c
-curl -fsSL -o pod.lock https://raw.githubusercontent.com/AOSSIE-Org/OpenVerifiableLLM/main/requirements/pod.lock
+curl -fsSL -o pod.lock "https://raw.githubusercontent.com/AOSSIE-Org/OpenVerifiableLLM/$POD_LOCK_COMMIT/requirements/pod.lock"
 echo "$POD_LOCK_SHA256  pod.lock" | sha256sum -c --quiet - || { echo "pod.lock does not match the pinned hash" >&2; exit 1; }
 pip install --break-system-packages -q --require-hashes -r pod.lock
 python3 - "$REPO" "$REV" "$PREP" "$SEGMENT" <<'PY'

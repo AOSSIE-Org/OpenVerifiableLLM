@@ -188,6 +188,7 @@ describe('Results coverage map', () => {
 
   it('shows a segment with no checks as not checked, not as a pass or a mismatch', () => {
     const { container } = renderResults(withoutChecks(7));
+    expect(container.querySelector('.notice')).toHaveTextContent('45 checks across 36 of 37 segments');
     expect(projectCells(container)[7]).toHaveClass('none');
     expect(projectCells(container)[7]).toHaveAttribute('title', 'Segment 7: not checked, by the project');
     expect(screen.getByText(/Project: 36 \/ 37 matched \(1 not checked\)/)).toBeInTheDocument();

@@ -3,7 +3,10 @@
 # stalls at a few MB/s on the 7-14 GB streams). Files already complete are skipped.
 # Set REV to a dataset commit to check a fixed release instead of the moving `main` branch.
 REPO=AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence
-command -v aria2c >/dev/null || { apt-get update -qq && apt-get install -y -qq aria2; } >/dev/null
+if ! command -v aria2c >/dev/null; then
+  command -v apt-get >/dev/null || { echo "aria2c not found: install aria2 and run this again" >&2; exit 1; }
+  { apt-get update -qq && apt-get install -y -qq aria2; } >/dev/null
+fi
 fetch() {
   local f
   for f in "$@"; do
