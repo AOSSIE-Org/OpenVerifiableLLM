@@ -1,24 +1,26 @@
 <a name="openverifiablellm--language-models-you-can-check-yourself"></a>
 
-# OpenVerifiable<wbr>LLM
+<a name="openverifiablellm"></a>
+
+# Replay training
 
 <img align="right" width="64" src="docs/images/openverifiablellm_logo.png" alt="">
 
-**Replay one segment of training and compare the result bit for bit.**
-OpenVerifiableLLM publishes the data, code and checkpoints for a
+**OpenVerifiableLLM** publishes the data, code and checkpoints for a
 [23.1M-parameter language model](https://huggingface.co/AOSSIE/OpenVerifiableLLM-23M).
+Start from a checkpoint, replay one segment and compare the result bit for bit.
 
 The project reproduced **37 of 37 segments** on a second RTX 5090.
-The [published reports](#read-the-record) include **no checks from outside the project**.
+The [46 reports](#read-the-record) include **no outside checks**.
 
-[CPU check](#check-the-release-on-a-cpu) · [RTX 5090 replay](#replay-a-segment) · [Ollama demo](#try-the-model) · [Contribute](CONTRIBUTING.md)
+[CPU check](#check-the-release-on-a-cpu) · [RTX 5090 replay](#replay-a-segment) · [Ollama](#try-the-model) · [Contribute](CONTRIBUTING.md)
 
 <a name="getting-started"></a>
 
 ## Check the release on a CPU
 
-Check the weights against the timestamped record. Allow about 189 MiB for release files plus
-space for Python dependencies in `./ovl-check/`.
+Compare the weights with the timestamped record. The script saves about 189 MiB of files
+plus Python dependencies in `./ovl-check/`.
 
 Use Bash, Git, Python 3.12 or newer with `venv` and pip, OpenSSL, system CA certificates
 and an internet connection. On macOS, [set up OpenSSL 3 first](docs/verify.md#macos-setup).
