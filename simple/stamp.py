@@ -38,10 +38,30 @@ def query(digest):
     return b"\x30" + bytes([len(body)]) + body
 
 
+def der(data, tag):
+    """Split off the DER element at the start of data: (its content, the bytes after it)."""
+    if len(data) < 2 or data[0] != tag:
+        raise ValueError(f"no DER element with tag {tag:#04x}")
+    size, start = data[1], 2
+    if size & 0x80:  # long form: the low bits count the length bytes that follow
+        start += size & 0x7f
+        size = int.from_bytes(data[2:start], "big")
+    if start + size > len(data):
+        raise ValueError("DER element is cut off")
+    return data[start:start + size], data[start + size:]
+
+
 def granted(reply):
-    """PKIStatus of a TimeStampResp is 0 (granted) or 1 (granted with modifications)."""
-    i = 2 + (reply[1] & 0x7f if reply[1] & 0x80 else 0)  # skip the outer SEQUENCE header
-    return reply[i] == 0x30 and reply[i + 2:i + 4] == b"\x02\x01" and reply[i + 4] in (0, 1)
+    """True for a whole TimeStampResp that holds a token and whose PKIStatus is 0 (granted) or
+    1 (granted with modifications). Only the framing is read here; --check verifies the token."""
+    try:
+        body, extra = der(reply, 0x30)
+        info, token = der(body, 0x30)
+        status, _ = der(info, 0x02)
+        _, after_token = der(token, 0x30)
+    except ValueError:
+        return False
+    return status in (b"\x00", b"\x01") and not extra and not after_token
 
 
 def stamped(path):

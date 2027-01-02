@@ -14,7 +14,7 @@ _spec = importlib.util.spec_from_file_location("stamp_simple_exit", ROOT / "simp
 stamp = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(stamp)
 
-GRANTED = b"\x30\x05\x30\x03\x02\x01\x00"  # TimeStampResp with PKIStatus 0 (granted)
+GRANTED = b"\x30\x0a\x30\x03\x02\x01\x00\x30\x03\x02\x01\x03"  # TimeStampResp: PKIStatus 0 (granted), then a token
 
 
 def fake_urlopen(down=()):
