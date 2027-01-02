@@ -20,6 +20,7 @@ import torch
 import torch.nn.functional as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import loo_eval  # noqa: E402
 import ovl  # noqa: E402
 from data import BOS, OFFSET, stream_arrays  # noqa: E402
 
@@ -702,6 +703,85 @@ def load_model(path, model_config):
     return model.eval()
 
 
+def _excluded_identities(data_dir, genesis, ranges):
+    """Resolve whole-document ranges against the index committed by entry 0."""
+    directory = Path(data_dir) / "wikipedia"
+    try:
+        manifest = (directory / "stream.json").read_bytes()
+        if hashlib.sha256(manifest).hexdigest() != genesis["data"]["wikipedia"]:
+            raise ValueError("stream.json differs from entry 0")
+        files = json.loads(manifest)["files"]
+        if not isinstance(files, list):
+            raise ValueError("expected a files array")
+        indexes = [f for f in files if f["path"] == "documents.jsonl"]
+        if len(indexes) != 1:
+            raise ValueError("expected one documents.jsonl entry")
+        expected = indexes[0]["sha256"]
+    except (OSError, KeyError, TypeError, ValueError) as err:
+        sys.exit(f"invalid wikipedia/stream.json: {err}")
+
+    resolved = {}
+    digest = hashlib.sha256()
+    try:
+        with (directory / "documents.jsonl").open("rb") as index:
+            # Hash the same bytes we use for lookup, retaining only excluded rows.
+            while line := index.readline((1 << 24) + 1):
+                if len(line) > 1 << 24:
+                    raise ValueError("document index row exceeds 16 MiB")
+                digest.update(line)
+                doc = json.loads(line)
+                start, count = doc["target_start"], doc["targets"]
+                # Empty articles may share their cursor with the following article.
+                if start not in ranges or count == 0:
+                    continue
+                if type(start) is not int or type(count) is not int or count != ranges[start]:
+                    raise ValueError(f"range at {start} does not match a whole document")
+                if start in resolved:
+                    raise ValueError(f"ambiguous document at {start}")
+                resolved[start] = doc["identity"]
+    except (OSError, KeyError, TypeError, ValueError, RecursionError) as err:
+        sys.exit(f"invalid wikipedia/documents.jsonl: {err}")
+    if digest.hexdigest() != expected:
+        sys.exit("wikipedia/documents.jsonl sha256 mismatch against wikipedia/stream.json")
+    if ranges.keys() != resolved.keys():
+        sys.exit("control.exclude.wikipedia contains a range with no matching document")
+    return resolved.values()
+
+
+def resolve_excluded_pages(data_dir, genesis, entry):
+    """Check the fork's document list before using any page IDs to skip mentions."""
+    # loo_eval.check_fork has checked the range format and uniqueness of starts.
+    ranges = dict(entry["control"]["exclude"]["wikipedia"])
+    identities = _excluded_identities(data_dir, genesis, ranges)
+    # cmd_fork sorts identities and ranges independently. Never pair them by position.
+    listed = entry["fork"].get("documents")
+    if not isinstance(listed, list) or len(listed) != len(ranges):
+        sys.exit("fork.documents must list exactly the excluded documents")
+    by_page = {}
+    for identity in identities:
+        if (not isinstance(identity, list) or len(identity) < 2
+                or type(identity[1]) not in (int, str) or not str(identity[1]).strip()):
+            sys.exit("missing page identity in wikipedia/documents.jsonl")
+        page = str(identity[1])
+        if page in by_page:
+            sys.exit("duplicate excluded page in wikipedia/documents.jsonl")
+        by_page[page] = identity
+    seen = set()
+    for doc in listed:
+        if isinstance(doc, str):
+            page = doc
+        elif isinstance(doc, list) and len(doc) >= 2:
+            page = str(doc[1])
+            if loo_eval.canonical(doc) != loo_eval.canonical(by_page.get(page)):
+                sys.exit("fork.documents identity disagrees with control.exclude.wikipedia")
+        else:
+            sys.exit("invalid page identity in fork.documents")
+        if page not in by_page or page in seen:
+            sys.exit("fork.documents disagrees with control.exclude.wikipedia")
+        seen.add(page)
+    return set(by_page)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument(
@@ -764,22 +844,10 @@ def main():
     tokenizer_sha256 = hashlib.sha256(tok_bytes).hexdigest()
     tokenizer = Tokenizer.from_file(str(tok_path))
 
-    # Read fork chain to identify primary document exclusion
-    fork_chain = ovl.read_chain(a.fork)
-    fork_entry = next((e for e in fork_chain if e["kind"] == "fork"), None)
-    if not fork_entry:
-        sys.exit("no fork entry found in fork chain.jsonl")
-
+    fork_chain = loo_eval.read_chain("fork", a.fork)
+    _, _, fork_entry = loo_eval.check_fork(fork_chain)
+    excluded_pages = resolve_excluded_pages(a.data, fork_chain[0], fork_entry)
     cursor = fork_entry["control"]["cursor"]
-    excluded_pages = set()
-    for doc in fork_entry.get("fork", {}).get("documents", []):
-        if isinstance(doc, list) and len(doc) >= 2:
-            excluded_pages.add(str(doc[1]))
-        elif isinstance(doc, str):
-            excluded_pages.add(doc)
-
-    if not excluded_pages:
-        p.error("fork entry must identify the excluded primary documents")
 
     # 1. Scan target and control entity mentions in one single-pass chunked scan
     patterns = build_entity_patterns(
@@ -856,17 +924,11 @@ def main():
     )
 
     # 7. Generate filter specification
-    # Target IDs skip masked tokens. Prefer the manifest to scanning the entire mask.
-    stream_targets = (
-        ovl.targets(a.data, "wikipedia")
-        if (Path(a.data) / "wikipedia" / "stream.json").is_file()
-        else int(np.count_nonzero(mask_stream))
-    )
     filter_spec = make_topic_filter_spec(
         a.entity,
         patterns,
         windows,
-        stream_targets=stream_targets,
+        stream_targets=ovl.targets(a.data, "wikipedia"),
         tokenizer_sha256=tokenizer_sha256,
         aliases=a.alias,
         sample_check_path=a.sample_check,

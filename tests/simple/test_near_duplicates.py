@@ -665,40 +665,105 @@ class NearDuplicatesCliTests(unittest.TestCase):
         torch.save(model.state_dict(), self.orig_dir / "base-model.pt")
         torch.save(model.state_dict(), self.fork_dir / "base-model.pt")
 
+        self.identities = [d["identity"] for d in docs]
+        self.write_fork()
+
+    def write_fork(self, documents=None, ranges=None, cursor=0):
+        """Commit the fixture index and relink even the intentionally inconsistent forks."""
+        index = (self.wiki_dir / "documents.jsonl").read_bytes()
+        stream = self.wiki_dir / "stream.json"
+        stream.write_text(json.dumps({
+            "targets": sum(json.loads(line)["targets"] for line in index.splitlines()),
+            "files": [{"path": "documents.jsonl", "sha256": hashlib.sha256(index).hexdigest()}],
+        }), encoding="utf-8")
         e0 = {
             "index": 0,
             "kind": "initial",
-            "control": {"phase": "wikipedia", "cursor": 0},
+            "model": "model",
+            "state": "state",
+            "data": {"wikipedia": hashlib.sha256(stream.read_bytes()).hexdigest()},
+            "control": {"phase": "wikipedia", "cursor": cursor},
             "previous": None,
         }
         h0 = hashlib.sha256(json.dumps(e0, sort_keys=True).encode()).hexdigest()
         e1 = {
             "index": 1,
             "kind": "fork",
+            "model": e0["model"],
+            "state": e0["state"],
             "control": {
-                "phase": "wikipedia",
-                "cursor": 0,
-                "exclude": {"wikipedia": [[0, 10]]},
+                **e0["control"],
+                "exclude": {"wikipedia": [[0, 10]] if ranges is None else ranges},
             },
             "fork": {
                 "from_entry": 0,
-                "documents": [
-                    [
-                        "859cf6cc1d13007d165025247cacaf463ff8a4ad700b19e476f7626e24169116",
-                        "101",
-                        "1372000001",
-                    ]
-                ],
+                "documents": self.identities[:1] if documents is None else documents,
             },
             "previous": h0,
         }
-        fork_chain = [e0, e1]
+        e2 = {
+            "index": 2, "kind": "base", "state": "base-state", "model": "base-model",
+            "control": {**e1["control"], "cursor": json.loads(stream.read_bytes())["targets"]},
+            "previous": hashlib.sha256(json.dumps(e1, sort_keys=True).encode()).hexdigest(),
+        }
         with (self.fork_dir / "chain.jsonl").open("w", encoding="utf-8") as f:
-            for e in fork_chain:
+            for e in (e0, e1, e2):
                 f.write(json.dumps(e) + "\n")
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def assert_rejected_before_scan(self, message):
+        output = self.root / "filter.json"
+        args = ["near_duplicates.py", "--data", str(self.data_dir),
+                "--original", str(self.orig_dir), "--fork", str(self.fork_dir),
+                "--out-filter", str(output)]
+        with patch("sys.argv", args), patch.object(nd, "scan_pattern_groups") as scan:
+            scan.side_effect = AssertionError("scanned before checking exclusions")
+            with self.assertRaisesRegex(SystemExit, message):
+                nd.main()
+            scan.assert_not_called()
+        self.assertFalse(output.exists())
+
+    def test_relinked_fork_naming_another_page_fails_before_scan(self):
+        self.write_fork(documents=[self.identities[1]])  # Page 102, range for page 101.
+        self.assertEqual(len(ovl.read_chain(self.fork_dir)), 3)
+        self.assert_rejected_before_scan("fork.documents")
+
+    def test_inconsistent_exclusions_fail_before_scan(self):
+        a, b, _ = self.identities
+        for documents, ranges, message in (
+            ([], [[0, 10]], "fork.documents"),
+            ([a, b], [[0, 10]], "fork.documents"),
+            ([a], [[0, 10], [10, 20]], "fork.documents"),
+            ([a, a], [[0, 10], [10, 20]], "fork.documents"),
+            ([a[:2] + ["wrong-revision"]], [[0, 10]], "fork.documents"),
+            (["102"], [[0, 10]], "fork.documents"),
+            ([a], [[0, 9]], "whole document"),
+            ([a], [[1, 10]], "no matching document"),
+            ([a, b], [[0, 10], [0, 10]], "more than once"),
+        ):
+            with self.subTest(documents=documents, ranges=ranges):
+                self.write_fork(documents, ranges)
+                self.assert_rejected_before_scan(message)
+
+    def test_reordered_document_list_matches_ranges(self):
+        a, _, c = self.identities
+        self.write_fork([c, a], [[0, 10], [30, 20]])
+        chain = ovl.read_chain(self.fork_dir)
+        self.assertEqual(
+            nd.resolve_excluded_pages(self.data_dir, chain[0], chain[1]), {"101", "103"}
+        )
+
+    def test_uncommitted_index_or_manifest_fails_before_scan(self):
+        index = self.wiki_dir / "documents.jsonl"
+        # Even a change outside the excluded rows invalidates the index.
+        index.write_bytes(index.read_bytes().replace(b'"103"', b'"104"'))
+        self.assert_rejected_before_scan("documents.jsonl sha256 mismatch")
+        self.write_fork()
+        stream = self.wiki_dir / "stream.json"
+        stream.write_bytes(stream.read_bytes() + b" ")
+        self.assert_rejected_before_scan("stream.json differs from entry 0")
 
     def test_cli_end_to_end_with_filter_output(self):
         filter_out = self.root / "topic_filter.json"
@@ -758,12 +823,9 @@ class NearDuplicatesCliTests(unittest.TestCase):
         self.assertFalse(report["controls_matched_for_rarity"])
 
     def test_fork_boundary_counts_windows_before_merging(self):
-        path = self.fork_dir / "chain.jsonl"
-        chain = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-        chain[1]["control"]["cursor"] = 30
-        path.write_text("".join(json.dumps(e) + "\n" for e in chain), encoding="utf-8")
+        self.write_fork(documents=[self.identities[2]], ranges=[[30, 20]], cursor=10)
         tokens = np.zeros(50, dtype=np.uint16)
-        tokens[[15, 35]] = 1 + OFFSET
+        tokens[[5, 15]] = 1 + OFFSET
         tokens.tofile(self.wiki_dir / "tokens.u16")
         args = ["near_duplicates.py", "--data", str(self.data_dir),
                 "--original", str(self.orig_dir), "--fork", str(self.fork_dir)]
@@ -773,8 +835,8 @@ class NearDuplicatesCliTests(unittest.TestCase):
         report = json.loads(buf.getvalue())
         self.assertEqual(report["topic_filter_ranges"], 1)
         self.assertEqual(report["fork_boundary"], {
-            "cursor": 30,
-            "earliest_target_start": 10,
+            "cursor": 10,
+            "earliest_target_start": 0,
             "windows_before_cursor": 1,
             "windows_at_or_after_cursor": 1,
         })
@@ -814,6 +876,7 @@ class NearDuplicatesCliTests(unittest.TestCase):
         docs = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
         docs[2]["targets"] = 19
         path.write_text("".join(json.dumps(d) + "\n" for d in docs), encoding="utf-8")
+        self.write_fork()
 
         args = ["near_duplicates.py", "--data", str(self.data_dir),
                 "--original", str(self.orig_dir), "--fork", str(self.fork_dir),
@@ -848,7 +911,7 @@ class NearDuplicatesCliTests(unittest.TestCase):
         tokens = np.fromfile(self.wiki_dir / "tokens.u16", dtype=np.uint16)
         tokens[28] = 1 + OFFSET
         tokens.tofile(self.wiki_dir / "tokens.u16")
-        (self.wiki_dir / "stream.json").write_text('{"targets": 41}', encoding="utf-8")
+        self.write_fork()
 
         output = self.root / "filter.json"
         args = ["near_duplicates.py", "--data", str(self.data_dir),

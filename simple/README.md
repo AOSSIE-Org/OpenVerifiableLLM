@@ -77,8 +77,11 @@ it mostly changes other layers.
 
 `near_duplicates.py` compares loss on mentions of `--entity` (default `3I/ATLAS`) and
 explicit aliases outside the primary documents excluded by the fork. Use the prepared data
-and both base checkpoints checked with `loo_eval.py`. The tool checks model settings and
-context length, but does not verify checkpoint hashes, run ancestry or prepared data.
+and both base checkpoints checked with `loo_eval.py`. Before scanning, the tool checks
+the Wikipedia document index against the fork's recorded manifest. Each excluded range
+must cover one whole article, and the matching articles must agree with `fork.documents`.
+It also compares model settings and context length. Checkpoint hashes, run ancestry
+and the token and mask files still require the separate precheck.
 
 ```bash
 python simple/near_duplicates.py \
