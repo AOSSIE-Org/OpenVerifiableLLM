@@ -2,8 +2,8 @@
 import argparse
 from collections import defaultdict
 import hashlib
-import importlib.util
 import io
+import importlib.util
 import json
 import os
 import shutil
@@ -388,6 +388,118 @@ class WeightsMatchTests(unittest.TestCase):
             fail_report = json.loads((self.run / "local-verifications.jsonl").read_text().splitlines()[-1])
             self.assertEqual(fail_report["result"], "FAIL")
             self.assertIsNone(fail_report["checks"][0]["chain_entry"])
+
+
+class VerifySegmentSelectionTests(unittest.TestCase):
+    """A segment named more than once in `--segment` is replayed and counted once (#399)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.run = Path(self.tmp.name)
+        self.chain = fake_chain([(k, tiny_state(i)) for i, k in enumerate(("initial", "progress", "base", "final"))])
+        write_chain(self.run, self.chain)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def verify(self, segment, random=0, match=True):
+        """Run cmd_verify with the replay stubbed out; return (replayed segments, stdout, report)."""
+        a = argparse.Namespace(run=str(self.run), data=str(self.run / "data"), weights=None, segment=segment,
+                               random=random, all=False, anchor=None, no_anchor=True)
+        with mock.patch.object(ovl, "check_recipe_and_data"), \
+             mock.patch.object(ovl, "fresh", return_value=(mock.MagicMock(), mock.MagicMock())), \
+             mock.patch.object(ovl, "model_digest", return_value=self.chain[0]["model"]), \
+             mock.patch.object(ovl, "state_digest", return_value=self.chain[0]["state"]), \
+             mock.patch.object(ovl, "verify_segment", return_value=match) as replay, \
+             mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            if match:
+                ovl.cmd_verify(a)  # a passing check must not exit
+            else:
+                with self.assertRaises(SystemExit) as exit_:
+                    ovl.cmd_verify(a)
+                self.assertEqual(exit_.exception.code, 1)
+        report = json.loads((self.run / "local-verifications.jsonl").read_text().splitlines()[-1])
+        return [c.args[3] for c in replay.call_args_list], out.getvalue(), report
+
+    def test_repeated_segment_is_replayed_and_counted_once(self):
+        replayed, out, report = self.verify([0, 0, 0])
+        self.assertEqual(replayed, [0])
+        self.assertIn("segment 0 given 3 times; checking it once", out)
+        self.assertIn("verify PASS: 2 checks; 1 of 3 segments", out)
+        self.assertEqual([c["segment"] for c in report["checks"] if "segment" in c], [[0, 1]])
+
+    def test_distinct_segments_are_replayed_once_each_in_order(self):
+        replayed, out, _ = self.verify([2, 0, 2])
+        self.assertEqual(replayed, [0, 2])
+        self.assertIn("2 of 3 segments", out)
+        self.assertNotIn("segment 0 given", out)
+
+    def test_random_picks_do_not_repeat_a_named_segment(self):
+        replayed, out, _ = self.verify([0, 0], random=2)
+        self.assertEqual(replayed, [0, 1, 2])
+        self.assertIn("3 of 3 segments", out)
+
+    def test_mixed_repeated_indices_and_random_draw_count_each_replay_once(self):
+        # #399: repeated explicit indices alongside a random draw, in the console and the report.
+        kinds = ("initial", "progress", "progress", "progress", "progress", "final")
+        self.chain = fake_chain([(k, tiny_state(i)) for i, k in enumerate(kinds)])  # 5 segments
+        write_chain(self.run, self.chain)
+        replayed, out, report = self.verify([1, 1, 3, 3], random=1)
+        self.assertEqual(len(replayed), 3, f"expected segments 1, 3 and one random draw, got {replayed}")
+        self.assertEqual(len(set(replayed)), len(replayed), f"a segment was replayed twice: {replayed}")
+        self.assertLessEqual({1, 3}, set(replayed))
+        self.assertEqual(replayed, sorted(replayed))
+        self.assertIn("segment 1 given 2 times; checking it once", out)
+        self.assertIn("segment 3 given 2 times; checking it once", out)
+        self.assertIn("3 of 5 segments", out)
+        self.assertEqual([c["segment"] for c in report["checks"] if "segment" in c],
+                         [[k, k + 1] for k in replayed])
+
+    def test_fork_with_repeated_local_id_and_random_draw_opens_only_its_own(self):
+        # #399 + #451: a fork, one repeated local ID and a random draw. Each selected ID is
+        # replayed once, and no inherited segment is opened.
+        kinds = ("initial", "progress", "progress", "fork", "progress", "progress", "final")
+        self.chain = fake_chain([(k, tiny_state(i)) for i, k in enumerate(kinds)])
+        write_chain(self.run, self.chain)
+        first = ovl.first_own_segment(self.chain)
+        self.assertEqual(first, 2)  # segments 0 and 1 belong to the source run
+        replayed, out, report = self.verify([3, 3], random=1)
+        self.assertEqual(len(replayed), 2, f"expected segment 3 and one random draw, got {replayed}")
+        self.assertEqual(len(set(replayed)), len(replayed), f"a segment was replayed twice: {replayed}")
+        self.assertIn(3, replayed)
+        self.assertTrue(all(k >= first for k in replayed), f"an inherited segment was opened: {replayed}")
+        self.assertEqual(replayed, sorted(replayed))
+        self.assertIn("segment 3 given 2 times; checking it once", out)
+        self.assertIn("2 of 4 replayable here (2..5), 0..1 need the source run", out)
+        self.assertEqual([c["segment"] for c in report["checks"] if "segment" in c],
+                         [[k, k + 1] for k in replayed])
+
+    def test_fork_random_draw_cannot_reach_an_inherited_segment(self):
+        # A draw larger than the pool takes every replayable segment, so this pins the pool's
+        # bounds exactly rather than relying on which index the draw happens to pick.
+        kinds = ("initial", "progress", "progress", "fork", "progress", "progress", "final")
+        self.chain = fake_chain([(k, tiny_state(i)) for i, k in enumerate(kinds)])
+        write_chain(self.run, self.chain)
+        replayed, out, _ = self.verify([3, 3], random=99)
+        self.assertEqual(replayed, [2, 3, 4, 5])  # never 0 or 1
+        self.assertIn("segment 3 given 2 times; checking it once", out)
+        self.assertIn("4 of 4 replayable here (2..5), 0..1 need the source run", out)
+
+    def test_fork_rejects_an_inherited_segment_even_when_repeated(self):
+        kinds = ("initial", "progress", "progress", "fork", "progress", "progress", "final")
+        self.chain = fake_chain([(k, tiny_state(i)) for i, k in enumerate(kinds)])
+        write_chain(self.run, self.chain)
+        a = argparse.Namespace(run=str(self.run), data=str(self.run / "data"), weights=None,
+                               segment=[1, 1], random=0, all=False, anchor=None, no_anchor=True)
+        with mock.patch.object(ovl, "require_gpu"), self.assertRaises(SystemExit) as exit_:
+            ovl.cmd_verify(a)
+        self.assertIn("the fork has no checkpoints for them", str(exit_.exception))
+
+    def test_repeated_segment_that_mismatches_still_fails(self):
+        replayed, out, report = self.verify([1, 1], match=False)
+        self.assertEqual(replayed, [1])
+        self.assertIn("verify FAIL", out)
+        self.assertEqual(report["result"], "FAIL")
 
 
 class TrainResumeTests(unittest.TestCase):
