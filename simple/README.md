@@ -17,6 +17,8 @@ see [verify](../docs/verify.md).
 | Chat with a trained model | `python simple/ovl.py chat --run RUN --tokenizer PREP/tokenizer/tokenizer.json "..."` | any CPU |
 | Check the per-entry timestamps of a run you trained (the release has only the anchor's, which `verify` checks) | `python simple/stamp.py RUN --check` | `openssl` |
 | Map an article to chain segments | `python simple/proof.py --data PREP --run RUN --article 12` | any CPU |
+| Sign a segment check (after `ovl.py verify --segment`) | `python simple/checks.py sign --run RUN --checker LOGIN --round R --key ~/.ssh/id_ed25519 --out results/LOGIN-R.json` ([steps](../docs/verify.md#5-signed-check-results)) | `ssh-keygen` (OpenSSH 8.2+) |
+| Count signed segment checks | `python simple/checks.py validate --run RUN --round R --allowed-signers FILE results/*.json` | `ssh-keygen` (OpenSSH 8.2+) |
 | Train a model from scratch | `bash simple/run_full.sh` | RTX 5090 pod |
 | Rebuild the training data from the raw dump | `bash simple/rebuild_prep.sh` | Linux, CPU, ~150 GB disk, ~1 day |
 | Test whether another GPU reproduces the bits | `bash simple/hwmap_check.sh` | any GPU |
@@ -104,6 +106,7 @@ it mostly changes other layers.
 | [`bench_sizes.py`](bench_sizes.py) | Times the deterministic training step for several model sizes and prints the cost of training plus a full check |
 | [`review_ckpt.py`](review_ckpt.py) | Inspects checkpoints before publication: exact hashes, zip members, restricted load, allowed strings |
 | [`proof.py`](proof.py) | Maps a Wikipedia article's target interval in `documents.jsonl` to overlapping segments (or recorded exclusion ranges) in a supplied `chain.jsonl`, checked against entry 0's `stream.json` commitment and against `anchor.json` and its timestamps, as `verify` does |
+| [`checks.py`](checks.py) | Signed, countable segment checks: assigns each checker's segments from a drand quicknet round and their GitHub login, signs the result with their SSH key, and validates and counts signed results (one per checker per round). No PyTorch |
 | [`export_safetensors.py`](export_safetensors.py) | Exports a released model to safetensors with every weight unchanged; `verify --weights` accepts the result |
 | [`export_gguf.py`](export_gguf.py), [`Modelfile`](Modelfile) | Export a released model to GGUF for llama.cpp and Ollama, and the Ollama build file with the training chat format |
 

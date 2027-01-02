@@ -191,6 +191,65 @@ nothing to that proof or its `verify_cmd`.
 
 **Current limits:** `proof.py` does not check whether an exclusion entry appeared after training had already passed that cursor (#365), and does not replay segments, so reporting `excluded` or `trained` depends on checking the run separately with `simple/ovl.py verify`.
 
+## 5. Signed check results
+
+A line in `local-verifications.jsonl` is something anyone can write, and a checker who picks their
+own segment can be steered to segments the publisher knows are honest. `simple/checks.py` makes a
+check countable. It needs no PyTorch, only Python and OpenSSH 8.2 or newer.
+
+1. **A check window.** The project announces a future [drand](https://drand.love) quicknet round
+   `R`. Nobody, the publisher included, knows its randomness before it is published.
+2. **Your segments.** Once round `R` exists, your segments follow from the chain head, your GitHub
+   login and the round's randomness:
+   `sha256("ovl-check/1", chain head, login, randomness, i) mod segments`. You can't choose them,
+   and anyone can recompute them.
+3. **Check and sign.** Recompute them with `ovl.py verify` (it must check the anchor and its
+   timestamps), then sign the result with an SSH key that GitHub lists for you at
+   `https://github.com/LOGIN.keys`. A MISMATCH is signed and counted the same way.
+4. **Count.** Anyone validates the signed results against an `allowed_signers` file built from the
+   checkers' GitHub keys. Each result must verify for its checker, cover exactly the assigned
+   segments and name round `R` and this chain head. One result per checker per round.
+
+Checker (here `alice`, round `R`):
+
+```bash
+python simple/checks.py assign --run RUN --checker alice --round R                 # prints e.g. "7"
+python simple/ovl.py verify --data PREP --run RUN --segment 7
+mkdir -p results
+python simple/checks.py sign --run RUN --checker alice --round R --key ~/.ssh/id_ed25519 --out results/alice-R.json
+```
+
+Anyone, with the submitted files collected in `results/`:
+
+```bash
+python simple/checks.py signers alice bob > allowed_signers
+python simple/checks.py validate --run RUN --round R --allowed-signers allowed_signers results/*.json
+# ACCEPT results/alice-R.json: alice segments [7]: MATCH
+# ACCEPT results/bob-R.json: bob segments [21]: MATCH
+# round R: 2 accepted from 2 checkers, 0 rejected; segments covered 2 of 37: [7, 21]
+```
+
+`validate` exits 0 when every result is accepted, 1 when any is rejected, and 2 when all are
+accepted but at least one reports a MISMATCH. `--beacon FILE` uses a saved drand reply instead of
+fetching it.
+
+`--count K` assigns K segments per checker. Pass the same `--count` to `assign`, `sign` and
+`validate`, and recompute all K segments in one `ovl.py verify` run
+(`--segment 7 21 30`): `sign` looks for one report that recomputed exactly the assigned segments,
+and `validate` rejects a result whose segments don't match the assignment for its `--count`.
+
+**Current limits:**
+- The drand BLS signature is not verified, so the relay or saved beacon file is trusted for the
+  randomness. `checks.py` does check that the reply's randomness is `sha256(signature)`, but that
+  is a consistency check only: it catches randomness that doesn't match the signature, not a
+  fabricated reply whose randomness and signature agree. It tries two relays.
+- A signature shows which GitHub account vouches for a result. It doesn't show that the account
+  belongs to an independent person: that depends on who is admitted to `allowed_signers`.
+- The round must be announced before it happens. A round announced after its randomness was
+  public could be picked to steer checkers, so checkers should only count rounds announced in advance.
+- `verify` still writes the local report the checker signs; the signature makes the checker
+  accountable for it, it doesn't prove the recomputation happened.
+
 ## Check the timestamps by hand
 
 `verify` already does this. To do it yourself with `openssl`:
