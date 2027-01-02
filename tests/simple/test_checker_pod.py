@@ -6,7 +6,6 @@ import io
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,22 +13,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from shell_helpers import bash, stub_env, write_stub
+
 ROOT = Path(__file__).resolve().parents[2]
 CHECKER_POD = ROOT / "simple" / "checker_pod.sh"
-
-
-def _find_posix_bash():
-    if os.name != "nt":
-        return shutil.which("bash"), None
-    git_usr_bin = Path(r"C:\Program Files\Git\usr\bin")
-    bash = git_usr_bin / "bash.exe"
-    return (str(bash), str(git_usr_bin)) if bash.is_file() else (None, None)
-
-
-def _write_stub(bin_dir, name, body):
-    path = bin_dir / name
-    path.write_text("#!/bin/sh\n" + body.lstrip("\n"), encoding="utf-8", newline="\n")
-    path.chmod(0o755)
 
 
 def _extract_before_counts_script():
@@ -194,9 +181,6 @@ class CheckerPodTests(unittest.TestCase):
         self.assertIn("OVL check PASS: segment 0 MATCH | anchor MATCH, timestamp OK", out)
 
     def _run_checker_pod_shell(self, stub_verify_body, pre_existing_records=1, pre_existing_verif=None):
-        bash, extra_bin = _find_posix_bash()
-        if not bash:
-            self.skipTest("POSIX bash required")
 
         work = self.root / "pod_work"
         run_path = "release/simple-run"
@@ -251,12 +235,12 @@ class CheckerPodTests(unittest.TestCase):
 
         stub_bin = self.root / "pod_bin"
         stub_bin.mkdir(exist_ok=True)
-        _write_stub(stub_bin, "nvidia-smi", 'echo "NVIDIA GeForce RTX 5090, 595.91.07"\n')
-        _write_stub(stub_bin, "curl", 'touch pod.lock\n')
+        write_stub(stub_bin, "nvidia-smi", 'echo "NVIDIA GeForce RTX 5090, 595.91.07"\n')
+        write_stub(stub_bin, "curl", 'touch pod.lock\n')
         for cmd in ("sha256sum", "pip", "apt-get"):
-            _write_stub(stub_bin, cmd, "exit 0\n")
-        _write_stub(stub_bin, "openssl", 'echo "Verification: OK"\nexit 0\n')
-        _write_stub(
+            write_stub(stub_bin, cmd, "exit 0\n")
+        write_stub(stub_bin, "openssl", 'echo "Verification: OK"\nexit 0\n')
+        write_stub(
             stub_bin,
             "python3",
             """
@@ -267,17 +251,9 @@ exec "$REAL_PYTHON" "$@"
 """,
         )
 
-        env = os.environ.copy()
-        path_parts = [str(stub_bin)]
-        if extra_bin:
-            path_parts.append(extra_bin)
-        path_parts.append(env.get("PATH", ""))
-        env["PATH"] = os.pathsep.join(path_parts)
-        env["WORK"] = work.as_posix()
-        env["RUN_PATH"] = run_path
-        env["REAL_PYTHON"] = sys.executable
+        env = stub_env(stub_bin, WORK=work.as_posix(), RUN_PATH=run_path)
 
-        return work, subprocess.run([bash, str(CHECKER_POD)], env=env, capture_output=True, text=True, timeout=30)
+        return work, subprocess.run([bash(), str(CHECKER_POD)], env=env, capture_output=True, text=True, timeout=30)
 
     def test_uses_stamp_freetsa_certs_helper_when_present(self):
         code_dir = self.root / "repo_cwd" / "code" / "simple"
@@ -386,10 +362,7 @@ exec "$REAL_PYTHON" "$@"
         self.assertNotIn("OVL check PASS", res.stdout)
 
     def test_shell_syntax_on_posix(self):
-        bash, _ = _find_posix_bash()
-        if not bash:
-            self.skipTest("POSIX bash required")
-        res = subprocess.run([bash, "-n", str(CHECKER_POD)], capture_output=True, text=True)
+        res = subprocess.run([bash(), "-n", str(CHECKER_POD)], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
 
 
