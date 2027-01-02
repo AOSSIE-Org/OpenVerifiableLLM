@@ -29,6 +29,9 @@ data directory, `prepared/8de1d600…` in the
 [release dataset](https://huggingface.co/datasets/AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence).
 On a CPU, set `OVL_DEVICE=cpu`.
 
+`chat` rejects encoded input IDs outside the model's embedding vocabulary and generated text
+IDs absent from the supplied tokenizer. Unused embedding entries are allowed; these checks do
+not establish that the supplied tokenizer is the one used for training.
 `run_full.sh` determines training completion from the last validated entry in `chain.jsonl`.
 An incomplete record resumes from its last committed checkpoint even if `conversation-model.pt`
 was already installed. A missing or empty record starts training normally; an invalid record
