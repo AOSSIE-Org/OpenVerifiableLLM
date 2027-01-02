@@ -360,6 +360,26 @@ describe('Evidence Validator', () => {
       rejects(e => { delete e.releaseHashes['ovl-23m-chat.gguf']; }, /no hash for ovl-23m-chat\.gguf/);
     });
 
+    it('looks up the GGUF hash by release.ggufAsset, so a renamed asset is still checked', () => {
+      // Rename the asset but leave the old hash key behind. The digest lookup must follow
+      // release.ggufAsset, not a constant, so it looks for the new name and finds nothing.
+      // A test that only checked the visible download link would miss this second lookup.
+      rejects(
+        e => { e.release.ggufAsset = 'ovl-23m-chat-F32.gguf'; },
+        /no hash for ovl-23m-chat-F32\.gguf/,
+      );
+    });
+
+    it('accepts a renamed GGUF asset when its hash moves with it', () => {
+      const evidence = loadEvidence() as unknown as Loose;
+      const renamed = 'ovl-23m-chat-F32.gguf';
+      const old = evidence.release.ggufAsset;
+      evidence.release.ggufAsset = renamed;
+      evidence.releaseHashes[renamed] = evidence.releaseHashes[old];
+      delete evidence.releaseHashes[old];
+      expect(() => validateEvidence(evidence)).not.toThrow();
+    });
+
     it('fails if the anchor does not match the chain it stamped', () => {
       rejects(e => { e.anchor.chain_head_sha256 = 'a'.repeat(64); }, /Anchor chain head/);
       rejects(e => { e.anchor.chain_entries = 12; }, /Anchor records 12 chain entries/);

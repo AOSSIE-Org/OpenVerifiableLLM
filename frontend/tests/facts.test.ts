@@ -155,6 +155,26 @@ describe('facts that come from the snapshot', () => {
     expect(claimsFor(facts).forkWhy[2]).toContain('7 of the 8');
   });
 
+  it('carries a renamed GGUF asset through the digest lookup, the name and the download link', () => {
+    const evidence = loadEvidence();
+    const renamed = 'ovl-23m-chat-F32.gguf';
+    const old = evidence.release.ggufAsset;
+    // Rename the asset and move its hash with it, as a real release rename would.
+    evidence.release.ggufAsset = renamed;
+    evidence.releaseHashes[renamed] = evidence.releaseHashes[old];
+    delete evidence.releaseHashes[old];
+
+    // validateEvidence exercises the digest lookup; summarize + claimsFor the visible link.
+    const facts = summarize(validateEvidence(evidence));
+    const download = claimsFor(facts).downloads.find(d => d.name === renamed);
+
+    expect(facts.ggufAsset).toBe(renamed);
+    expect(download).toBeDefined();
+    expect(download!.url).toBe(
+      `https://github.com/AOSSIE-Org/OpenVerifiableLLM/releases/download/${facts.releaseTag}/${renamed}`,
+    );
+  });
+
   it('links the event positions to the document at the release tag', () => {
     expect(summarize(loadEvidence()).eventsSourceUrl).toBe('https://github.com/AOSSIE-Org/OpenVerifiableLLM/blob/v1.1.0/docs/how-it-works.md');
   });
