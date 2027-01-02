@@ -65,7 +65,11 @@ OVL_DEVICE=cpu python ovl-code/simple/ovl.py verify --run . --weights conversati
    result (it needs `pip install safetensors`). With `ovl.py` from `main` (the check is not in the
    v1.1.0 tag used above yet), each tensor must also have the shape this recipe builds, when entry 0
    records the recipe, as the release does: the digest covers a tensor's bytes and element count but
-   not its shape, so a reshaped copy fails here.
+   not its shape, so a reshaped copy fails here. If entry 0 records no recipe, or a different
+   one, the shapes can't be checked: it prints a `WARNING` and records `"shapes_checked": false` in
+   `local-verifications.jsonl`, and only the digest is compared. Reports written before this field
+   existed have no `shapes_checked`: a missing field means the report doesn't say whether the shapes
+   were checked, not that they were.
 
 It fails if any of these fails, or if `anchor.json` or a timestamp is missing. `--no-anchor` and
 `--no-timestamps` skip those checks and print a warning; use them only for a run that has no anchor
@@ -127,8 +131,23 @@ SEGMENTS="7 8" bash simple/verify_segment.sh   # chosen segments
 ```
 
 The script downloads the prepared data (hash-checked), the record and only the checkpoints it
-needs. It prints `segment k->k+1: MATCH` or `MISMATCH` for each segment, and appends the local
+needs. It prints `segment k->k+1: MATCH` or `MISMATCH` for each segment. At `v1.1.0` and in the
+release bundle, `verify` appends to `verifications.jsonl`. The verifier on `main` appends the local
 result to `local-verifications.jsonl` (the published `verifications.jsonl` stays untouched).
+
+The full path on `main` is `$WORK/hf/$RUN_PATH/local-verifications.jsonl`. The default directory
+is `/workspace/hf/release/simple-run` for each revision. Set `WORK` (default `/workspace`) to
+change the workspace or `RUN_PATH` (default `release/simple-run`) to select another published run.
+
+**Interrupted checks.** `verify` writes one report after all requested segments finish. If you stop
+`SEGMENTS="7 8"` during segment 8, the command leaves no new report, even if segment 7 printed
+`MATCH`. Repeating the command replays both segments.
+
+To keep a separate report for each segment, run `SEGMENTS=7 bash simple/verify_segment.sh` and
+then `SEGMENTS=8 bash simple/verify_segment.sh` in the same workspace. Check each command's exit
+status (zero means success). If the second check is interrupted, rerun just that command. It
+restarts segment 8 from its checkpoint. With `SEGMENTS` unset, repeating `K=3` draws a new sample
+that may include the same segments.
 
 ## 4. Map an article to chain segments
 

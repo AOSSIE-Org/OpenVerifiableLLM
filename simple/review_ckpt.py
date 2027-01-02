@@ -111,7 +111,7 @@ def review(path, entry, model_keys):
             "global_step": ctl.get("global_step"), "result": "PASS" if not problems else "FAIL", "problems": problems}
 
 
-def review_model(path, entry, model_keys):
+def review_model(path, entry, model_keys, model_shapes=None):
     """base-model.pt / conversation-model.pt: a bare state_dict equal to the committed model."""
     problems = []
     data = path.read_bytes()
@@ -124,6 +124,10 @@ def review_model(path, entry, model_keys):
     sd = torch.load(path, map_location="cpu", weights_only=True)
     if sorted(sd) != sorted(model_keys) or not all(torch.is_tensor(v) for v in sd.values()):
         problems.append("state names/types")
+    elif model_shapes:
+        for k, shape in model_shapes.items():
+            if k in sd and sd[k].shape != shape:
+                problems.append(f"{k} has shape {tuple(sd[k].shape)}, expected {tuple(shape)}")
     raw_ok = set(model_keys) | MODULES | {"_metadata", "version", "storage", "cpu", "cuda:0"}
     for op, arg, _ in pickletools.genops(pkl):
         if op.name == "GLOBAL" and arg not in GLOBALS:
@@ -155,7 +159,9 @@ def main():
     run = Path(sys.argv[1])
     chain = ovl.read_chain(run)
     probe = ovl.TinyGPT(**ovl.RECIPE["model"])
-    model_keys = list(probe.state_dict())
+    probe_state = probe.state_dict()
+    model_keys = list(probe_state)
+    model_shapes = {k: v.shape for k, v in probe_state.items()}
     MODULES.update(name for name, _ in probe.named_modules())
     allowed_fields.update(set(CONTROL) | ADAM_STATE | ADAM_GROUP | {"control", "model", "opt", "state", "param_groups",
                                                                    "wikipedia", "conversation", "exclude"})
@@ -188,7 +194,7 @@ def main():
     for name, kind in (("base-model.pt", "base"), ("conversation-model.pt", "final")):
         entry = next((e for e in chain if e["kind"] == kind), None)
         if entry and (run / name).exists():
-            r = review_model(run / name, entry, model_keys)
+            r = review_model(run / name, entry, model_keys, model_shapes)
             reviewed += 1
             failed |= r["result"] != "PASS"
             print(json.dumps(r, sort_keys=True), flush=True)
