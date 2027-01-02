@@ -742,6 +742,85 @@ class TestMembershipProof(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "does not verify"):
                 self.run_main()
 
+    def test_main_verifies_data_commitment_before_scanning_documents(self):
+        # Even if the requested article is absent from a tampered documents.jsonl or a
+        # mismatched stream.json, main() must fail on the data commitment first.
+        (self.wiki_dir / "documents.jsonl").write_text("", encoding="utf-8")
+        with mock.patch.object(mp, "find_article", wraps=mp.find_article) as spy:
+            with self.assertRaisesRegex(SystemExit, "data commitment check failed"):
+                self.run_main("--no-anchor")
+        spy.assert_not_called()
+
+        (self.wiki_dir / "stream.json").write_bytes(b'{"tampered": true}')
+        with mock.patch.object(mp, "find_article", wraps=mp.find_article) as spy:
+            with self.assertRaisesRegex(SystemExit, "data commitment check failed"):
+                self.run_main("--no-anchor")
+        spy.assert_not_called()
+
+    def test_main_missing_article_reports_not_found_when_data_matches(self):
+        argv = [
+            "proof.py",
+            "--data",
+            str(self.data_dir),
+            "--run",
+            str(self.run_dir),
+            "--article",
+            "99999999",
+            "--no-anchor",
+        ]
+        with mock.patch.object(sys, "argv", argv), redirect_stderr(StringIO()):
+            with self.assertRaisesRegex(SystemExit, "Article page ID '99999999' not found"):
+                mp.main()
+
+    def test_main_opens_documents_once_and_rejects_mid_read_replacement(self):
+        # main() must open documents.jsonl only once, and if the file is modified before
+        # hashing finishes, the selected row must be discarded and the check must fail.
+        doc_path = self.wiki_dir / "documents.jsonl"
+        orig_open = Path.open
+        opens = []
+
+        def tracking_open(path_self, *args, **kwargs):
+            fh = orig_open(path_self, *args, **kwargs)
+            if path_self == doc_path:
+                opens.append(path_self)
+                forged = dict(self.docs[0], target_start=999999999, targets=1)
+                with orig_open(path_self, "w", encoding="utf-8") as wf:
+                    wf.write(json.dumps(forged) + "\n")
+            return fh
+
+        self.write_anchor(self.chain)
+        with mock.patch.object(Path, "open", tracking_open):
+            with self.assertRaisesRegex(SystemExit, "data commitment check failed"):
+                self.run_main("--no-timestamps")
+
+        self.assertEqual(len(opens), 1)
+
+    def test_main_opens_documents_once_on_valid_run(self):
+        doc_path = self.wiki_dir / "documents.jsonl"
+        orig_open = Path.open
+        opens = []
+
+        def tracking_open(path_self, *args, **kwargs):
+            if path_self == doc_path:
+                opens.append(path_self)
+            return orig_open(path_self, *args, **kwargs)
+
+        self.write_anchor(self.chain)
+        with mock.patch.object(Path, "open", tracking_open):
+            proof, _ = self.run_main("--no-timestamps")
+
+        self.assertEqual(len(opens), 1)
+        self.assertEqual(proof["article"]["targets"]["start"], 0)
+        self.assertEqual(proof["segments"], [0])
+
+    def test_main_discards_selected_row_when_documents_hash_fails(self):
+        # A tampered documents.jsonl that still contains article 12 must fail the commitment
+        # check and never return a proof from the unverified row.
+        forged = dict(self.docs[0], target_start=274561003, targets=1)
+        (self.wiki_dir / "documents.jsonl").write_text(json.dumps(forged) + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(SystemExit, "data commitment check failed"):
+            self.run_main("--no-anchor")
+
 
 if __name__ == "__main__":
     unittest.main()
