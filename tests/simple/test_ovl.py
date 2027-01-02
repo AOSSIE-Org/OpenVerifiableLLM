@@ -1,8 +1,9 @@
 """CPU-only checks of simple/ovl.py using tiny fake chains (no prepared data, no GPU)."""
 import argparse
+from collections import defaultdict
 import hashlib
-import importlib.util
 import io
+import importlib.util
 import json
 import os
 import shutil
@@ -16,6 +17,7 @@ from unittest import mock
 os.environ["OVL_DEVICE"] = "cpu"
 os.environ["OVL_TIMESTAMP"] = "0"
 
+import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -388,6 +390,118 @@ class WeightsMatchTests(unittest.TestCase):
             self.assertIsNone(fail_report["checks"][0]["chain_entry"])
 
 
+class VerifySegmentSelectionTests(unittest.TestCase):
+    """A segment named more than once in `--segment` is replayed and counted once (#399)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.run = Path(self.tmp.name)
+        self.chain = fake_chain([(k, tiny_state(i)) for i, k in enumerate(("initial", "progress", "base", "final"))])
+        write_chain(self.run, self.chain)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def verify(self, segment, random=0, match=True):
+        """Run cmd_verify with the replay stubbed out; return (replayed segments, stdout, report)."""
+        a = argparse.Namespace(run=str(self.run), data=str(self.run / "data"), weights=None, segment=segment,
+                               random=random, all=False, anchor=None, no_anchor=True)
+        with mock.patch.object(ovl, "check_recipe_and_data"), \
+             mock.patch.object(ovl, "fresh", return_value=(mock.MagicMock(), mock.MagicMock())), \
+             mock.patch.object(ovl, "model_digest", return_value=self.chain[0]["model"]), \
+             mock.patch.object(ovl, "state_digest", return_value=self.chain[0]["state"]), \
+             mock.patch.object(ovl, "verify_segment", return_value=match) as replay, \
+             mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            if match:
+                ovl.cmd_verify(a)  # a passing check must not exit
+            else:
+                with self.assertRaises(SystemExit) as exit_:
+                    ovl.cmd_verify(a)
+                self.assertEqual(exit_.exception.code, 1)
+        report = json.loads((self.run / "local-verifications.jsonl").read_text().splitlines()[-1])
+        return [c.args[3] for c in replay.call_args_list], out.getvalue(), report
+
+    def test_repeated_segment_is_replayed_and_counted_once(self):
+        replayed, out, report = self.verify([0, 0, 0])
+        self.assertEqual(replayed, [0])
+        self.assertIn("segment 0 given 3 times; checking it once", out)
+        self.assertIn("verify PASS: 2 checks; 1 of 3 segments", out)
+        self.assertEqual([c["segment"] for c in report["checks"] if "segment" in c], [[0, 1]])
+
+    def test_distinct_segments_are_replayed_once_each_in_order(self):
+        replayed, out, _ = self.verify([2, 0, 2])
+        self.assertEqual(replayed, [0, 2])
+        self.assertIn("2 of 3 segments", out)
+        self.assertNotIn("segment 0 given", out)
+
+    def test_random_picks_do_not_repeat_a_named_segment(self):
+        replayed, out, _ = self.verify([0, 0], random=2)
+        self.assertEqual(replayed, [0, 1, 2])
+        self.assertIn("3 of 3 segments", out)
+
+    def test_mixed_repeated_indices_and_random_draw_count_each_replay_once(self):
+        # #399: repeated explicit indices alongside a random draw, in the console and the report.
+        kinds = ("initial", "progress", "progress", "progress", "progress", "final")
+        self.chain = fake_chain([(k, tiny_state(i)) for i, k in enumerate(kinds)])  # 5 segments
+        write_chain(self.run, self.chain)
+        replayed, out, report = self.verify([1, 1, 3, 3], random=1)
+        self.assertEqual(len(replayed), 3, f"expected segments 1, 3 and one random draw, got {replayed}")
+        self.assertEqual(len(set(replayed)), len(replayed), f"a segment was replayed twice: {replayed}")
+        self.assertLessEqual({1, 3}, set(replayed))
+        self.assertEqual(replayed, sorted(replayed))
+        self.assertIn("segment 1 given 2 times; checking it once", out)
+        self.assertIn("segment 3 given 2 times; checking it once", out)
+        self.assertIn("3 of 5 segments", out)
+        self.assertEqual([c["segment"] for c in report["checks"] if "segment" in c],
+                         [[k, k + 1] for k in replayed])
+
+    def test_fork_with_repeated_local_id_and_random_draw_opens_only_its_own(self):
+        # #399 + #451: a fork, one repeated local ID and a random draw. Each selected ID is
+        # replayed once, and no inherited segment is opened.
+        kinds = ("initial", "progress", "progress", "fork", "progress", "progress", "final")
+        self.chain = fake_chain([(k, tiny_state(i)) for i, k in enumerate(kinds)])
+        write_chain(self.run, self.chain)
+        first = ovl.first_own_segment(self.chain)
+        self.assertEqual(first, 2)  # segments 0 and 1 belong to the source run
+        replayed, out, report = self.verify([3, 3], random=1)
+        self.assertEqual(len(replayed), 2, f"expected segment 3 and one random draw, got {replayed}")
+        self.assertEqual(len(set(replayed)), len(replayed), f"a segment was replayed twice: {replayed}")
+        self.assertIn(3, replayed)
+        self.assertTrue(all(k >= first for k in replayed), f"an inherited segment was opened: {replayed}")
+        self.assertEqual(replayed, sorted(replayed))
+        self.assertIn("segment 3 given 2 times; checking it once", out)
+        self.assertIn("2 of 4 replayable here (2..5), 0..1 need the source run", out)
+        self.assertEqual([c["segment"] for c in report["checks"] if "segment" in c],
+                         [[k, k + 1] for k in replayed])
+
+    def test_fork_random_draw_cannot_reach_an_inherited_segment(self):
+        # A draw larger than the pool takes every replayable segment, so this pins the pool's
+        # bounds exactly rather than relying on which index the draw happens to pick.
+        kinds = ("initial", "progress", "progress", "fork", "progress", "progress", "final")
+        self.chain = fake_chain([(k, tiny_state(i)) for i, k in enumerate(kinds)])
+        write_chain(self.run, self.chain)
+        replayed, out, _ = self.verify([3, 3], random=99)
+        self.assertEqual(replayed, [2, 3, 4, 5])  # never 0 or 1
+        self.assertIn("segment 3 given 2 times; checking it once", out)
+        self.assertIn("4 of 4 replayable here (2..5), 0..1 need the source run", out)
+
+    def test_fork_rejects_an_inherited_segment_even_when_repeated(self):
+        kinds = ("initial", "progress", "progress", "fork", "progress", "progress", "final")
+        self.chain = fake_chain([(k, tiny_state(i)) for i, k in enumerate(kinds)])
+        write_chain(self.run, self.chain)
+        a = argparse.Namespace(run=str(self.run), data=str(self.run / "data"), weights=None,
+                               segment=[1, 1], random=0, all=False, anchor=None, no_anchor=True)
+        with mock.patch.object(ovl, "require_gpu"), self.assertRaises(SystemExit) as exit_:
+            ovl.cmd_verify(a)
+        self.assertIn("the fork has no checkpoints for them", str(exit_.exception))
+
+    def test_repeated_segment_that_mismatches_still_fails(self):
+        replayed, out, report = self.verify([1, 1], match=False)
+        self.assertEqual(replayed, [1])
+        self.assertIn("verify FAIL", out)
+        self.assertEqual(report["result"], "FAIL")
+
+
 class TrainResumeTests(unittest.TestCase):
     """Resuming `train` must use the recipe and prepared data that entry 0 recorded."""
 
@@ -580,7 +694,15 @@ class ForkBoundaryTests(unittest.TestCase):
             (self.data / phase).mkdir(parents=True)
             (self.data / phase / "stream.json").write_text("{}")
         doc = {"identity": ["wikipedia", "42"], "target_start": 10, "targets": 3}
-        (self.data / "wikipedia" / "documents.jsonl").write_text(json.dumps(doc) + "\n")
+        index = self.data / "wikipedia" / "documents.jsonl"
+        index.write_text(json.dumps(doc) + "\n")
+        manifest = self.data / "wikipedia" / "stream.json"
+        manifest.write_text(json.dumps({"files": [{"path": "documents.jsonl",
+            "sha256": hashlib.sha256(index.read_bytes()).hexdigest()}]}))
+        self.chain[0]["data"] = {p: hashlib.sha256((self.data / p / "stream.json").read_bytes()).hexdigest()
+                                 for p in ("wikipedia", "conversation")}
+        self.chain[1]["previous"] = link(self.chain[0])
+        write_chain(self.run, self.chain)
         for k in range(2):
             torch.save({"control": self.chain[k]["control"], "model": self.model_state, "opt": self.opt_state},
                        self.run / f"ckpt-{k:05d}.pt")
@@ -613,6 +735,18 @@ class ForkBoundaryTests(unittest.TestCase):
                 self.assertEqual((out / f"ckpt-{k:05d}.pt").read_bytes(),
                                  (self.run / f"ckpt-{k:05d}.pt").read_bytes())
 
+    def test_existing_output_fails_without_changing_first_fork(self):
+        args = self.args(0)
+        ovl.cmd_fork(args)
+        out = Path(args.out)
+        before = {path.relative_to(out): path.read_bytes() for path in out.rglob("*") if path.is_file()}
+
+        with self.assertRaisesRegex(SystemExit, "fork output directory .* already exists"):
+            ovl.cmd_fork(args)
+
+        after = {path.relative_to(out): path.read_bytes() for path in out.rglob("*") if path.is_file()}
+        self.assertEqual(after, before)
+
     def test_valid_index_still_requires_unforked_wikipedia_boundary(self):
         for change in ({"phase": "conversation"}, {"exclude": {"wikipedia": []}}):
             with self.subTest(change=change):
@@ -628,6 +762,54 @@ class ForkBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "checkpoint.*not found"):
             ovl.cmd_fork(self.args(0))
         self.assertFalse(Path(self.args(0).out).exists())
+
+    def verify_fork(self, segment=None, random=0, all_=False):
+        """Run verify on a fork made at entry 1; return the segments it replayed."""
+        a = self.args(1)
+        if not Path(a.out).exists():
+            ovl.cmd_fork(a)
+        v = argparse.Namespace(run=a.out, data=str(self.data), weights=None, segment=segment, random=random,
+                               all=all_, anchor=None, no_anchor=True)
+        # The initialization check runs for real: setUp builds entry 0 with fresh() under TINY_RECIPE.
+        with mock.patch.object(ovl, "check_recipe_and_data"), \
+                mock.patch.object(ovl, "verify_segment", return_value=True) as replay:
+            ovl.cmd_verify(v)
+        return [c.args[3] for c in replay.call_args_list]
+
+    def test_verify_fork_checks_only_its_own_segments(self):
+        # Entries 0..1 are the source run's; the fork holds ckpt-00001 and ckpt-00002, not ckpt-00000.
+        with mock.patch("builtins.print") as out:
+            self.assertEqual(self.verify_fork(all_=True), [1])
+            self.assertEqual(self.verify_fork(random=5), [1])
+        self.assertEqual(sum("WARNING: segments 0..0 are the source run's" in str(c) for c in out.mock_calls), 2)
+        # The summary keeps the chain's segment numbers and says when every segment the fork holds is checked.
+        self.assertIn("1 of 2 segments; 1 of 1 replayable here (1..1), 0..0 need the source run", str(out.mock_calls))
+        self.assertEqual(self.verify_fork(segment=[1]), [1])
+        with self.assertRaisesRegex(SystemExit, r"^segments 0\.\.0 are the source run's"):
+            self.verify_fork(segment=[0, 1])
+        # More random segments than the fork holds: it checks all it holds, and the summary says so.
+        with mock.patch("builtins.print") as out:
+            self.assertEqual(self.verify_fork(random=5), [1])
+        self.assertIn("1 of 2 segments; 1 of 1 replayable here (1..1), 0..0 need the source run", str(out.mock_calls))
+
+    def test_an_inherited_segment_stops_before_the_data_check_and_initialization(self):
+        a = self.args(1)
+        ovl.cmd_fork(a)
+        v = argparse.Namespace(run=a.out, data=str(self.data), weights=None, segment=[0], random=0,
+                               all=False, anchor=None, no_anchor=True)
+        with mock.patch.object(ovl, "check_recipe_and_data") as data, mock.patch.object(ovl, "fresh") as init:
+            with self.assertRaisesRegex(SystemExit, r"^segments 0\.\.0 are the source run's"):
+                ovl.cmd_verify(v)
+        data.assert_not_called()
+        init.assert_not_called()
+
+    def test_an_edited_from_entry_does_not_change_what_verify_replays(self):
+        self.verify_fork(segment=[1])
+        out = self.args(1).out
+        fork = ovl.read_chain(out)
+        fork[-1]["fork"]["from_entry"] = 99
+        write_chain(out, fork)
+        self.assertEqual(self.verify_fork(all_=True), [1])
 
     def test_missing_recipe_fails_before_creating_output(self):
         (self.run / "recipe.json").unlink()
@@ -1072,6 +1254,164 @@ class AtomicSaveTests(unittest.TestCase):
         self.assertFalse(model_tmp.exists())
         self.assertFalse((self.run / "chain.jsonl").exists())
         self.assertTrue((self.run / "ckpt-00000.pt").is_file())
+
+
+class OptimizerStateReleaseTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.data = self.root / "data"
+        recipe = {**ovl.RECIPE, "context": 4, "batch_size": 2, "boundary_every": 1, "conversation_epochs": 2,
+                  "schedule": {**ovl.RECIPE["schedule"], "warmup": 1, "wikipedia_updates": 2},
+                  "model": {"vocab_size": 16, "embed_dim": 8, "num_heads": 2, "num_layers": 1,
+                            "max_seq_len": 4, "dropout": 0, "attn_impl": "manual"}}
+        patch = mock.patch.object(ovl, "RECIPE", recipe)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for phase, updates in (("wikipedia", 2), ("conversation", 1)):
+            d = self.data / phase
+            d.mkdir(parents=True)
+            n = updates * recipe["batch_size"] * recipe["context"]
+            np.full(n, 5, dtype="<u2").tofile(d / "tokens.u16")
+            np.ones(n, dtype="u1").tofile(d / "mask.u8")
+            (d / "documents.jsonl").write_text(json.dumps({"tokens": n, "offset": 0, "target_start": 0,
+                                                           "targets": n}) + "\n")
+            (d / "stream.json").write_text(json.dumps({"targets": n}))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _checkpoint_snapshot(self, run_dir):
+        entries = ovl.read_chain(run_dir)
+        chain = [(e["kind"], e["control"], e["state"], e["model"]) for e in entries]
+        ckpt_path = run_dir / f"ckpt-{entries[-1]['index']:05d}.pt"
+        self.assertTrue(ckpt_path.is_file())
+        ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+        model = {k: v.clone() for k, v in ckpt["model"].items()}
+        opt_state = {
+            pid: {sk: sv.clone() if torch.is_tensor(sv) else sv for sk, sv in sdict.items()}
+            for pid, sdict in ckpt["opt"]["state"].items()
+        }
+        groups = [
+            {gk: list(gv) if isinstance(gv, list) else gv for gk, gv in g.items()}
+            for g in ckpt["opt"]["param_groups"]
+        ]
+        return model, opt_state, groups, ckpt["control"], chain
+
+    def _assert_snapshots_equal(self, a, b):
+        (m1, s1, g1, c1, ch1), (m2, s2, g2, c2, ch2) = a, b
+        self.assertEqual(ch1, ch2)
+        self.assertEqual(m1.keys(), m2.keys())
+        for k in m1:
+            self.assertTrue(torch.equal(m1[k], m2[k]))
+        self.assertEqual(s1.keys(), s2.keys())
+        for pid in s1:
+            self.assertEqual(s1[pid].keys(), s2[pid].keys())
+            for sk in s1[pid]:
+                v1, v2 = s1[pid][sk], s2[pid][sk]
+                if torch.is_tensor(v1):
+                    self.assertTrue(torch.equal(v1, v2))
+                else:
+                    self.assertEqual(v1, v2)
+        self.assertEqual(g1, g2)
+        self.assertEqual(c1, c2)
+        self.assertEqual(ch1, ch2)
+
+    def test_wikipedia_optimizer_state_released_on_phase_transition(self):
+        out = self.root / "run"
+        real_fresh = ovl.fresh
+        seen = {}
+
+        def tracked_fresh():
+            model, opt = real_fresh()
+            seen["wiki_opt"] = opt
+            return model, opt
+
+        with mock.patch.object(ovl, "fresh", tracked_fresh):
+            ovl.cmd_train(argparse.Namespace(data=str(self.data), out=str(out)))
+
+        self.assertEqual(len(seen["wiki_opt"].state), 0)
+        chain = ovl.read_chain(out)
+        self.assertEqual(
+            [e["kind"] for e in chain],
+            ["initial", "progress", "base", "transition", "epoch", "transition", "final"],
+        )
+        for k in range(len(chain) - 1):
+            self.assertTrue(ovl.verify_segment(str(self.data), out, chain, k))
+
+        tampered = [dict(e) for e in chain]
+        tampered[3]["state"] = "0" * 64
+        self.assertFalse(ovl.verify_segment(str(self.data), out, tampered, 2))
+
+    def test_boundary_checkpoints_and_digests_match_baseline_without_clear(self):
+        real_run = ovl.run_phases
+
+        class NoClearState(defaultdict):
+            def clear(self):
+                pass
+
+        def run_until(data, model, opt, on_boundary, stop_index, clear_state, start=None, start_kind=None, **kwargs):
+            seen = {"n": -1}
+
+            def wrapped(kind, ctl, o):
+                on_boundary(kind, ctl, o)
+                seen["n"] += 1
+                return ovl.STOP if seen["n"] == stop_index else None
+
+            if not clear_state:
+                preserved = NoClearState(dict, opt.state)
+                opt.state = preserved
+            return real_run(data, model, opt, wrapped, start, start_kind, **kwargs)
+
+        for stop_index in range(7):
+            with self.subTest(stop_index=stop_index):
+                base_dir = self.root / f"base_{stop_index}"
+                new_dir = self.root / f"new_{stop_index}"
+                with mock.patch.object(
+                    ovl, "run_phases", lambda d, m, o, cb, start=None, start_kind=None, *, i=stop_index, **kwargs: run_until(d, m, o, cb, i, False, start, start_kind, **kwargs)
+                ):
+                    ovl.cmd_train(argparse.Namespace(data=str(self.data), out=str(base_dir)))
+                with mock.patch.object(
+                    ovl, "run_phases", lambda d, m, o, cb, start=None, start_kind=None, *, i=stop_index, **kwargs: run_until(d, m, o, cb, i, True, start, start_kind, **kwargs)
+                ):
+                    ovl.cmd_train(argparse.Namespace(data=str(self.data), out=str(new_dir)))
+                self.assertEqual(len(ovl.read_chain(base_dir)), stop_index + 1)
+                self.assertEqual(len(ovl.read_chain(new_dir)), stop_index + 1)
+                self._assert_snapshots_equal(
+                    self._checkpoint_snapshot(base_dir),
+                    self._checkpoint_snapshot(new_dir),
+                )
+
+    def test_stop_at_base_boundary_preserves_wikipedia_optimizer_state(self):
+        model, opt = ovl.fresh()
+        ctl = ovl.run_phases(str(self.data), model, opt, lambda kind, c, o: ovl.STOP if kind == "base" else None)
+        self.assertEqual(ctl["phase"], "wikipedia")
+        self.assertGreater(len(opt.state), 0)
+
+    def test_resume_before_at_and_after_transition_matches_uninterrupted_run(self):
+        full = self.root / "full"
+        ovl.cmd_train(argparse.Namespace(data=str(self.data), out=str(full)))
+        full_chain = [(e["kind"], e["control"], e["state"], e["model"]) for e in ovl.read_chain(full)]
+
+        for stop_kind in ("progress", "transition", "epoch"):
+            with self.subTest(stop_kind=stop_kind):
+                resumed = self.root / f"resumed_{stop_kind}"
+                real_run = ovl.run_phases
+
+                def stop_once(data, model, opt, on_boundary, start=None, start_kind=None, *, target=stop_kind, orig=real_run, **kwargs):
+                    def wrapped(kind, ctl, o):
+                        on_boundary(kind, ctl, o)
+                        return ovl.STOP if kind == target else None
+
+                    return orig(data, model, opt, wrapped, start, start_kind, **kwargs)
+
+                with mock.patch.object(ovl, "run_phases", stop_once):
+                    ovl.cmd_train(argparse.Namespace(data=str(self.data), out=str(resumed)))
+                self.assertEqual(ovl.read_chain(resumed)[-1]["kind"], stop_kind)
+                ovl.cmd_train(argparse.Namespace(data=str(self.data), out=str(resumed)))
+
+                resumed_chain = [(e["kind"], e["control"], e["state"], e["model"]) for e in ovl.read_chain(resumed)]
+                self.assertEqual(resumed_chain, full_chain)
 
 
 if __name__ == "__main__":
