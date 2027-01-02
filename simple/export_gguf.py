@@ -90,6 +90,28 @@ def read_json(path, what):
         sys.exit(f"{what} {path} is invalid: {exc}")
 
 
+def validate_pre_tokenizer(tokenizer, path):
+    """Check the input splitting represented by tokenizer.ggml.pre = gpt-2."""
+    pre = tokenizer.get("pre_tokenizer")
+    # A one-step Sequence has the same behavior as its single pre-tokenizer.
+    while isinstance(pre, dict) and pre.get("type") == "Sequence":
+        steps = pre.get("pretokenizers")
+        if not isinstance(steps, list) or len(steps) != 1:
+            break
+        pre = steps[0]
+    if not isinstance(pre, dict) or pre.get("type") != "ByteLevel":
+        sys.exit(f"tokenizer {path}: unsupported pre-tokenizer type; expected ByteLevel "
+                 "or a single-step Sequence of ByteLevel")
+    if pre.get("add_prefix_space") is not False:
+        sys.exit(f"tokenizer {path}: unsupported ByteLevel pre-tokenizer add_prefix_space="
+                 f"{pre.get('add_prefix_space')!r}; GGUF export requires add_prefix_space=False")
+    # tokenizers' ByteLevel deserializer defaults only use_regex to True.
+    # trim_offsets changes offsets, not the token IDs exported here.
+    if pre.get("use_regex", True) is not True:
+        sys.exit(f"tokenizer {path}: unsupported ByteLevel pre-tokenizer use_regex="
+                 f"{pre.get('use_regex')!r}; GGUF export requires use_regex=True")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--run", required=True, help="run directory with recipe.json and the *-model.pt files")
@@ -130,8 +152,8 @@ def main():
         shown = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
         sys.exit(f"source checkpoint {weights} is missing tensors: {shown}")
 
-    tok = read_json(tok_path, "tokenizer")
-    tok = tok.get("model") if isinstance(tok, dict) else None
+    tokenizer = read_json(tok_path, "tokenizer")
+    tok = tokenizer.get("model") if isinstance(tokenizer, dict) else None
     if not isinstance(tok, dict) or not isinstance(tok.get("vocab"), dict) or not isinstance(tok.get("merges"), list):
         sys.exit(f"tokenizer {tok_path} must have model.vocab and model.merges")
     if not all(isinstance(t, str) and isinstance(i, int) and not isinstance(i, bool) for t, i in tok["vocab"].items()):
@@ -150,6 +172,8 @@ def main():
             merges.append(" ".join(m))
         else:
             sys.exit(f"tokenizer {tok_path}: invalid merge {m!r}")
+
+    validate_pre_tokenizer(tokenizer, tok_path)
 
     # Written beside the target and renamed only once complete, so a failure halfway
     # never leaves a broken .gguf where a good one is expected.

@@ -131,6 +131,14 @@ This is for trying the model, not for verifying it. llama.cpp uses a slightly di
 different kernels, so its outputs are close to PyTorch's but not bit-identical. To check the model,
 use the released `.pt` files and `ovl.py verify`.
 
+GGUF export expects GPT-2-style byte-level BPE. It checks that pre-tokenization uses
+`ByteLevel(add_prefix_space=False, use_regex=True)`, as in standard preparation, and rejects
+unsupported settings before writing output. A single-step `Sequence` wrapper, either value of
+`trim_offsets`, and omitted `use_regex` (which defaults to `True`) are also accepted. Matching
+vocabulary and merges alone does not guarantee the same input token IDs. This pre-tokenization
+check is separate from verifying the tokenizer's identity against a committed SHA-256; it does
+not validate arbitrary normalizers, decoders, or other tokenizer features.
+
 To build it yourself, you need the run folder and the tokenizer, and `pip install gguf torch`:
 
 ```bash
