@@ -141,6 +141,7 @@ exit 0
         env["REAL_PYTHON"] = sys.executable
         env.pop("SEGMENTS", None)
         env.pop("K", None)
+        env["OVL_DEVICE"] = "cpu"
         env.update(extra_env)
 
         res = subprocess.run([bash, str(VERIFY_SH)], env=env, capture_output=True, text=True, timeout=30)
@@ -250,6 +251,13 @@ exit 0
         rc, out = _exec_block(self.checkpoints, [str(self.chain_path), run, "30", "31"])
         self.assertEqual(rc, 0)
         self.assertEqual(out.splitlines(), [f"{run}/ckpt-00030.pt", f"{run}/ckpt-00031.pt"])
+
+    def test_no_gpu_stops_before_any_fetch(self):
+        chain_text = "\n".join(json.dumps({"index": i}) for i in range(3)) + "\n"
+        res, fetched = self._run_verify_sh(chain_text, SEGMENTS="0", OVL_DEVICE="", CUDA_VISIBLE_DEVICES="")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("needs an NVIDIA GPU", res.stderr)
+        self.assertEqual(fetched, [])
 
     def test_shell_syntax_on_posix(self):
         bash, _ = _find_posix_bash()
