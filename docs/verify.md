@@ -78,7 +78,8 @@ same command in that folder gives `chain head MATCH (39 entries)` and `MATCH cha
 Its first 31 entries are the main run's, and it has checkpoints 30–38 only, so `--all` and `--random`
 there choose from segments 30–37 and print a warning. Segments keep the main run's numbers: `--all`
 ends with `8 of 38 segments; 8 of 8 replayable here (30..37), 0..29 need the source run`. `--random`
-with more than 8 checks all 8 and ends the same way. A `--segment` below 30, alone or with others, as in
+draws from the fork's segments that train (31, 33, 35 and 37) and always replays 30, 32, 34 and 36
+(the fork entry and three transitions); with 4 or more draws it checks all 8 and ends the same way. A `--segment` below 30, alone or with others, as in
 `--segment 29 30`, stops before anything is loaded with `segments 0..29 are the source run's and the
 fork has no checkpoints for them; verify them in that run`. Check segments 0–29 in `release/simple-run/`.
 
@@ -126,11 +127,14 @@ K=3 bash simple/verify_segment.sh              # three random segments
 SEGMENTS="7 8" bash simple/verify_segment.sh   # chosen segments
 ```
 
-From a clone of this repository, a random check replays its random picks from the segments that
-train and also replays every segment without a training update (31, 33 and 35 in the release:
-about 850 MB more to download and a few seconds of GPU time). The release's `code/` folder, which
-the one-click template runs, picks from all 37, so the 110 and 169 below are the figures for
-checks made with that pinned release.
+From a clone of this repository, a random check draws its picks from the segments that train and
+also replays every segment without a training update (31, 33 and 35 in the release: about 850 MB
+more to download and a few seconds of GPU time). It prints the draws and those extra checks on
+separate lines, and its summary names the training segments replayed, or says
+`0 training updates replayed`. A random check refuses a record with a segment it can't classify
+(a missing, boolean or non-integer `control.global_step`); choose segments by number instead. The
+release's `code/` folder, which the one-click template runs, picks from all 37, so the 110 and 169
+below are the figures for checks made with that pinned release.
 
 The script downloads the prepared data (hash-checked), the record and only the checkpoints it
 needs. It prints `segment k->k+1: MATCH` or `MISMATCH` for each segment, and appends the local
