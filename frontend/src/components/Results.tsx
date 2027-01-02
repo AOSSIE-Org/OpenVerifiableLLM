@@ -2,7 +2,7 @@ import React from 'react';
 import { claimsFor } from '../content/claims';
 import { copy } from '../content/copy';
 import type { CheckOutcome, HardwareProbe, PreparationData, SegmentCoverage } from '../data/contracts';
-import { detectionOdds, type Facts } from '../data/facts';
+import { detectionOdds, needsIndependentCaveat, type Facts } from '../data/facts';
 import { Explain } from './Explain';
 import { Outcome } from './Outcome';
 
@@ -49,7 +49,7 @@ export const Results: React.FC<ResultsProps> = ({ facts, coverage, hardwareMap, 
                 {r.projectSummary}
                 {r.projectExtra}
               </b>
-              <span className={facts.independentChecked < facts.segments ? 'lg-i caveat' : 'lg-i'}>
+              <span className={needsIndependentCaveat(facts) ? 'lg-i caveat' : 'lg-i'}>
                 {r.independentSummary}
                 {r.independentExtra}
               </span>

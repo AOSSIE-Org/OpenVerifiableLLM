@@ -17,8 +17,9 @@ case "$GPU" in *"RTX 5090"*) ;; *) echo "WARNING: the run was trained on an RTX 
 mkdir -p "$WORK" && cd "$WORK"
 # Hash-pinned install on top of the image (which has torch and numpy). The lock is fetched from
 # GitHub and must have this exact SHA-256 (requirements/pod.lock; pod.in lists the packages).
+POD_LOCK_COMMIT=06bf3d5cd906afcf6c4353ee2b9548df12e73cbe
 POD_LOCK_SHA256=026ab3c377855e32bdfa81b48a561f67cb77afa81fa6bfef4211ec4ca6a01f2c
-curl -fsSL -o pod.lock https://raw.githubusercontent.com/AOSSIE-Org/OpenVerifiableLLM/main/requirements/pod.lock
+curl -fsSL -o pod.lock "https://raw.githubusercontent.com/AOSSIE-Org/OpenVerifiableLLM/$POD_LOCK_COMMIT/requirements/pod.lock"
 echo "$POD_LOCK_SHA256  pod.lock" | sha256sum -c --quiet - || { echo "pod.lock does not match the pinned hash" >&2; exit 1; }
 pip install -q --require-hashes -r pod.lock || { echo "OVL check FAIL: pod.lock install failed"; exit 1; }
 python3 - "$REPO" "$REV" "$RUN_PATH" <<'PY' || { echo "OVL check FAIL: snapshot download failed"; exit 1; }
@@ -95,7 +96,8 @@ def verify_tsr(tsr_path, trust_args):
         ["openssl", "ts", "-verify", "-in", tsr_path, "-data", f"{pub}/anchor.json", *trust_args],
         capture_output=True, text=True,
     )
-    ok = "Verification: OK" in v.stdout
+    # Both are required: a nonzero exit is a failure even if the output has the OK line (as in stamp.py).
+    ok = v.returncode == 0 and "Verification: OK" in v.stdout
     return ok, ("timestamp OK" if ok else "timestamp FAILED")
 
 digi_tsr = f"{pub}/anchor.digicert.tsr"
