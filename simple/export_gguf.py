@@ -30,6 +30,9 @@ except ModuleNotFoundError as exc:
         raise
     gguf = None
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from model import TinyGPT  # noqa: E402
+
 CONTROLS = ["<|pad|>", "<|bos|>", "<|eos|>", "<|user|>", "<|assistant|>"]  # ids 0-4, see data.py
 # The published v1.1.0 chat file predates the BOS prefix added in #478.
 PUBLISHED_CHAT_SHA256 = "541d49c97b87cd4ed0acb90b4327535ee20b8c11c452e2583d460154e9d980de"
@@ -82,51 +85,16 @@ def source_tensor_names(layers):
     return names
 
 
-def same_file(a, b):
-    """True if both paths name one file, also through a different spelling or a hard link."""
-    if a.resolve() == b.resolve():
-        return True
-    try:
-        return b.exists() and os.path.samefile(a, b)
-    except OSError:
-        return False
-
-
-def read_json(path, what):
-    if not path.is_file():
-        sys.exit(f"{what} {path} not found")
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        sys.exit(f"{what} {path} is invalid: {exc}")
-
-
 def gguf_to_pt_map(layers):
     """Reverse tensor-name mapping from GGUF gpt2 names back to TinyGPT state_dict keys."""
     return dict(tensor_pairs(layers))
 
 
 def expected_pt_shapes(cfg):
-    """Expected tensor shapes for every exported TinyGPT tensor in `cfg`."""
-    vocab, ctx, dim, layers = cfg["vocab_size"], cfg["max_seq_len"], cfg["embed_dim"], cfg["num_layers"]
-    shapes = {
-        "transformer.wte.weight": (vocab, dim),
-        "transformer.wpe.weight": (ctx, dim),
-        "transformer.ln_f.weight": (dim,),
-        "transformer.ln_f.bias": (dim,),
-        "lm_head.weight": (vocab, dim),
-    }
-    for i in range(layers):
-        p = f"transformer.h.{i}."
-        shapes.update({
-            p + "ln_1.weight": (dim,), p + "ln_1.bias": (dim,),
-            p + "attn.c_attn.weight": (3 * dim, dim), p + "attn.c_attn.bias": (3 * dim,),
-            p + "attn.c_proj.weight": (dim, dim), p + "attn.c_proj.bias": (dim,),
-            p + "ln_2.weight": (dim,), p + "ln_2.bias": (dim,),
-            p + "mlp.0.weight": (4 * dim, dim), p + "mlp.0.bias": (4 * dim,),
-            p + "mlp.3.weight": (dim, 4 * dim), p + "mlp.3.bias": (dim,),
-        })
-    return shapes
+    """Use the same TinyGPT shapes for export and verification, excluding the omitted causal masks."""
+    with torch.device("meta"):
+        state = TinyGPT(**{key: cfg[key] for key in RECIPE_FIELDS}).state_dict()
+    return {name: tuple(state[name].shape) for _, name in tensor_pairs(cfg["num_layers"])}
 
 
 def _read_field(reader, key, *, string_array=False):
@@ -316,6 +284,25 @@ def load_gguf(path, cfg, tokenizer_path=None, *, tokenizer_sha256=None):
         del reader
 
 
+def same_file(a, b):
+    """True if both paths name one file, also through a different spelling or a hard link."""
+    if a.resolve() == b.resolve():
+        return True
+    try:
+        return b.exists() and os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def read_json(path, what):
+    if not path.is_file():
+        sys.exit(f"{what} {path} not found")
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        sys.exit(f"{what} {path} is invalid: {exc}")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--run", required=True, help="run directory with recipe.json and the *-model.pt files")
@@ -344,6 +331,11 @@ def main():
         value = cfg.get(field)
         if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
             sys.exit(f"recipe {recipe_path}: model.{field} must be a positive integer, got {value!r}")
+    if cfg["embed_dim"] % cfg["num_heads"] != 0:
+        sys.exit(
+            f"recipe {recipe_path}: model.embed_dim ({cfg['embed_dim']}) must be divisible by "
+            f"model.num_heads ({cfg['num_heads']})"
+        )
 
     if not weights.is_file():
         sys.exit(f"source checkpoint {weights} not found")
@@ -357,6 +349,13 @@ def main():
     if missing:
         shown = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
         sys.exit(f"source checkpoint {weights} is missing tensors: {shown}")
+    expected_shapes = expected_pt_shapes(cfg)
+    for name in source_tensor_names(cfg["num_layers"]):
+        actual_shape = tuple(sd[name].shape)
+        if actual_shape != expected_shapes[name]:
+            sys.exit(
+                f"source checkpoint {weights}: {name} has shape {actual_shape}, expected {expected_shapes[name]}"
+            )
 
     tok = read_json(tok_path, "tokenizer")
     tok = tok.get("model") if isinstance(tok, dict) else None
