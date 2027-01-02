@@ -1,4 +1,4 @@
-"""CPU-only checks of check_prep in simple/fetch.sh on a tiny fake prepared folder (no download)."""
+"""CPU-only checks of simple/fetch.sh: check_prep on a tiny fake prepared folder, and finding aria2c."""
 import hashlib
 import json
 import os
@@ -58,6 +58,34 @@ class CheckPrepTests(unittest.TestCase):
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn("hash mismatch: conversation/mask.u8", r.stderr)
                 self.assertFalse((prep / ".verified").exists())
+
+
+@unittest.skipUnless(BASH, "needs bash")
+class Aria2Tests(unittest.TestCase):
+    """PATH holds only the stubs, so the machine's own aria2c and apt-get are never used."""
+
+    def source_fetch(self, tmp, **stubs):
+        for name, body in stubs.items():
+            stub = Path(tmp) / name
+            stub.write_text(f"#!{Path(BASH).as_posix()}\n{body}\n", encoding="utf-8")
+            stub.chmod(0o755)
+        script = f'PATH="{Path(tmp).as_posix()}"; set -euo pipefail; source "{FETCH.as_posix()}"; echo sourced'
+        return subprocess.run([BASH, "-c", script], capture_output=True, text=True)
+
+    def test_without_aria2c_or_apt_get_it_says_what_to_install_and_stops(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = self.source_fetch(tmp)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("install aria2", r.stderr)
+            self.assertNotIn("command not found", r.stderr)
+            self.assertNotIn("sourced", r.stdout)
+
+    def test_without_aria2c_apt_get_still_installs_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = self.source_fetch(tmp, **{"apt-get": 'echo "apt-get $*" >&2'})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stderr.splitlines(), ["apt-get update -qq", "apt-get install -y -qq aria2"])
+            self.assertEqual(r.stdout, "sourced\n")
 
 
 if __name__ == "__main__":
