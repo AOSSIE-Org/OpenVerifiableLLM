@@ -1014,7 +1014,9 @@ def _chat_config(run_dir):
     if not isinstance(data, dict) or not isinstance(data.get("model"), dict):
         sys.exit(f"{recipe_file} is missing a valid 'model' configuration")
     model_cfg = data["model"]
-    _positive_int(model_cfg.get("vocab_size"), "vocab_size", recipe_file)
+    vocab_size = _positive_int(model_cfg.get("vocab_size"), "vocab_size", recipe_file)
+    if vocab_size < OFFSET:
+        sys.exit(f"{recipe_file} has an invalid vocab_size: {vocab_size} (must be at least {OFFSET})")
     max_seq = _positive_int(model_cfg.get("max_seq_len", 256), "max_seq_len", recipe_file)
     embed_dim = _positive_int(model_cfg.get("embed_dim", 384), "embed_dim", recipe_file)
     num_heads = _positive_int(model_cfg.get("num_heads", 6), "num_heads", recipe_file)
@@ -1059,9 +1061,13 @@ def cmd_chat(a):
         sys.exit(f"tokenizer {tok_path} could not be loaded: {err}")
 
     try:
-        model = TinyGPT(**model_cfg).to(DEV)
+        model = TinyGPT(**model_cfg)
     except (TypeError, ValueError, RuntimeError) as err:
         sys.exit(f"invalid model configuration in recipe: {err}")
+    try:
+        model = model.to(DEV)
+    except RuntimeError as err:
+        sys.exit(f"could not initialize model on {DEV}: {err}")
 
     try:
         sd = torch.load(weights_path, map_location=DEV, weights_only=True)
