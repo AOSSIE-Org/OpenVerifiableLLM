@@ -44,11 +44,15 @@ def rewrite_chain(run, mutate):
     return chain
 
 
+def tokenizer_hash(prep):
+    return hashlib.sha256((prep / "tokenizer/tokenizer.json").read_bytes()).hexdigest()
+
+
 def write_stream(prep):
     """Write wikipedia/stream.json with the sha256 of each Wikipedia file now on disk."""
     files = [{"path": name, "sha256": hashlib.sha256((prep / "wikipedia" / name).read_bytes()).hexdigest()}
              for name in loo.WIKIPEDIA_FILES]
-    (prep / "wikipedia/stream.json").write_text(json.dumps({"files": files}))
+    (prep / "wikipedia/stream.json").write_text(json.dumps({"files": files, "tokenizer_sha256": tokenizer_hash(prep)}))
 
 
 def reseal(prep, *runs):
@@ -71,7 +75,7 @@ def evaluation(tmp_path, monkeypatch):
     np.full(9000, 5, dtype="<u2").tofile(prep / "wikipedia/tokens.u16")
     np.ones(9000, dtype="u1").tofile(prep / "wikipedia/mask.u8")
     write_stream(prep)
-    (prep / "conversation/stream.json").write_text(json.dumps({"files": []}))
+    (prep / "conversation/stream.json").write_text(json.dumps({"files": [], "tokenizer_sha256": tokenizer_hash(prep)}))
     recipe = {**loo.ovl.RECIPE, "context": 64,
               "model": {"vocab_size": 16, "embed_dim": 8, "num_heads": 2, "num_layers": 1,
                         "max_seq_len": 64, "dropout": 0, "attn_impl": "manual"}}
@@ -569,7 +573,15 @@ def test_output_states_the_provenance_scope(evaluation, monkeypatch, capsys):
     loo.main()
     provenance = json.loads(capsys.readouterr().out)["provenance"]
     assert "wikipedia/documents.jsonl, tokens.u16, mask.u8 against wikipedia/stream.json" in provenance["checked"]
-    assert any("tokenizer" in item for item in provenance["not_checked"])
+    assert "tokenizer/tokenizer.json against tokenizer_sha256 in both stream.json files" in provenance["checked"]
+    assert not any("tokenizer" in item for item in provenance["not_checked"])
+
+
+def test_changed_tokenizer_fails_before_any_loss(evaluation, no_loss, monkeypatch):
+    prep, _, _, args = evaluation
+    Tokenizer(WordLevel({"[UNK]": 0, "b": 1}, unk_token="[UNK]")).save(str(prep / "tokenizer/tokenizer.json"))
+    expect_failure(monkeypatch, args, "differs from tokenizer_sha256")
+    assert not no_loss
 
 
 @pytest.mark.parametrize("extra, question", [([], "What is 3I/ATLAS?"),

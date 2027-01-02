@@ -17,8 +17,17 @@ PREP_FILES="preparation.json tokenizer/tokenizer.json tokenizer/tokenizer-manife
 for phase in wikipedia conversation; do
   PREP_FILES="$PREP_FILES $phase/stream.json $phase/documents.jsonl $phase/tokens.u16 $phase/mask.u8"
 done
-# check_prep DIR: every prepared stream file matches the sha256 in its stream.json.
+# check_prep DIR: every prepared stream file matches the sha256 in its stream.json, and
+# tokenizer.json matches the tokenizer_sha256 recorded there.
+SIMPLE_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd)
 check_prep() {
+  # Before the .verified shortcut: folders marked by older code never had the tokenizer checked.
+  python3 - "$1" "$SIMPLE_DIR" <<'PY' || return 1
+import sys
+sys.path.insert(0, sys.argv[2])
+from tokenizer_check import check_tokenizer
+check_tokenizer(sys.argv[1] + "/tokenizer/tokenizer.json")
+PY
   [ -f "$1/.verified" ] && return
   python3 - "$1" <<'PY' || return 1
 import hashlib, json, sys

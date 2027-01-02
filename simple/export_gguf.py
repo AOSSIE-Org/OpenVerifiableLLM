@@ -23,6 +23,9 @@ import gguf
 import numpy as np
 import torch
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from tokenizer_check import check_tokenizer  # noqa: E402
+
 CONTROLS = ["<|pad|>", "<|bos|>", "<|eos|>", "<|user|>", "<|assistant|>"]  # ids 0-4, see data.py
 # Single and multi-turn chat in the training format: <|user|> text <|eos|> <|assistant|> text <|eos|> ...
 CHAT_TEMPLATE = ("{{ bos_token }}{% for m in messages %}{% if m['role'] == 'user' %}<|user|>{{ m['content'] }}<|eos|>"
@@ -150,6 +153,8 @@ def main():
             merges.append(" ".join(m))
         else:
             sys.exit(f"tokenizer {tok_path}: invalid merge {m!r}")
+
+    check_tokenizer(tok_path)
 
     # Written beside the target and renamed only once complete, so a failure halfway
     # never leaves a broken .gguf where a good one is expected.
