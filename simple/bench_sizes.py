@@ -4,6 +4,7 @@ on the real Wikipedia stream, and project one full pass (train + checking every 
 """
 import argparse
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -24,6 +25,10 @@ def main():
     p.add_argument("--price", type=float, default=1.19,
                    help="GPU price in USD per hour (default: 1.19)")
     a = p.parse_args()
+    if a.seconds <= 0:
+        p.error("--seconds must be positive")
+    if not math.isfinite(a.price) or a.price < 0:
+        p.error("--price must be a finite, non-negative number")
     updates = ovl.RECIPE["schedule"]["wikipedia_updates"]
     for dim, layers in SIZES:
         ovl.RECIPE["model"].update(embed_dim=dim, num_layers=layers, num_heads=dim // 64)

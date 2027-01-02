@@ -11,6 +11,11 @@ updates:
       day: "monday"
       time: "09:00"
     open-pull-requests-limit: 5
+    # The codeql-action steps of one job must be on one version, so update them in one pull request.
+    groups:
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
     labels:
       - "dependencies"
       - "github-actions"
