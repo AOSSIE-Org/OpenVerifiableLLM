@@ -11,6 +11,7 @@ Stamping runs in a background thread and never touches the training state.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import secrets
 import subprocess
@@ -92,14 +93,77 @@ def freetsa_certs(d):
     return ca, tsa
 
 
-def verify_reply(path, name, imprint, certs):
-    """Check one saved reply with openssl. imprint is ["-digest", hex] or ["-data", file]; returns (ok, time)."""
+def openssl():
+    """The openssl to use. OVL_OPENSSL lets macOS users point at Homebrew's openssl@3,
+    since /usr/bin/openssl is LibreSSL and cannot build DigiCert's chain (#364)."""
+    return os.environ.get("OVL_OPENSSL", "openssl")
+
+
+def is_libressl():
+    """True when the openssl in use is LibreSSL, for an actionable error message."""
+    try:
+        v = subprocess.run([openssl(), "version"], capture_output=True, text=True)
+    except OSError:
+        return False
+    return "libressl" in v.stdout.lower()
+
+
+def ts_verify(path, name, imprint, certs):
+    """The `openssl ts -verify` call, shared by the verdict and the diagnostic."""
     ca, tsa = certs
-    trust = ["-CAfile", str(ca), "-untrusted", str(tsa)] if name == "freetsa" else ["-CAfile", str(system_ca())]
-    r = subprocess.run(["openssl", "ts", "-verify", *imprint, "-in", str(path)] + trust, capture_output=True, text=True)
-    when = subprocess.run(["openssl", "ts", "-reply", "-in", str(path), "-text"], capture_output=True, text=True).stdout
+    if name == "freetsa":
+        trust = ["-CAfile", str(ca), "-untrusted", str(tsa)]
+    else:
+        bundle = system_ca()
+        if bundle is None:
+            # No bundle to verify DigiCert against: fail closed with a named reason instead of
+            # passing a missing file to openssl as the literal path "None".
+            return subprocess.CompletedProcess([], 1, "", "CA bundle unavailable")
+        trust = ["-CAfile", str(bundle)]
+    return subprocess.run([openssl(), "ts", "-verify", *imprint, "-in", str(path)] + trust,
+                          capture_output=True, text=True)
+
+
+def verify_reply(path, name, imprint, certs):
+    """Check one saved reply with openssl. imprint is ["-digest", hex] or ["-data", file]; returns (ok, time).
+
+    A nonzero exit is a failure even if stdout happens to contain 'Verification: OK'; fail closed.
+    """
+    if name != "freetsa" and system_ca() is None:
+        return False, "CA bundle unavailable"
+    r = ts_verify(path, name, imprint, certs)
+    when = subprocess.run([openssl(), "ts", "-reply", "-in", str(path), "-text"], capture_output=True, text=True).stdout
     when = next((l.split(":", 1)[1].strip() for l in when.splitlines() if l.startswith("Time stamp:")), "?")
-    return "Verification: OK" in r.stdout, when
+    return r.returncode == 0 and "Verification: OK" in r.stdout, when
+
+
+def verify_failure_detail(path, name, imprint, certs):
+    """openssl's own reason for a failed reply check, so a tool error is not misreported as tampering."""
+    try:
+        r = ts_verify(path, name, imprint, certs)
+    except OSError as e:
+        return str(e)
+    return r.stderr.strip() or r.stdout.strip() or "openssl gave no diagnostic"
+
+
+def reply_imprint(path):
+    """The SHA-256 message imprint stamped into a reply, as hex; None if it cannot be found.
+
+    The imprint is a sha256 AlgorithmIdentifier (OID with NULL or absent parameters, per RFC
+    5754) followed by a 32-byte OCTET STRING. A short or missing digest yields None, so a
+    truncated reply is not mistaken for a changed anchor. Comparing the imprint with the digest
+    of the data under test tells a changed anchor apart from a CA or tool failure, without
+    depending on version-specific openssl error text.
+    """
+    data = Path(path).read_bytes()
+    for params in (b"\x05\x00", b""):
+        marker = SHA256_OID + params + b"\x04\x20"
+        i = data.find(marker)
+        if i < 0:
+            continue
+        digest = data[i + len(marker):i + len(marker) + 32]
+        return digest.hex() if len(digest) == 32 else None
+    return None
 
 
 def check(run, chain):
@@ -120,7 +184,8 @@ def check(run, chain):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("run"); p.add_argument("--check", action="store_true")
+    p.add_argument("run", help="run directory containing chain.jsonl")
+    p.add_argument("--check", action="store_true", help="verify saved timestamps instead of stamping entries")
     a = p.parse_args()
     chain_file = Path(a.run) / "chain.jsonl"
     if not chain_file.exists():
@@ -131,11 +196,18 @@ def main():
             if not line.strip():
                 continue
             try:
-                chain.append(json.loads(line))
+                entry = json.loads(line)
             except json.JSONDecodeError as err:
                 sys.exit(f"{chain_file}: line {n} is not valid JSON ({err.msg}); the file is cut off or damaged")
+            if not isinstance(entry, dict) or not {"index", "previous"} <= entry.keys():  # as ovl.read_chain
+                sys.exit(f"{chain_file}: line {n} is not a chain entry: it must be a JSON object with index and previous")
+            chain.append(entry)
     if not chain:
         sys.exit(f"{chain_file} has no chain entries")
+    for i, e in enumerate(chain):  # same links ovl.py verify checks; a stamp proves nothing for a broken chain
+        # type() because True == 1 and False == 0 in Python: comparing values alone accepts them as an index.
+        if type(e["index"]) is not int or e["index"] != i or e["previous"] != (entry_hash(chain[i - 1]) if i else None):
+            sys.exit(f"{chain_file}: chain link broken at entry {i}")
     if a.check:
         sys.exit(0 if check(a.run, chain) else 1)
     for e in chain:
