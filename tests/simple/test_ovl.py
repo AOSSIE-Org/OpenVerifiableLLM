@@ -645,6 +645,13 @@ class ForkBoundaryTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "unforked Wikipedia boundary"):
                     ovl.cmd_fork(self.args(0))
                 self.assertFalse(Path(self.args(0).out).exists())
+        self.chain[0]["control"] = ovl.initial_control()
+        self.chain[0]["kind"] = "base"
+        self.chain[1]["previous"] = link(self.chain[0])
+        write_chain(self.run, self.chain)
+        with self.assertRaisesRegex(SystemExit, "unforked Wikipedia boundary"):
+            ovl.cmd_fork(self.args(0))
+        self.assertFalse(Path(self.args(0).out).exists())
 
     def test_missing_checkpoint_fails_before_creating_output(self):
         (self.run / "ckpt-00000.pt").unlink()
@@ -936,14 +943,14 @@ class ForkExclusionVerificationTests(unittest.TestCase):
     def test_valid_range_starting_at_cursor_matches(self):
         base_ctl = {**ovl.initial_control(), "cursor": 100}
         self.assertTrue(self.verify_fork(base_ctl, {"wikipedia": [[100, 5]]}))
+        self.assertTrue(self.verify_fork(base_ctl, {"wikipedia": [[100, 5]]}, base_kind="progress"))
         self.assertTrue(self.verify_fork(base_ctl, {"wikipedia": [[100, 5], [105, 5]]}))
         self.assertTrue(self.verify_fork(base_ctl, {"wikipedia": [[100, 100]]}))
 
     def test_rejects_base_out_of_bounds_duplicate_or_overlapping_exclusions(self):
         wiki_ctl = {**ovl.initial_control(), "cursor": 100}
-        base_ctl = {**ovl.initial_control(), "cursor": 200}
         cases = [
-            ("fork after base", base_ctl, {"wikipedia": [[200, 5]]}, "base"),
+            ("fork after base", wiki_ctl, {"wikipedia": [[100, 5]]}, "base"),
             ("past stream end", wiki_ctl, {"wikipedia": [[999, 5]]}, "progress"),
             ("straddling stream end", wiki_ctl, {"wikipedia": [[195, 10]]}, "progress"),
             ("duplicate start", wiki_ctl, {"wikipedia": [[100, 5], [100, 10]]}, "progress"),
