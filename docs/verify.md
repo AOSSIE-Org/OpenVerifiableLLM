@@ -65,7 +65,11 @@ OVL_DEVICE=cpu python ovl-code/simple/ovl.py verify --run . --weights conversati
    result (it needs `pip install safetensors`). With `ovl.py` from `main` (the check is not in the
    v1.1.0 tag used above yet), each tensor must also have the shape this recipe builds, when entry 0
    records the recipe, as the release does: the digest covers a tensor's bytes and element count but
-   not its shape, so a reshaped copy fails here.
+   not its shape, so a reshaped copy fails here. If entry 0 records no recipe, or a different
+   one, the shapes can't be checked: it prints a `WARNING` and records `"shapes_checked": false` in
+   `local-verifications.jsonl`, and only the digest is compared. Reports written before this field
+   existed have no `shapes_checked`: a missing field means the report doesn't say whether the shapes
+   were checked, not that they were.
 
 It fails if any of these fails, or if `anchor.json` or a timestamp is missing. `--no-anchor` and
 `--no-timestamps` skip those checks and print a warning; use them only for a run that has no anchor
@@ -75,6 +79,12 @@ not check the anchor.
 The exclusion fork (`release/unlearning-3i-atlas/`) has its own anchor, timestamped on 2026-10-31
 14:28:00 UTC. That is later than the main run's, because the fork was anchored after the release. The
 same command in that folder gives `chain head MATCH (39 entries)` and `MATCH chain entry 38`.
+Its first 31 entries are the main run's, and it has checkpoints 30–38 only, so `--all` and `--random`
+there choose from segments 30–37 and print a warning. Segments keep the main run's numbers: `--all`
+ends with `8 of 38 segments; 8 of 8 replayable here (30..37), 0..29 need the source run`. `--random`
+with more than 8 checks all 8 and ends the same way. A `--segment` below 30, alone or with others, as in
+`--segment 29 30`, stops before anything is loaded with `segments 0..29 are the source run's and the
+fork has no checkpoints for them; verify them in that run`. Check segments 0–29 in `release/simple-run/`.
 
 `verify` appends its local result to `local-verifications.jsonl` in the run folder, so the published
 `verifications.jsonl` (one MATCH/MISMATCH line per segment) is left unchanged. With the prepared data (`--data PREP`), `verify` also checks that its own recipe is the one
