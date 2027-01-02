@@ -145,9 +145,9 @@ export function claimsFor(f: Facts) {
     forkLimits: f.forkAnchored ? [] : ['Its record has no timestamp of its own at this revision.'],
     downloads: [
       {
-        name: 'ovl-23m-chat.gguf',
+        name: f.ggufAsset,
         source: `GitHub release ${f.releaseTag}`,
-        url: `https://github.com/AOSSIE-Org/OpenVerifiableLLM/releases/download/${f.releaseTag}/ovl-23m-chat.gguf`,
+        url: `https://github.com/AOSSIE-Org/OpenVerifiableLLM/releases/download/${f.releaseTag}/${f.ggufAsset}`,
       },
       {
         name: 'Modelfile',

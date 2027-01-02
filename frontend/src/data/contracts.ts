@@ -132,6 +132,8 @@ export interface PreparationData {
 export interface ReleaseInfo {
   tag: string;
   publishedAt: string;
+  // The GGUF asset's filename on the release; version-specific, so the UI reads it from here.
+  ggufAsset: string;
 }
 
 export interface EvidenceData {
