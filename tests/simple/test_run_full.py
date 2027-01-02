@@ -23,7 +23,9 @@ def fixture(tmp_path_factory):
     root = tmp_path_factory.mktemp("run-full")
     prep, binary = root / "prep", root / "bin"
     (prep / "tokenizer").mkdir(parents=True)
-    Tokenizer(models.WordLevel({"[UNK]": 0, "word": 1}, unk_token="[UNK]")).save(
+    # Cover the tiny model's 32 vocabulary entries minus its 5 control tokens.
+    vocab = {"[UNK]": 0, "word": 1, **{f"word{i}": i for i in range(2, 32 - 5)}}
+    Tokenizer(models.WordLevel(vocab, unk_token="[UNK]")).save(
         str(prep / "tokenizer/tokenizer.json"))
     for name in ("preparation.json", "tokenizer/tokenizer-manifest.json"):
         (prep / name).write_text('{"synthetic_fixture": true}')

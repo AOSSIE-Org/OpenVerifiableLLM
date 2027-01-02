@@ -209,6 +209,7 @@ def test_export_verify_round_trip(tmp_path, kind, entry, bos_source):
     assert anchor_check["match"] is True
     assert weights["match"] is True
     assert weights["chain_entry"] == entry  # the transition repeats the base digest
+    assert weights["shapes_checked"] is True  # the CLI uses this run's tiny recipe, not its built-in RECIPE
     assert weights["metadata_verified"] is True
     assert weights["bos_source"] == bos_source
     assert weights["tokenizer_matches_reference"] is True
