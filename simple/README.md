@@ -67,9 +67,10 @@ verifies the recipe and prepared-data hashes, hashes `wikipedia/documents.jsonl`
 at its recorded boundary (comparing entries as the JSON the links hash), checks that the original was
 never forked and that the fork's base keeps exactly the fork entry's exclusions, so every control
 document was trained by both models, and compares the model files with the hashes in the chains. Any mismatch stops
-the comparison before the first loss is computed. The output's `provenance` field lists what was checked
-and what was not: the tokenizer is recorded in neither the chain nor `stream.json`, and the anchor,
-timestamps and training steps are left to `ovl.py verify`.
+the comparison before the first loss is computed. The output's `provenance` field lists the checks.
+Both published `stream.json` files record `tokenizer_sha256`, and chain entry 0 commits to the
+hashes of those manifests. `loo_eval.py` does not compare `tokenizer.json` with that digest.
+The anchor, timestamps and training steps are left to `ovl.py verify`.
 
 `loo_eval.py --prompt` sets the completions of the base models and `--chat-prompt`
 the question asked to the conversation models. Both default to prompts about the
@@ -153,6 +154,8 @@ OVL_DEVICE=cpu python simple/ovl.py verify --run RUN --weights ovl-23m-chat-F32.
 This mode needs the reference tokenizer and the `wikipedia/stream.json` and `conversation/stream.json`
 files in `PREP`. `--data PREP` also supplies these files when checking training initialization or
 replaying segments. `--tokenizer` can provide a different path to the reference in either mode.
+Omit optional paths you do not need. An explicitly empty path such as `--tokenizer-data ""`
+fails verification.
 
 The GGUF check reports the released boundary in `chain_entry` and `match`. It sets
 `metadata_verified` after checking the recipe and the base or chat settings for that boundary.

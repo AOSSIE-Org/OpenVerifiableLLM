@@ -31,7 +31,8 @@ _spec.loader.exec_module(ovl)
 
 CFG = {"attn_impl": "manual", "dropout": 0, "embed_dim": 16, "max_seq_len": 8,
        "num_heads": 2, "num_layers": 2, "vocab_size": 9}
-TOK = {"model": {"type": "BPE", "vocab": {"a": 0, "b": 1, "ab": 2, "Ġa": 3}, "merges": [["a", "b"]]}}
+TOK = {"pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": True, "use_regex": True},
+       "model": {"type": "BPE", "vocab": {"a": 0, "b": 1, "ab": 2, "Ġa": 3}, "merges": [["a", "b"]]}}
 
 
 @pytest.fixture(autouse=True)
@@ -78,15 +79,19 @@ def make_run(tmp_path):
     return base_sd, conv_sd, chain
 
 
-def prepare_data(run, chain, manifest):
-    data = run / "prep"
+def write_prep(data, tokenizer, manifest):
     raw = json.dumps(manifest).encode()
     for phase in ("wikipedia", "conversation"):
         (data / phase).mkdir(parents=True)
         (data / phase / "stream.json").write_bytes(raw)
     (data / "tokenizer").mkdir()
-    shutil.copyfile(run / "tokenizer.json", data / "tokenizer" / "tokenizer.json")
-    chain[0]["data"] = {p: hashlib.sha256(raw).hexdigest() for p in ("wikipedia", "conversation")}
+    shutil.copyfile(tokenizer, data / "tokenizer" / "tokenizer.json")
+    return {p: hashlib.sha256(raw).hexdigest() for p in ("wikipedia", "conversation")}
+
+
+def prepare_data(run, chain, manifest):
+    data = run / "prep"
+    chain[0]["data"] = write_prep(data, run / "tokenizer.json", manifest)
     write_chain(run, chain)
     return data
 
@@ -147,9 +152,9 @@ def write_custom_gguf(out_path, sd, *, model_kind="conversation", cfg=CFG, tok=T
 
 
 def run_verify(run, weights, *, tokenizer=None, data=None, tokenizer_data=None):
-    a = argparse.Namespace(run=str(run), data=str(data) if data else None, weights=str(weights),
-                           tokenizer=str(tokenizer) if tokenizer else None,
-                           tokenizer_data=str(tokenizer_data) if tokenizer_data else None,
+    a = argparse.Namespace(run=str(run), data=str(data) if data is not None else None, weights=str(weights),
+                           tokenizer=str(tokenizer) if tokenizer is not None else None,
+                           tokenizer_data=str(tokenizer_data) if tokenizer_data is not None else None,
                            segment=None, random=0, all=False, anchor=None, no_anchor=True, no_timestamps=True)
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
@@ -160,8 +165,12 @@ def run_verify(run, weights, *, tokenizer=None, data=None, tokenizer_data=None):
 
 def export_cli(run, model_kind="conversation", out_name="model.gguf"):
     out = run / out_name
+    # Keep the export inputs separate from manifests that verification tests may deliberately change.
+    prep = run / "export-prep"
+    tokenizer = run / "tokenizer.json"
+    write_prep(prep, tokenizer, {"tokenizer_sha256": hashlib.sha256(tokenizer.read_bytes()).hexdigest()})
     subprocess.run([sys.executable, str(ROOT / "simple" / "export_gguf.py"),
-                    "--run", str(run), "--tokenizer", str(run / "tokenizer.json"),
+                    "--run", str(run), "--tokenizer", str(prep / "tokenizer" / "tokenizer.json"),
                     "--model", model_kind, "--out", str(out)], check=True)
     return out
 
@@ -237,6 +246,42 @@ def test_verify_gguf_without_tokenizer_warns_and_records_partial_flag(tmp_path):
     assert rec["checks"][0]["tokenizer_verified"] is False
 
 
+def test_cli_empty_tokenizer_data_fails_after_omission_passes(tmp_path):
+    _, conv_sd, _ = make_run(tmp_path)
+    path = write_custom_gguf(tmp_path / "model.gguf", conv_sd)
+    cmd = [sys.executable, str(ROOT / "simple" / "ovl.py"), "verify", "--run", str(tmp_path),
+           "--weights", str(path), "--no-anchor"]
+    omitted = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    assert "verify PASS" in omitted.stdout
+    assert "were not verified" in omitted.stdout
+
+    empty = subprocess.run([*cmd, "--tokenizer-data", ""], capture_output=True, text=True)
+    assert empty.returncode != 0
+    assert "--tokenizer-data requires a non-empty path" in empty.stderr
+    assert "verify PASS" not in empty.stdout
+    passed, failed = map(json.loads, (tmp_path / "local-verifications.jsonl").read_text().splitlines())
+    assert passed["result"] == "PASS"
+    assert passed["checks"][0]["tokenizer_verified"] is False
+    assert failed["result"] == "FAIL"
+    (check,) = failed["checks"]
+    assert check["match"] is False
+    assert check["error"] in empty.stderr
+
+
+@pytest.mark.parametrize("option", ["tokenizer", "tokenizer_data", "data"])
+def test_empty_path_cannot_fall_back_to_other_inputs(tmp_path, option):
+    _, conv_sd, chain = make_run(tmp_path)
+    path = write_custom_gguf(tmp_path / "blob", conv_sd)
+    tokenizer = tmp_path / "tokenizer.json"
+    prep = prepare_data(tmp_path, chain, {"tokenizer_sha256": hashlib.sha256(tokenizer.read_bytes()).hexdigest()})
+    inputs = {"tokenizer": tokenizer, "tokenizer_data": prep, "data": prep}
+    inputs[option] = ""
+    with mock.patch.object(ovl, "check_anchor") as anchor:
+        with pytest.raises(SystemExit, match=f"--{option.replace('_', '-')} requires a non-empty path"):
+            run_verify(tmp_path, path, **inputs)
+    anchor.assert_not_called()
+
+
 @pytest.mark.parametrize("option", ["data", "tokenizer_data"])
 def test_verify_gguf_authenticates_tokenizer_from_stream_manifests(tmp_path, option):
     _, _, chain = make_run(tmp_path)
@@ -271,7 +316,8 @@ def test_tokenizer_manifests_cannot_replace_replay_data(tmp_path):
 
 
 @pytest.mark.parametrize("phase", ["wikipedia", "conversation"])
-def test_changed_stream_manifest_fails(tmp_path, phase):
+@pytest.mark.parametrize("option", ["data", "tokenizer_data"])
+def test_changed_stream_manifest_fails(tmp_path, phase, option):
     _, conv_sd, chain = make_run(tmp_path)
     path = write_custom_gguf(tmp_path / "model.gguf", conv_sd)
     digest = hashlib.sha256((tmp_path / "tokenizer.json").read_bytes()).hexdigest()
@@ -279,7 +325,7 @@ def test_changed_stream_manifest_fails(tmp_path, phase):
     manifest = data / phase / "stream.json"
     manifest.write_bytes(manifest.read_bytes() + b" ")
     with pytest.raises(SystemExit, match="prepared data differs"):
-        run_verify(tmp_path, path, tokenizer_data=data)
+        run_verify(tmp_path, path, **{option: data})
     report = json.loads((tmp_path / "local-verifications.jsonl").read_text())
     assert report["result"] == "FAIL"
     assert "prepared data differs" in report["checks"][-1]["error"]

@@ -967,6 +967,12 @@ def check_anchor(run, chain, anchor=None, no_anchor=False, no_timestamps=False, 
     return None
 
 
+def _write_gguf_failure(run, chain, report, weights, error):
+    report["checks"].append({"weights": str(weights), "format": "gguf", "match": False, "error": str(error)})
+    report["result"] = "FAIL"
+    _write_verification_report(run, chain, report)
+
+
 def cmd_verify(a):
     random_count = 0 if a.random is None else a.random
     if random_count < 0:
@@ -978,14 +984,14 @@ def cmd_verify(a):
         sys.exit("--segment requires at least one segment index")
     if a.data and (a.all or a.segment or random_count):
         require_gpu("Recomputing a segment")
-    if a.weights and not Path(a.weights).is_file():
+    if a.weights is not None and not Path(a.weights).is_file():
         sys.exit(f"weights file {a.weights} not found")
     tok = getattr(a, "tokenizer", None)
     tokenizer_data = getattr(a, "tokenizer_data", None)
     stream_manifests = None
     gguf_weights = a.weights and is_gguf(a.weights)
-    if (tok or tokenizer_data) and not gguf_weights:
-        option = "--tokenizer-data" if tokenizer_data else "--tokenizer"
+    if (tok is not None or tokenizer_data is not None) and not gguf_weights:
+        option = "--tokenizer-data" if tokenizer_data is not None else "--tokenizer"
         sys.exit(f"{option} can only be used when verifying a GGUF file with --weights")
     chain = read_chain(run)
     n = len(chain) - 1  # segment k replays entry k to entry k + 1
@@ -999,12 +1005,22 @@ def cmd_verify(a):
             sys.exit(source)
         if a.all or random_count:
             print(f"WARNING: {source}", flush=True)
-    if a.data:
-        stream_manifests = check_recipe_and_data(chain, a.data)  # before the anchor's network checks
+    report = {"time": time.time(), "environment": environment(), "chain_head": chain[-1]["state"], "checks": []}
+    try:
+        # An empty shell expansion must not silently skip a requested check or select a fallback.
+        for option, path in (("--tokenizer-data", tokenizer_data), ("--tokenizer", tok), ("--data", a.data)):
+            if path == "":
+                sys.exit(f"{option} requires a non-empty path")
+        if a.data:
+            stream_manifests = check_recipe_and_data(chain, a.data)  # before the anchor's network checks
+    except SystemExit as exc:
+        if gguf_weights:
+            _write_gguf_failure(run, chain, report, a.weights, exc.code)
+        raise
     # getattr: callers that build their own Namespace may leave out flags that only matter with an anchor.
     checked = check_anchor(run, chain, a.anchor, a.no_anchor, getattr(a, "no_timestamps", False))
-    checks = [] if checked is None else [checked]
-    report = {"time": time.time(), "environment": environment(), "chain_head": chain[-1]["state"], "checks": checks}
+    if checked is not None:
+        report["checks"].append(checked)
     env = chain[0].get("environment", {})
     if a.data and env and env != report["environment"]:
         print(f"WARNING: environment differs from training: {env} vs {report['environment']}", flush=True)
@@ -1014,11 +1030,11 @@ def cmd_verify(a):
             if gguf_weights:
                 cfg = resolve_model_config(run, chain)
                 eff_tok = tok
-                if tokenizer_data:
+                if tokenizer_data is not None:
                     stream_manifests = _committed_stream_manifests(chain, tokenizer_data)
-                if stream_manifests is not None and not eff_tok:
+                if stream_manifests is not None and eff_tok is None:
                     eff_tok = Path(tokenizer_data or a.data) / "tokenizer" / "tokenizer.json"
-                if eff_tok and not Path(eff_tok).is_file():
+                if eff_tok is not None and not Path(eff_tok).is_file():
                     sys.exit(f"tokenizer {eff_tok} not found")
                 if stream_manifests is not None:
                     tokenizer_sha256 = _committed_tokenizer_hash(stream_manifests)
@@ -1041,12 +1057,8 @@ def cmd_verify(a):
                 except ValueError as exc:
                     sys.exit(f"{a.weights}: {exc}")
         except SystemExit as exc:
-            if not gguf_weights:
-                raise
-            report["checks"].append({"weights": str(a.weights), "format": "gguf",
-                                     "match": False, "error": str(exc.code)})
-            report["result"] = "FAIL"
-            _write_verification_report(run, chain, report)
+            if gguf_weights:
+                _write_gguf_failure(run, chain, report, a.weights, exc.code)
             raise
         if bos_source == "none":
             print("WARNING: the published v1.1.0 GGUF chat template omits BOS. "
