@@ -613,7 +613,7 @@ def cmd_fork(a):
     if not 0 <= k < len(chain):
         sys.exit(f"--at {k} is outside the boundary range 0..{len(chain) - 1}")
     start = chain[k]["control"]
-    if start["phase"] != "wikipedia" or "exclude" in start:
+    if start["phase"] != "wikipedia" or "exclude" in start or chain[k].get("kind") == "base":
         sys.exit("fork from an unforked Wikipedia boundary")
     ckpt_path = src / f"ckpt-{k:05d}.pt"
     if not ckpt_path.is_file():
@@ -628,12 +628,16 @@ def cmd_fork(a):
         manifest = (wikipedia / "stream.json").read_bytes()
         if hashlib.sha256(manifest).hexdigest() != chain[0]["data"]["wikipedia"]:
             raise ValueError("manifest differs from entry 0")
-        files = json.loads(manifest)["files"]
+        manifest_data = json.loads(manifest)
+        files = manifest_data["files"]
         if not isinstance(files, list):
             raise ValueError("files must be an array")
         entries = [f for f in files if isinstance(f, dict) and f.get("path") == "documents.jsonl"]
         if len(entries) != 1 or "sha256" not in entries[0]:
             raise ValueError("expected one documents.jsonl entry with a sha256 digest")
+        total = manifest_data["targets"]
+        if type(total) is not int or total < 0:
+            raise ValueError("targets must be a non-negative integer")
         expected = entries[0]["sha256"]
     except (OSError, KeyError, TypeError, ValueError) as e:
         sys.exit(f"invalid wikipedia/stream.json for documents.jsonl: {e}")
@@ -655,10 +659,12 @@ def cmd_fork(a):
     if digest.hexdigest() != expected:
         sys.exit("wikipedia/documents.jsonl sha256 mismatch against wikipedia/stream.json")
     for identity, (target_start, _) in zip(docs, ranges):
-        if target_start < start["cursor"]:
+        if type(target_start) is int and type(start["cursor"]) is int and target_start < start["cursor"]:
             sys.exit(f"page {identity[1]} was already trained before boundary {k}")
     if len(docs) != len(pages):
         sys.exit("not every requested page is in the Wikipedia stream")
+    if not _valid_fork_ranges({"wikipedia": ranges}, start["cursor"], total):
+        sys.exit("invalid fork exclusion ranges")
     try:
         out.mkdir(parents=True, exist_ok=False)
     except FileExistsError:
@@ -690,6 +696,27 @@ def cmd_fork(a):
     print(f"fork at boundary {k}: {len(docs)} document(s), {sum(n for _, n in ranges)} targets removed", flush=True)
 
 
+def _valid_fork_ranges(excl, cursor, total):
+    if type(cursor) is not int or type(total) is not int:
+        return False
+    if not isinstance(excl, dict) or set(excl) != {"wikipedia"}:
+        return False
+    ranges = excl["wikipedia"]
+    if not isinstance(ranges, list) or not ranges:
+        return False
+    parsed = []
+    for r in ranges:
+        if (not isinstance(r, (list, tuple)) or len(r) != 2
+                or type(r[0]) is not int or type(r[1]) is not int):
+            return False
+        s, n = r
+        if s < cursor or n <= 0 or s + n > total:
+            return False
+        parsed.append((s, n))
+    ordered = sorted(parsed)
+    return all(a + na <= b for (a, na), (b, _) in zip(ordered, ordered[1:]))
+
+
 def verify_segment(data, run, chain, k):
     """Recompute boundary k -> k+1 from checkpoint k; True if it matches bit for bit."""
     want = chain[k + 1]
@@ -698,21 +725,12 @@ def verify_segment(data, run, chain, k):
         load_checkpoint(run, chain[k], model)
         load_checkpoint(run, want, model)
         added = {key: v for key, v in want["control"].items() if key != "exclude"}
-        excl = want["control"].get("exclude")
-        cursor = chain[k]["control"].get("cursor")
-        ranges = excl.get("wikipedia") if isinstance(excl, dict) and set(excl) == {"wikipedia"} else None
-        ok_ranges = (
-            type(cursor) is int and isinstance(ranges, list) and bool(ranges)
-            and all(
-                isinstance(r, (list, tuple)) and len(r) == 2
-                and type(r[0]) is int and type(r[1]) is int
-                and r[0] >= cursor and r[1] > 0
-                for r in ranges
-            )
-        )
         ok = (want["state"] == chain[k]["state"] and want["model"] == chain[k]["model"] and
               added == chain[k]["control"] and "exclude" not in chain[k]["control"] and
-              chain[k]["control"].get("phase") == "wikipedia" and ok_ranges)
+              chain[k]["control"].get("phase") == "wikipedia" and
+              chain[k].get("kind") != "base" and
+              _valid_fork_ranges(want["control"].get("exclude"), chain[k]["control"].get("cursor"),
+                                 targets(data, "wikipedia")))
         print(f"segment {k}->{k + 1} (fork): {'MATCH' if ok else 'MISMATCH'}", flush=True)
         return ok
     model, _ = fresh()

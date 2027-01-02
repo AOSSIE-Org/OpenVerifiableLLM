@@ -48,7 +48,7 @@ def write_stream(prep):
     """Write wikipedia/stream.json with the sha256 of each Wikipedia file now on disk."""
     files = [{"path": name, "sha256": hashlib.sha256((prep / "wikipedia" / name).read_bytes()).hexdigest()}
              for name in loo.WIKIPEDIA_FILES]
-    (prep / "wikipedia/stream.json").write_text(json.dumps({"files": files}))
+    (prep / "wikipedia/stream.json").write_text(json.dumps({"targets": 9000, "files": files}))
 
 
 def reseal(prep, *runs):
