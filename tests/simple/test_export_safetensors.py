@@ -47,8 +47,8 @@ def make_run(run):
     return sd
 
 
-def export(run):
-    out = run / "conversation.safetensors"
+def export(run, name="conversation.safetensors"):
+    out = run / name
     subprocess.run([sys.executable, str(ROOT / "simple" / "export_safetensors.py"), "--run", str(run),
                     "--out", str(out)], check=True, capture_output=True)
     return out
@@ -77,7 +77,7 @@ def test_export_keeps_every_weight_and_records_the_source(tmp_path):
 def test_export_is_byte_identical_every_time(tmp_path):
     make_run(tmp_path)
     first = export(tmp_path).read_bytes()
-    assert all(export(tmp_path).read_bytes() == first for _ in range(3))
+    assert all(export(tmp_path, f"again-{i}.safetensors").read_bytes() == first for i in range(3))
 
 
 def test_export_refuses_to_overwrite_the_source(tmp_path):
@@ -134,3 +134,23 @@ def test_export_reports_unwritable_destination(tmp_path):
     assert f"could not write {out}:" in r.stderr
     assert "Traceback" not in r.stderr
     assert not out.exists()
+
+
+def test_a_file_created_during_the_export_is_kept(tmp_path, monkeypatch):
+    make_run(tmp_path)
+    out = tmp_path / "out.safetensors"
+    import export_safetensors
+
+    real = export_safetensors.save_file
+
+    def save_while_another_process_takes_the_name(*args, **kwargs):
+        out.write_bytes(b"someone else's file")
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(export_safetensors, "save_file", save_while_another_process_takes_the_name)
+    monkeypatch.setattr(sys, "argv", ["export_safetensors.py", "--run", str(tmp_path), "--out", str(out)])
+    with pytest.raises(SystemExit) as exit_info:
+        export_safetensors.main()
+    assert "could not write" in str(exit_info.value)
+    assert out.read_bytes() == b"someone else's file"
+    assert not list(tmp_path.glob(".*.tmp"))

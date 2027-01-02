@@ -230,7 +230,6 @@ def test_export_reports_non_integer_token_ids(tmp_path):
 def test_failed_write_leaves_no_partial_file(tmp_path, monkeypatch):
     make_run(tmp_path)
     out = tmp_path / "out.gguf"
-    out.write_bytes(b"previous good export")
     sys.path.insert(0, str(ROOT / "simple"))
     import export_gguf
 
@@ -243,8 +242,30 @@ def test_failed_write_leaves_no_partial_file(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as exit_info:
         export_gguf.main()
     assert "could not write" in str(exit_info.value) and "disk full" in str(exit_info.value)
-    assert out.read_bytes() == b"previous good export"
+    assert not out.exists()
     assert [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_a_file_created_during_the_export_is_kept(tmp_path, monkeypatch):
+    make_run(tmp_path)
+    out = tmp_path / "out.gguf"
+    sys.path.insert(0, str(ROOT / "simple"))
+    import export_gguf
+
+    real = export_gguf.gguf.GGUFWriter.write_tensors_to_file
+
+    def write_while_another_process_takes_the_name(self):
+        out.write_bytes(b"someone else's file")
+        real(self)
+
+    monkeypatch.setattr(export_gguf.gguf.GGUFWriter, "write_tensors_to_file", write_while_another_process_takes_the_name)
+    monkeypatch.setattr(sys, "argv", ["export_gguf.py", "--run", str(tmp_path),
+                                      "--tokenizer", str(tmp_path / "tokenizer.json"), "--out", str(out)])
+    with pytest.raises(SystemExit) as exit_info:
+        export_gguf.main()
+    assert "could not write" in str(exit_info.value)
+    assert out.read_bytes() == b"someone else's file"
+    assert not list(tmp_path.glob(".*.tmp"))
 
 
 def test_successful_export_leaves_no_temporary_file(tmp_path):

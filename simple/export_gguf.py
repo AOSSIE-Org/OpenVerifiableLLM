@@ -23,6 +23,9 @@ import gguf
 import numpy as np
 import torch
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from export_common import discard, publish, refuse_existing, temp_path  # noqa: E402
+
 CONTROLS = ["<|pad|>", "<|bos|>", "<|eos|>", "<|user|>", "<|assistant|>"]  # ids 0-4, see data.py
 # Single and multi-turn chat in the training format: <|user|> text <|eos|> <|assistant|> text <|eos|> ...
 CHAT_TEMPLATE = ("{{ bos_token }}{% for m in messages %}{% if m['role'] == 'user' %}<|user|>{{ m['content'] }}<|eos|>"
@@ -96,7 +99,8 @@ def main():
     p.add_argument("--tokenizer", required=True, help="tokenizer JSON file (PREP/tokenizer/tokenizer.json)")
     p.add_argument("--model", default="conversation", choices=["conversation", "base"],
                    help="model to export (default: conversation)")
-    p.add_argument("--out", required=True, help="destination .gguf file")
+    p.add_argument("--out", required=True,
+                   help="destination .gguf file; never replaced, and its directory must support hard links")
     a = p.parse_args()
 
     run, out = Path(a.run), Path(a.out)
@@ -106,6 +110,7 @@ def main():
     for protected, label in [(recipe_path, "the recipe"), (weights, "the source checkpoint"), (tok_path, "the tokenizer")]:
         if protected.is_file() and same_file(protected, out):
             p.error(f"--out must not overwrite {label}")
+    refuse_existing(p, out)
 
     # Everything is checked before anything is written.
     cfg = read_json(recipe_path, "recipe")
@@ -151,20 +156,20 @@ def main():
         else:
             sys.exit(f"tokenizer {tok_path}: invalid merge {m!r}")
 
-    # Written beside the target and renamed only once complete, so a failure halfway
+    # Written beside the target and published only once complete, so a failure halfway
     # never leaves a broken .gguf where a good one is expected.
-    tmp = out.with_name(f".{out.name}.{os.getpid()}.tmp")
+    tmp = temp_path(out)
     try:
         write(a, cfg, sd, vocab, merges, weights, tmp)
         reader = gguf.GGUFReader(tmp)
         written = len(reader.tensors)
-        del reader  # releases its memory map before the rename
+        del reader  # releases its memory map before the temporary file is removed
         expected = 2 + 12 * cfg["num_layers"] + 3
         if written != expected:
             raise ValueError(f"wrote {written} tensors, expected {expected}")
-        os.replace(tmp, out)
+        publish(tmp, out)
     except Exception as exc:
-        tmp.unlink(missing_ok=True)
+        discard(tmp)
         sys.exit(f"could not write {out}: {exc}")
     print(f"wrote {out}")
 
