@@ -40,6 +40,15 @@ which rejects a missing released model rather than regenerating it.
 
 `fork --at K` requires an existing, nonnegative boundary index in the source chain.
 Out-of-range indices are rejected before creating the fork output directory.
+When resolving article IDs to exclusion ranges, `fork` checks `wikipedia/documents.jsonl`
+against its SHA-256 entry in the chain-committed `wikipedia/stream.json`. A missing index,
+invalid hash entry or hash mismatch is rejected before the output directory is created.
+Hashing and candidate collection share one binary pass. The complete index digest is checked
+before the already-trained-page and missing-page checks, so unauthenticated candidates cannot
+determine the fork's exclusions. The row-size bound matches pinned preparation revision `3f882ad`:
+[`rows()`](https://github.com/AOSSIE-Org/OpenVerifiableLLM/blob/3f882ad9d57a0eeacb7c5db288af4242f8de5779/src/ovl_pipeline/data.py#L25-L30)
+calls [`parse_json()`](https://github.com/AOSSIE-Org/OpenVerifiableLLM/blob/3f882ad9d57a0eeacb7c5db288af4242f8de5779/src/ovl_pipeline/canonical.py#L42-L44),
+which limits the complete line, including its newline, to 16 MiB.
 
 If a fork excludes every remaining Wikipedia document, resuming `train` still records a
 `base` boundary and writes `base-model.pt` before conversation training. This boundary keeps
