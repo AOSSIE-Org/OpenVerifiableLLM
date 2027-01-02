@@ -265,3 +265,25 @@ def test_export_reports_non_contiguous_tokenizer_ids(tmp_path):
     assert r.returncode != 0
     assert "tokenizer ids must be contiguous" in r.stderr
     assert "Traceback" not in r.stderr
+
+
+def test_export_rejects_mismatched_tensor_shapes_and_indivisible_heads(tmp_path):
+    sd = make_run(tmp_path)
+    out = tmp_path / "out.gguf"
+
+    # Mismatched recipe embed_dim vs checkpoint weights
+    (tmp_path / "recipe.json").write_text(json.dumps({"model": {**CFG, "embed_dim": 32}}), encoding="utf-8")
+    assert_clean_failure(run_export(tmp_path, out), "transformer.wte.weight", "has shape", "expected")
+    assert not out.exists()
+
+    # Reshaped tensor with identical element count
+    (tmp_path / "recipe.json").write_text(json.dumps({"model": CFG}), encoding="utf-8")
+    sd["transformer.wte.weight"] = sd["transformer.wte.weight"].reshape(16, 9)
+    torch.save(sd, tmp_path / "conversation-model.pt")
+    assert_clean_failure(run_export(tmp_path, out), "transformer.wte.weight", "(16, 9)", "(9, 16)")
+    assert not out.exists()
+
+    # Indivisible embed_dim and num_heads in recipe
+    (tmp_path / "recipe.json").write_text(json.dumps({"model": {**CFG, "num_heads": 3}}), encoding="utf-8")
+    assert_clean_failure(run_export(tmp_path, out), "divisible by")
+    assert not out.exists()
