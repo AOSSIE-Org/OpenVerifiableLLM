@@ -395,6 +395,7 @@ def run_phases(data, model, opt, on_boundary, start=None, start_kind=None):
     for phase, epoch in plan[plan.index((ctl["phase"], ctl["epoch"])):]:
         if (phase, epoch) != (ctl["phase"], ctl["epoch"]):
             if phase != ctl["phase"]:
+                opt.state.clear()
                 opt = optimizer(model)
             ctl = {**ctl, "phase": phase, "epoch": epoch, "phase_step": 0, "cursor": 0, "pos": [0, 0]}
             if on_boundary("transition", ctl, opt) == STOP:
@@ -631,15 +632,40 @@ def cmd_fork(a):
     check_recipe_and_data(chain, a.data)
     model, _ = fresh()
     ck, _ = _verify_checkpoint(ckpt_path, chain[k], model, map_location="cpu")
+    wikipedia = Path(a.data) / "wikipedia"
+    try:
+        manifest = (wikipedia / "stream.json").read_bytes()
+        if hashlib.sha256(manifest).hexdigest() != chain[0]["data"]["wikipedia"]:
+            raise ValueError("manifest differs from entry 0")
+        files = json.loads(manifest)["files"]
+        if not isinstance(files, list):
+            raise ValueError("files must be an array")
+        entries = [f for f in files if isinstance(f, dict) and f.get("path") == "documents.jsonl"]
+        if len(entries) != 1 or "sha256" not in entries[0]:
+            raise ValueError("expected one documents.jsonl entry with a sha256 digest")
+        expected = entries[0]["sha256"]
+    except (OSError, KeyError, TypeError, ValueError) as e:
+        sys.exit(f"invalid wikipedia/stream.json for documents.jsonl: {e}")
     pages, ranges, docs = set(a.exclude_page), [], []
-    with (Path(a.data) / "wikipedia" / "documents.jsonl").open("rb") as f:
-        for line in f:
-            d = json.loads(line)
-            if str(d["identity"][1]) in pages:
-                if d["target_start"] < start["cursor"]:
-                    sys.exit(f"page {d['identity'][1]} was already trained before boundary {k}")
-                ranges.append([d["target_start"], d["targets"]])
-                docs.append(d["identity"])
+    digest = hashlib.sha256()
+    try:
+        with (wikipedia / "documents.jsonl").open("rb") as f:
+            # Hash selection bytes once. Preparation's rows()/parse_json() cap the whole line, including '\n'.
+            while line := f.readline((1 << 24) + 1):
+                if len(line) > 1 << 24:
+                    raise ValueError("document index row exceeds 16 MiB")
+                digest.update(line)
+                d = json.loads(line)
+                if str(d["identity"][1]) in pages:
+                    ranges.append([d["target_start"], d["targets"]])
+                    docs.append(d["identity"])
+    except (OSError, KeyError, IndexError, TypeError, ValueError, RecursionError) as e:
+        sys.exit(f"cannot read wikipedia/documents.jsonl: {e}")
+    if digest.hexdigest() != expected:
+        sys.exit("wikipedia/documents.jsonl sha256 mismatch against wikipedia/stream.json")
+    for identity, (target_start, _) in zip(docs, ranges):
+        if target_start < start["cursor"]:
+            sys.exit(f"page {identity[1]} was already trained before boundary {k}")
     if len(docs) != len(pages):
         sys.exit("not every requested page is in the Wikipedia stream")
     out.mkdir(parents=True, exist_ok=False)
@@ -725,17 +751,25 @@ def weights_verdict(chain, hit, ok):
     return "NOT in the chain"
 
 
+def require_state_dict(sd, path):
+    """A released model is a non-empty dict of string keys to tensors. load_weights and export_safetensors
+    both refuse anything else, so a file that is not a model never becomes one (nor gets the digest of
+    nothing). safetensors needs string keys, so a non-string key is refused here rather than at save time."""
+    if (not isinstance(sd, dict) or not sd or not all(isinstance(k, str) for k in sd)
+            or not all(torch.is_tensor(v) for v in sd.values())):
+        sys.exit(f"{path} is not a model state dict")
+    return sd
+
+
 def load_weights(path, chain=None):
     """A released model as a state dict, from a .pt file or a .safetensors file (see export_safetensors.py).
     With the chain it is checked against, the model's tensors must also have the shapes this ovl.py's
     RECIPE builds, when entry 0 records that RECIPE (as the release does)."""
     if str(path).endswith(".safetensors"):
         from safetensors.torch import load_file
-        sd = load_file(path)
+        sd = require_state_dict(load_file(path), path)
     else:
-        sd = torch.load(path, map_location="cpu", weights_only=True)
-        if not isinstance(sd, dict) or not sd or not all(torch.is_tensor(v) for v in sd.values()):
-            sys.exit(f"{path} is not a model state dict")
+        sd = require_state_dict(torch.load(path, map_location="cpu", weights_only=True), path)
     # model_digest hashes each tensor's name, dtype, element count and bytes, but not its shape, and the
     # released digests can't change. A tensor reshaped to the same element count hashes the same, so check
     # the shapes when the chain was trained with this RECIPE. Other tensor names already change the digest.
@@ -799,13 +833,22 @@ def check_anchor_timestamps(anchor, data, out=None):
     return stamped
 
 
+def first_own_segment(chain):
+    """0, or K for a fork made at boundary K: it has entries 0..K of its source run but only the
+    checkpoints from K on, so it can replay segments K and later. The chain links fix the fork
+    entry's position; nothing checks its from_entry, so it is not used."""
+    return next((e["index"] - 1 for e in chain[1:] if e.get("kind") == "fork"), 0)
+
+
 def _write_verification_report(run, chain, report):
     with (run / "local-verifications.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(report, sort_keys=True) + "\n")
     replayed = sum("segment" in c for c in report["checks"])
     if report["result"] == "PASS" and not replayed:
         print("No training was recomputed. See docs/verify.md to check a segment on an RTX 5090.", flush=True)
-    print(f"verify {report['result']}: {len(report['checks'])} checks; {replayed} of {len(chain) - 1} segments", flush=True)
+    n, first = len(chain) - 1, first_own_segment(chain)
+    own = f"; {replayed} of {n - first} replayable here ({first}..{n - 1}), 0..{first - 1} need the source run" if first else ""
+    print(f"verify {report['result']}: {len(report['checks'])} checks; {replayed} of {n} segments{own}", flush=True)
 
 
 def _fail_missing_data(run):
@@ -865,6 +908,13 @@ def cmd_verify(a):
     if any(not 0 <= k < n for k in a.segment or []):
         sys.exit(f"--segment out of range: valid segments are 0..{n - 1}" if n else
                  "--segment out of range: this chain has no segments")
+    first = first_own_segment(chain)
+    if first:
+        source = f"segments 0..{first - 1} are the source run's and the fork has no checkpoints for them; verify them in that run"
+        if any(k < first for k in a.segment or []):
+            sys.exit(source)
+        if a.all or random_count:
+            print(f"WARNING: {source}", flush=True)
     if a.data:
         check_recipe_and_data(chain, a.data)  # before the anchor's network checks
     # getattr: callers that build their own Namespace may leave out flags that only matter with an anchor.
@@ -889,9 +939,10 @@ def cmd_verify(a):
               and state_digest(model, opt) == chain[0]["state"])
         print(f"initialization: {'MATCH' if ok else 'MISMATCH'}", flush=True)
         report["checks"].append({"initialization": ok})
-        segments = range(len(chain) - 1) if a.all else list(a.segment or [])
+        own = range(first, n)  # the segments this folder has checkpoints for; all of them unless it is a fork
+        segments = own if a.all else list(a.segment or [])
         if random_count:
-            pool = [k for k in range(len(chain) - 1) if k not in segments]
+            pool = [k for k in own if k not in segments]
             segments = list(segments) + [pool.pop(secrets.randbelow(len(pool))) for _ in range(min(random_count, len(pool)))]
         for k in sorted(segments):
             report["checks"].append({"segment": [k, k + 1], "match": verify_segment(a.data, run, chain, k)})
@@ -1002,6 +1053,10 @@ def cmd_chat(a):
     model.lm_head.weight = model.transformer["wte"].weight
     model.eval()
     ids = [i + OFFSET for i in tok.encode(a.prompt, add_special_tokens=False).ids]
+    vocab_size = model.transformer["wte"].num_embeddings
+    for token in ids:
+        if not 0 <= token < vocab_size:
+            sys.exit(f"tokenizer {tok_path}: input model token ID {token} is outside embedding vocabulary of size {vocab_size}")
     ids = ([BOS,USER] + ids + [EOS, ASSISTANT]) if a.model == "conversation" else ([BOS] + ids)
     g = torch.Generator(device=DEV).manual_seed(a.seed)
     out = []
@@ -1014,6 +1069,8 @@ def cmd_chat(a):
             nxt = int(torch.multinomial(torch.softmax(logits / a.temperature, -1), 1, generator=g))
         if nxt == EOS:
             break
+        if nxt >= OFFSET and tok.id_to_token(nxt - OFFSET) is None:
+            sys.exit(f"generated model token ID {nxt} has no corresponding tokenizer ID {nxt - OFFSET} in {tok_path}")
         ids.append(nxt)
         out.append(nxt)
     print(tok.decode([i - OFFSET for i in out if i >= OFFSET]))
@@ -1027,8 +1084,8 @@ def main():
     v.add_argument("--run", required=True, help="the run directory: chain.jsonl, anchor.json, models")
     v.add_argument("--data", help="the prepared data directory; needed to recompute segments")
     v.add_argument("--segment", type=int, nargs="*", help="recompute these segments (k means boundary k to k+1)")
-    v.add_argument("--random", type=int, default=None, help="also recompute this many randomly chosen segments")
-    v.add_argument("--all", action="store_true", help="recompute every segment")
+    v.add_argument("--random", type=int, default=None, help="also recompute this many randomly chosen segments (on a fork, from its own)")
+    v.add_argument("--all", action="store_true", help="recompute every segment; on a fork, every segment after the fork point")
     v.add_argument("--weights", help="check that this model file (.pt or .safetensors) is in the record")
     anchored = v.add_mutually_exclusive_group()
     anchored.add_argument("--anchor", help="the timestamped anchor to compare with (default: RUN/anchor.json)")
