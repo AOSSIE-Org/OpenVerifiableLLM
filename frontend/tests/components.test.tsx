@@ -186,6 +186,18 @@ describe('Results coverage map', () => {
     expect(container.textContent).not.toContain('all matching');
   });
 
+  it('reports conflicting verification results accurately', () => {
+    const evidence = withMismatch(5);
+    const { container } = renderResults(evidence);
+
+    const results = evidence.verifications.coverage[5].checks.map(c => c.result);
+
+    expect(results).toContain('MATCH');
+    expect(results).toContain('MISMATCH');
+    expect(container.querySelector('.notice')?.textContent).not.toContain('has no matching result');
+    expect(container.querySelector('.notice')?.textContent).toContain('1 segment has conflicting verification results.');
+  });
+
   it('shows a segment with no checks as not checked, not as a pass or a mismatch', () => {
     const { container } = renderResults(withoutChecks(7));
     expect(projectCells(container)[7]).toHaveClass('none');

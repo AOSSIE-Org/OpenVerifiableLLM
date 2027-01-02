@@ -21,6 +21,17 @@ export function claimsFor(f: Facts) {
   const independentSoFar = `${plural(f.independentChecks, 'independent check')} so far`;
   const noneIndependent = f.independentChecks === 0;
   const unmatched = f.projectMismatched + f.projectUnchecked;
+  const noMatching = unmatched - f.projectConflicting;
+  const unmatchedText = [
+  f.projectConflicting > 0
+    ? `${f.projectConflicting === 1 ? '1 segment has' : `${f.projectConflicting} segments have`} conflicting verification results`
+    : '',
+  noMatching > 0
+    ? `${noMatching === 1 ? '1 segment has' : `${noMatching} segments have`} no matching result`
+    : '',
+]
+  .filter(Boolean)
+  .join(' and ');
   const anyMismatchingChecks = f.projectChecksMismatched + f.independentChecksMismatched;
   const projectHardware = f.checkGpu
     ? `Matching project checks used ${f.checkGpu}.`
@@ -70,14 +81,14 @@ export function claimsFor(f: Facts) {
       ].join(' '),
       noticeClose:
         unmatched > 0
-          ? `${unmatched === 1 ? '1 segment has' : `${unmatched} segments have`} no matching result. The map shows which.`
+          ? `${unmatchedText}. The map shows which.`
           : noneIndependent
             ? "Every segment matched in the project's own checks, but nobody outside has checked. That's where we need help."
             : 'Every project check matched, and outside checks have started. More are needed.',
       shown: [
         f.allProjectMatched
           ? `The project reran all ${f.segments} segments and got the recorded bytes.`
-          : `Not all of it: ${unmatched === 1 ? '1 segment has' : `${unmatched} segments have`} no matching result.`,
+          : `Not all of it: ${unmatchedText}.`,
         'The project rebuilt the training data from the Wikipedia dump and got the same bytes.',
         `${f.authorities.join(' and ')} timestamped the record on ${f.stampDate}, so it existed by then.`,
       ],

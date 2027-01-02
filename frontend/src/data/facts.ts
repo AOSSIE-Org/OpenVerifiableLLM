@@ -67,6 +67,7 @@ export interface Facts {
   projectMatched: number;
   projectMismatched: number;
   projectUnchecked: number;
+  projectConflicting: number;
   independentMatched: number;
   independentMismatched: number;
   independentChecked: number;
@@ -126,6 +127,10 @@ export function summarize(evidence: EvidenceData): Facts {
     projectMatched,
     projectMismatched: countOf(coverage, 'projectResult', 'MISMATCH'),
     projectUnchecked: countOf(coverage, 'projectResult', null),
+    projectConflicting: coverage.filter(c => {
+    const checks = c.checks.filter(check => KNOWN_CHECKER_MAP[check.checker] === 'project');
+    return checks.some(check => check.result === 'MATCH') && checks.some(check => check.result === 'MISMATCH');
+    }).length,
     independentMatched,
     independentMismatched,
     independentChecked: independentMatched + independentMismatched,
