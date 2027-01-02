@@ -29,6 +29,9 @@ data directory, `prepared/8de1d600…` in the
 [release dataset](https://huggingface.co/datasets/AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence).
 On a CPU, set `OVL_DEVICE=cpu`.
 
+`chat` rejects encoded input IDs outside the model's embedding vocabulary and generated text
+IDs absent from the supplied tokenizer. Unused embedding entries are allowed; these checks do
+not establish that the supplied tokenizer is the one used for training.
 `run_full.sh` determines training completion from the last validated entry in `chain.jsonl`.
 An incomplete record resumes from its last committed checkpoint even if `conversation-model.pt`
 was already installed. A missing or empty record starts training normally; an invalid record
@@ -37,6 +40,15 @@ which rejects a missing released model rather than regenerating it.
 
 `fork --at K` requires an existing, nonnegative boundary index in the source chain.
 Out-of-range indices are rejected before creating the fork output directory.
+When resolving article IDs to exclusion ranges, `fork` checks `wikipedia/documents.jsonl`
+against its SHA-256 entry in the chain-committed `wikipedia/stream.json`. A missing index,
+invalid hash entry or hash mismatch is rejected before the output directory is created.
+Hashing and candidate collection share one binary pass. The complete index digest is checked
+before the already-trained-page and missing-page checks, so unauthenticated candidates cannot
+determine the fork's exclusions. The row-size bound matches pinned preparation revision `3f882ad`:
+[`rows()`](https://github.com/AOSSIE-Org/OpenVerifiableLLM/blob/3f882ad9d57a0eeacb7c5db288af4242f8de5779/src/ovl_pipeline/data.py#L25-L30)
+calls [`parse_json()`](https://github.com/AOSSIE-Org/OpenVerifiableLLM/blob/3f882ad9d57a0eeacb7c5db288af4242f8de5779/src/ovl_pipeline/canonical.py#L42-L44),
+which limits the complete line, including its newline, to 16 MiB.
 
 If a fork excludes every remaining Wikipedia document, resuming `train` still records a
 `base` boundary and writes `base-model.pt` before conversation training. This boundary keeps
@@ -78,7 +90,7 @@ it mostly changes other layers.
 |---|---|
 | [`ovl.py`](ovl.py) | The loop. Commands: `train` (re-running it with the same `--out` resumes, after checking that the recipe and the prepared data are the ones entry 0 recorded), `verify` (`--weights`, `--segment`, `--random`, `--all`, `--data`; it needs the run's `anchor.json` and its two timestamps, or `--anchor FILE`; `--no-anchor` and `--no-timestamps` are only for a run that hasn't been anchored yet), `fork`, `chat`, `bench` |
 | [`model.py`](model.py), [`data.py`](data.py) | The GPT model, and the token ids, batch layout and seeding shared with the data preparation (copied unchanged from commit `3f882ad`) |
-| [`stamp.py`](stamp.py) | RFC 3161 timestamps (FreeTSA and DigiCert) for each chain entry while training runs; `--check` verifies them. `OVL_TIMESTAMP=0` turns stamping off. `OVL_OPENSSL` points verification at a specific openssl binary; on macOS use Homebrew `openssl@3`, because the system LibreSSL cannot verify the DigiCert chain |
+| [`stamp.py`](stamp.py) | RFC 3161 timestamps (FreeTSA and DigiCert) for each chain entry while training runs; `--check` verifies them. Both stop first if a line of `chain.jsonl` is not a chain entry or a link is broken, as `ovl.py verify` does. `OVL_TIMESTAMP=0` turns stamping off. `OVL_OPENSSL` points verification at a specific openssl binary; on macOS use Homebrew `openssl@3`, because the system LibreSSL cannot verify the DigiCert chain |
 | [`check_release.sh`](check_release.sh) | The laptop check in one command: a CPU-only Python environment, the release without its checkpoints, the hash list, then `ovl.py verify` |
 | [`verify_segment.sh`](verify_segment.sh) | Downloads the release's data, record and the needed checkpoints, then checks up to `K` random segments that train plus every segment without a training update, starting at the segment that ends at the last fork entry on a fork run (or `SEGMENTS="7 8"`) |
 | [`segments.py`](segments.py) | Which segments run training updates, and the random pick that `verify --random` and `verify_segment.sh` share |
