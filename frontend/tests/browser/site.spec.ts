@@ -282,6 +282,39 @@ test.describe('OpenVerifiableLLM Site', () => {
     await expect(page.getByRole('alert')).toHaveCount(0);
   });
 
+  // evidence.json as the previous release served it, as a browser cache could still return it
+  const previousRelease = (evidence: Record<string, any> = loadEvidence()) => {
+    const older = structuredClone(evidence);
+    older.schemaVersion = 4;
+    delete older.release.ggufAsset;
+    return older;
+  };
+
+  test('keeps the prerendered report when a cached earlier snapshot agrees with it', async ({ page }) => {
+    const requested: string[] = [];
+    await page.route('**/data/evidence.json*', route => {
+      requested.push(new URL(route.request().url()).search);
+      return route.fulfill({ json: previousRelease() });
+    });
+    await page.goto('/');
+    await expect(page.getByText('Project: 37 / 37 matched')).toBeVisible();
+    await expect.poll(() => requested).toEqual(['?schema=5']);
+    await page.waitForTimeout(500);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  });
+
+  for (const { name, body } of [
+    { name: 'reports a mismatch', body: () => previousRelease(withMismatch(5)) },
+    { name: 'lacks the GGUF hash', body: () => { const e = previousRelease(); delete e.releaseHashes['ovl-23m-chat.gguf']; return e; } },
+  ]) {
+    test(`shows an error when a cached earlier snapshot ${name}`, async ({ page }) => {
+      await page.route('**/data/evidence.json*', route => route.fulfill({ json: body() }));
+      await page.goto('/');
+      await expect(page.getByRole('heading', { level: 1, name: 'Snapshot unavailable or invalid' })).toBeVisible();
+      await expect(page.getByText('Project: 37 / 37 matched')).toHaveCount(0);
+    });
+  }
+
   test('replaces the page with the error when the fetched evidence is invalid', async ({ page }) => {
     await page.route('**/data/evidence.json*', route => route.fulfill({ json: { error: 'not evidence' } }));
     await page.goto('/');

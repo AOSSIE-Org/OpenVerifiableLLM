@@ -377,6 +377,12 @@ export function validateEvidence(data: unknown): EvidenceData {
     validateSnapshot(root, PREVIOUS_SCHEMA_VERSION);
     throw new OlderSnapshotError(PREVIOUS_SCHEMA_VERSION, root);
   }
+  // A newer snapshot than the page (a cached page after an upgrade) can't be checked by this
+  // page's rules, so it is rejected, but with a message that says why.
+  assert(
+    !(Number.isInteger(root.schemaVersion) && (root.schemaVersion as number) > SCHEMA_VERSION),
+    `The evidence snapshot uses schema ${root.schemaVersion}, newer than this page (schema ${SCHEMA_VERSION}). Reload to get the current page.`,
+  );
   assert(root.schemaVersion === SCHEMA_VERSION, `Unsupported schemaVersion ${root.schemaVersion}, expected ${SCHEMA_VERSION}`);
   return validateSnapshot(root, SCHEMA_VERSION);
 }

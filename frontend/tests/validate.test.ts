@@ -172,7 +172,8 @@ describe('Evidence Validator', () => {
 
     it('rejects an unexpected schema, so an old snapshot cannot be misread', () => {
       rejects(e => { e.schemaVersion = 3; }, /Unsupported schemaVersion 3, expected 5/);
-      rejects(e => { e.schemaVersion = 6; }, /Unsupported schemaVersion 6, expected 5/);
+      rejects(e => { e.schemaVersion = 6; }, /schema 6, newer than this page \(schema 5\)\. Reload/);
+      rejects(e => { e.schemaVersion = '5'; }, /Unsupported schemaVersion 5, expected 5/);
       rejects(e => { delete e.schemaVersion; }, /Unsupported schemaVersion/);
     });
 
