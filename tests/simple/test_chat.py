@@ -142,13 +142,35 @@ class ChatCommandTests(unittest.TestCase):
             ({**base_cfg, "num_heads": 0}, "invalid num_heads"),
             ({**base_cfg, "num_heads": 3}, "divisible by num_heads"),
             ({**base_cfg, "embed_dim": 0, "num_heads": 2}, "invalid embed_dim"),
+            ({**base_cfg, "num_heads": 2, "vocab_size": -1}, "invalid vocab_size"),
+            ({**base_cfg, "num_heads": 2, "vocab_size": 0}, "invalid vocab_size"),
+            ({**base_cfg, "num_heads": 2, "vocab_size": 4}, "invalid vocab_size"),
+            ({**base_cfg, "num_heads": 2, "vocab_size": True}, "invalid vocab_size"),
+            ({**base_cfg, "num_heads": 2, "vocab_size": "64"}, "invalid vocab_size"),
+            ({k: v for k, v in base_cfg.items() if k != "vocab_size"} | {"num_heads": 2}, "invalid vocab_size"),
+            ({**base_cfg, "num_heads": 2, "num_layers": 0}, "invalid num_layers"),
+            ({**base_cfg, "num_heads": 2, "num_layers": True}, "invalid num_layers"),
+            ({**base_cfg, "num_heads": 2, "num_layers": "1"}, "invalid num_layers"),
+            ({**base_cfg, "num_heads": 2, "dropout": 1.0}, "invalid dropout"),
+            ({**base_cfg, "num_heads": 2, "dropout": True}, "invalid dropout"),
+            ({**base_cfg, "num_heads": 2, "dropout": "0.1"}, "invalid dropout"),
+            ({**base_cfg, "num_heads": 2, "dropout": 10**400}, "invalid dropout"),
         ):
             recipe_path.write_text(json.dumps({"model": bad_model}), encoding="utf-8")
             with self.assertRaises(SystemExit) as cm:
                 ovl.cmd_chat(a_bad_pt)
             msg = str(cm.exception)
             self.assertIn(str(recipe_path), msg)
+            self.assertNotIn("tokenizer", msg)
             self.assertRegex(msg, pattern)
+
+        recipe_path.write_text(json.dumps({"model": {**base_cfg, "num_heads": 2}}), encoding="utf-8")
+        with mock.patch.object(ovl.TinyGPT, "to", side_effect=RuntimeError("CUDA out of memory")):
+            with self.assertRaises(SystemExit) as cm:
+                ovl.cmd_chat(a_bad_pt)
+            msg = str(cm.exception)
+            self.assertIn("could not initialize model on", msg)
+            self.assertNotIn("invalid model configuration", msg)
 
     def test_context_exceeding_max_seq_len_exits_cleanly(self):
         small_run = self.run / "small_ctx"

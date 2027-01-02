@@ -67,9 +67,10 @@ verifies the recipe and prepared-data hashes, hashes `wikipedia/documents.jsonl`
 at its recorded boundary (comparing entries as the JSON the links hash), checks that the original was
 never forked and that the fork's base keeps exactly the fork entry's exclusions, so every control
 document was trained by both models, and compares the model files with the hashes in the chains. Any mismatch stops
-the comparison before the first loss is computed. The output's `provenance` field lists what was checked
-and what was not: the tokenizer is recorded in neither the chain nor `stream.json`, and the anchor,
-timestamps and training steps are left to `ovl.py verify`.
+the comparison before the first loss is computed. The output's `provenance` field lists the checks.
+Both published `stream.json` files record `tokenizer_sha256`, and chain entry 0 commits to the
+hashes of those manifests. `loo_eval.py` does not compare `tokenizer.json` with that digest.
+The anchor, timestamps and training steps are left to `ovl.py verify`.
 
 `loo_eval.py --prompt` sets the completions of the base models and `--chat-prompt`
 the question asked to the conversation models. Both default to prompts about the
@@ -105,7 +106,7 @@ it mostly changes other layers.
 | [`review_ckpt.py`](review_ckpt.py) | Inspects checkpoints before publication: exact hashes, zip members, restricted load, allowed strings |
 | [`proof.py`](proof.py) | Maps a Wikipedia article's target interval in `documents.jsonl` to overlapping segments (or recorded exclusion ranges) in a supplied `chain.jsonl`, checked against entry 0's `stream.json` commitment and against `anchor.json` and its timestamps, as `verify` does |
 | [`export_safetensors.py`](export_safetensors.py) | Exports a released model to safetensors with every weight unchanged; `verify --weights` accepts the result |
-| [`export_gguf.py`](export_gguf.py), [`Modelfile`](Modelfile) | Export a released model to GGUF for llama.cpp and Ollama, and the Ollama build file with the training chat format |
+| [`export_gguf.py`](export_gguf.py), [`Modelfile`](Modelfile) | Export a released model to GGUF for llama.cpp and Ollama, validate FP32 GGUF weights/metadata/tokenizer for `ovl.py verify`, and the Ollama build file with the training chat format |
 
 ## Requirements
 
@@ -127,9 +128,46 @@ on the [model repository](https://huggingface.co/AOSSIE/OpenVerifiableLLM-23M) a
 (as `ovl-23m-chat.gguf` up to v1.1.0). All copies are the same file, SHA-256 `541d49c97b87cd4ed0acb90b4327535ee20b8c11c452e2583d460154e9d980de`;
 `ollama show --modelfile ryoari/openverifiablellm` prints a `FROM` line that ends in that hash.
 
-This is for trying the model, not for verifying it. llama.cpp uses a slightly different GELU and
-different kernels, so its outputs are close to PyTorch's but not bit-identical. To check the model,
-use the released `.pt` files and `ovl.py verify`.
+llama.cpp uses a slightly different GELU and different kernels, so its generated text can differ
+from PyTorch's. To verify the FP32 weights and runtime settings against the release chain and its
+committed recipe, install `gguf` and run from a checkout that includes GGUF support.
+The verifier accepts a single complete file. It rejects any `split.*` metadata because it
+cannot verify a model distributed across multiple files. Under `general.*` it checks
+`general.architecture` and `general.file_type`, allows the text labels `general.name`
+and `general.description` to vary, and rejects all other keys, including sampling
+overrides such as `general.sampling.temp`.
+
+```bash
+OVL_DEVICE=cpu python simple/ovl.py verify --run RUN --weights ovl-23m-chat-F32.gguf --tokenizer PREP/tokenizer/tokenizer.json
+```
+
+`--tokenizer` compares the embedded vocabulary and BPE merges with the supplied JSON. A successful
+comparison sets `tokenizer_matches_reference` in `local-verifications.jsonl`. For tokenizer
+provenance, pass `--tokenizer-data PREP`. The verifier checks `PREP/tokenizer/tokenizer.json`
+against the hash recorded by both chain-committed stream manifests, then compares the GGUF
+vocabulary and merges with that reference. After both checks pass, it sets `tokenizer_verified`.
+
+```bash
+OVL_DEVICE=cpu python simple/ovl.py verify --run RUN --weights ovl-23m-chat-F32.gguf --tokenizer-data PREP
+```
+
+This mode needs the reference tokenizer and the `wikipedia/stream.json` and `conversation/stream.json`
+files in `PREP`. `--data PREP` also supplies these files when checking training initialization or
+replaying segments. `--tokenizer` can provide a different path to the reference in either mode.
+Omit optional paths you do not need. An explicitly empty path such as `--tokenizer-data ""`
+fails verification.
+
+The GGUF check reports the released boundary in `chain_entry` and `match`. It sets
+`metadata_verified` after checking the recipe and the base or chat settings for that boundary.
+With only `--tokenizer`, `tokenizer_verified` stays false. Without a tokenizer reference, both
+tokenizer flags stay false and the command warns that vocabulary and merges were skipped.
+
+The `bos_source` field reports how the GGUF supplies the beginning-of-sequence token (BOS).
+Current base exports use `automatic` insertion and have no chat template. Current conversation
+exports use `template` insertion and disable automatic BOS. The published v1.1.0 chat file
+predates this prefix. For that exact file (SHA-256 above), the verifier reports `none` and
+warns about the missing BOS. It still checks the weights, recipe and requested tokenizer.
+Removing the prefix from another export fails verification.
 
 To build it yourself, you need the run folder and the tokenizer, and `pip install gguf torch`:
 
@@ -148,7 +186,7 @@ GGUF's description records the SHA-256 of the `.pt` file it came from.
 | Architecture | llama.cpp `gpt2`: 6 layers, 6 heads, 384 dimensions, 512-token context |
 | Weights | float32, unchanged from the released `.pt` file (143 MB) |
 | Tokenizer | GPT-2-style byte-level BPE, 32,000 tokens: `<\|pad\|>`, `<\|bos\|>`, `<\|eos\|>`, `<\|user\|>` and `<\|assistant\|>` at ids 0–4, then the trained vocabulary |
-| Chat format | `<\|user\|>` question `<\|eos\|>` `<\|assistant\|>` answer `<\|eos\|>`, as in training |
+| Chat format | `<\|bos\|>` `<\|user\|>` question `<\|eos\|>` `<\|assistant\|>` answer `<\|eos\|>`, as in training |
 
 Running the exported tensors with llama.cpp's GPT-2 computation reproduces the PyTorch model's
 greedy output token for token on a test prompt.
