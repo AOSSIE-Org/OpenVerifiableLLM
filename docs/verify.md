@@ -22,6 +22,17 @@ Run `bash simple/check_release.sh` from a clone of this repository (about 2 minu
 the SHA-256 of `release-hashes.txt` against `anchor.json` and requires both model files, the chain
 and the recipe. The manual commands below skip missing files and do not authenticate the hash list.
 
+One macOS limitation applies to both checks: the system `openssl` is LibreSSL, which cannot build
+the DigiCert timestamp chain, so the DigiCert timestamp check fails there even when the anchor is
+unchanged. Install Homebrew OpenSSL 3 (`brew install openssl@3`) and export
+`OVL_OPENSSL="$(brew --prefix openssl@3)/bin/openssl"` before running either check, so the current
+verifier selects it. The manual commands below clone the pinned v1.1.0 verifier, which always runs
+the literal `openssl` command and ignores `OVL_OPENSSL`; for those commands, and for the by-hand
+`openssl ts -verify` commands below, put Homebrew OpenSSL 3 first on PATH instead
+(`export PATH="$(brew --prefix openssl@3)/bin:$PATH"`), so `openssl` resolves to Homebrew. If you use
+a python.org Python on macOS and the FreeTSA certificate download fails with a certificate error,
+export `SSL_CERT_FILE=/etc/ssl/cert.pem` as well.
+
 The manual check needs Python 3.12 or newer, `git`, `openssl`, `sha256sum` and network access. On
 macOS, `sha256sum` comes with `brew install coreutils` (as `gsha256sum`). Download `release/simple-run/`
 without the `ckpt-*.pt` files, then from that folder:
@@ -64,6 +75,12 @@ not check the anchor.
 The exclusion fork (`release/unlearning-3i-atlas/`) has its own anchor, timestamped on 2026-10-31
 14:28:00 UTC. That is later than the main run's, because the fork was anchored after the release. The
 same command in that folder gives `chain head MATCH (39 entries)` and `MATCH chain entry 38`.
+Its first 31 entries are the main run's, and it has checkpoints 30–38 only, so `--all` and `--random`
+there choose from segments 30–37 and print a warning. Segments keep the main run's numbers: `--all`
+ends with `8 of 38 segments; 8 of 8 replayable here (30..37), 0..29 need the source run`. `--random`
+with more than 8 checks all 8 and ends the same way. A `--segment` below 30, alone or with others, as in
+`--segment 29 30`, stops before anything is loaded with `segments 0..29 are the source run's and the
+fork has no checkpoints for them; verify them in that run`. Check segments 0–29 in `release/simple-run/`.
 
 `verify` appends its local result to `local-verifications.jsonl` in the run folder, so the published
 `verifications.jsonl` (one MATCH/MISMATCH line per segment) is left unchanged. With the prepared data (`--data PREP`), `verify` also checks that its own recipe is the one
@@ -183,7 +200,10 @@ openssl ts -verify -in anchor.freetsa.tsr -data anchor.json -CAfile cacert.pem -
 ```
 
 Each prints `Verification: OK`. Runs trained with the current `simple/ovl.py` also stamp every chain
-entry as it is written. Check those with `python simple/stamp.py RUN --check`.
+entry as it is written. Check those with `python simple/stamp.py RUN --check`. On macOS, run the
+`openssl ts -verify` commands above with Homebrew OpenSSL 3 first on PATH instead of the system
+LibreSSL, as described in [section 1](#1-consistency-check-without-a-gpu), or the DigiCert check
+fails even when the anchor is unchanged.
 
 ## Check a release file's signature
 
