@@ -193,12 +193,22 @@ class CheckerPodTests(unittest.TestCase):
         self.assertIn("anchor: FreeTSA timestamp OK", out)
         self.assertIn("OVL check PASS: segment 0 MATCH | anchor MATCH, timestamp OK", out)
 
-    def _run_checker_pod_shell(self, stub_verify_body, pre_existing_records=1, pre_existing_verif=None):
+    def _run_checker_pod_shell(
+        self,
+        stub_verify_body,
+        pre_existing_records=1,
+        pre_existing_verif=None,
+        work=None,
+        cwd=None,
+        relative_work=False,
+    ):
         bash, extra_bin = _find_posix_bash()
         if not bash:
             self.skipTest("POSIX bash required")
 
-        work = self.root / "pod_work"
+        work = work or (self.root / "pod_work")
+        if cwd is not None:
+            cwd.mkdir(parents=True, exist_ok=True)
         run_path = "release/simple-run"
         hf_run = work / "hf" / run_path
         pub_run = work / "pub" / run_path
@@ -273,11 +283,18 @@ exec "$REAL_PYTHON" "$@"
             path_parts.append(extra_bin)
         path_parts.append(env.get("PATH", ""))
         env["PATH"] = os.pathsep.join(path_parts)
-        env["WORK"] = work.as_posix()
+        env["WORK"] = "./run" if relative_work else work.as_posix()
         env["RUN_PATH"] = run_path
         env["REAL_PYTHON"] = sys.executable
 
-        return work, subprocess.run([bash, str(CHECKER_POD)], env=env, capture_output=True, text=True, timeout=30)
+        return work, subprocess.run(
+            [bash, str(CHECKER_POD)],
+            cwd=str(cwd) if cwd is not None else None,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
 
     def test_uses_stamp_freetsa_certs_helper_when_present(self):
         code_dir = self.root / "repo_cwd" / "code" / "simple"
@@ -328,6 +345,20 @@ exec "$REAL_PYTHON" "$@"
         combined = res.stdout + res.stderr
         self.assertIn("OVL check FAIL:", combined)
         self.assertNotIn("OVL check PASS:", combined)
+
+    def test_shell_relative_work_is_resolved_from_launch_directory(self):
+        launcher = self.root / "launcher"
+        work = launcher / "run"
+        _, res = self._run_checker_pod_shell(
+            'printf \'%s\\n\' \'{"result":"PASS","chain_head":"x","environment":{},"checks":[{"segment":[0,1],"match":true}]}\' '
+            '>> "$WORK/hf/$RUN_PATH/local-verifications.jsonl"\n'
+            'exit 0\n',
+            pre_existing_records=0,
+            work=work,
+            cwd=launcher,
+            relative_work=True,
+        )
+        self.assertTrue((work / "verify.log").is_file())
 
     def test_both_report_files_exist_only_verifications_grows(self):
         stale_pass = self.pass_record
