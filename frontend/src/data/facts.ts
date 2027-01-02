@@ -72,6 +72,7 @@ export interface Facts {
   independentChecked: number;
   allProjectMatched: boolean;
   // Individual check rows
+  checkedSegments: number;
   totalChecks: number;
   projectChecks: number;
   projectChecksMismatched: number;
@@ -131,6 +132,7 @@ export function summarize(evidence: EvidenceData): Facts {
     independentMismatched,
     independentChecked: independentMatched + independentMismatched,
     allProjectMatched: projectMatched === segments,
+    checkedSegments: coverage.filter(s => s.checks.length > 0).length,
     totalChecks: rawChecks.length,
     projectChecks: projectChecks.length,
     projectChecksMismatched: projectChecks.filter(c => c.result === 'MISMATCH').length,
@@ -161,3 +163,8 @@ export function summarize(evidence: EvidenceData): Facts {
     ).length,
   };
 }
+
+/** True when independent checks do not yet match across all segments. */
+export const needsIndependentCaveat = (
+  facts: Pick<Facts, 'independentChecked' | 'segments' | 'independentMismatched'>,
+): boolean => facts.independentChecked < facts.segments || facts.independentMismatched > 0;

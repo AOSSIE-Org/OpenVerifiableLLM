@@ -27,7 +27,10 @@ class ChatCommandTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.run = Path(self.tmp.name)
         self.tok_path = self.run / "tokenizer.json"
-        Tokenizer(models.BPE()).save(str(self.tok_path))
+        Tokenizer(models.BPE(
+            vocab={c: i for i, c in enumerate("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456")},
+            merges=[],
+        )).save(str(self.tok_path))
         model = ovl.TinyGPT(**ovl.RECIPE["model"])
         torch.save(model.state_dict(), self.run / "conversation-model.pt")
 
@@ -139,13 +142,35 @@ class ChatCommandTests(unittest.TestCase):
             ({**base_cfg, "num_heads": 0}, "invalid num_heads"),
             ({**base_cfg, "num_heads": 3}, "divisible by num_heads"),
             ({**base_cfg, "embed_dim": 0, "num_heads": 2}, "invalid embed_dim"),
+            ({**base_cfg, "num_heads": 2, "vocab_size": -1}, "invalid vocab_size"),
+            ({**base_cfg, "num_heads": 2, "vocab_size": 0}, "invalid vocab_size"),
+            ({**base_cfg, "num_heads": 2, "vocab_size": 4}, "invalid vocab_size"),
+            ({**base_cfg, "num_heads": 2, "vocab_size": True}, "invalid vocab_size"),
+            ({**base_cfg, "num_heads": 2, "vocab_size": "64"}, "invalid vocab_size"),
+            ({k: v for k, v in base_cfg.items() if k != "vocab_size"} | {"num_heads": 2}, "invalid vocab_size"),
+            ({**base_cfg, "num_heads": 2, "num_layers": 0}, "invalid num_layers"),
+            ({**base_cfg, "num_heads": 2, "num_layers": True}, "invalid num_layers"),
+            ({**base_cfg, "num_heads": 2, "num_layers": "1"}, "invalid num_layers"),
+            ({**base_cfg, "num_heads": 2, "dropout": 1.0}, "invalid dropout"),
+            ({**base_cfg, "num_heads": 2, "dropout": True}, "invalid dropout"),
+            ({**base_cfg, "num_heads": 2, "dropout": "0.1"}, "invalid dropout"),
+            ({**base_cfg, "num_heads": 2, "dropout": 10**400}, "invalid dropout"),
         ):
             recipe_path.write_text(json.dumps({"model": bad_model}), encoding="utf-8")
             with self.assertRaises(SystemExit) as cm:
                 ovl.cmd_chat(a_bad_pt)
             msg = str(cm.exception)
             self.assertIn(str(recipe_path), msg)
+            self.assertNotIn("tokenizer", msg)
             self.assertRegex(msg, pattern)
+
+        recipe_path.write_text(json.dumps({"model": {**base_cfg, "num_heads": 2}}), encoding="utf-8")
+        with mock.patch.object(ovl.TinyGPT, "to", side_effect=RuntimeError("CUDA out of memory")):
+            with self.assertRaises(SystemExit) as cm:
+                ovl.cmd_chat(a_bad_pt)
+            msg = str(cm.exception)
+            self.assertIn("could not initialize model on", msg)
+            self.assertNotIn("invalid model configuration", msg)
 
     def test_context_exceeding_max_seq_len_exits_cleanly(self):
         small_run = self.run / "small_ctx"
@@ -176,6 +201,103 @@ class ChatCommandTests(unittest.TestCase):
         )
         with contextlib.redirect_stdout(io.StringIO()):
             ovl.cmd_chat(a)
+
+
+class ChatTokenCompatibilityTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.run = Path(self.tmp.name)
+        self.tok_path = self.run / "tokenizer.json"
+        self.cfg = dict(vocab_size=7, embed_dim=8, num_heads=2, num_layers=1,
+                        max_seq_len=8, dropout=0, attn_impl="manual")
+        (self.run / "recipe.json").write_text(
+            json.dumps({"model": self.cfg, "context": 8}), encoding="utf-8")
+        self.tok = Tokenizer(models.BPE(vocab={"a": 0, "b": 1}, merges=[]))
+        self.args = argparse.Namespace(
+            run=str(self.run), tokenizer=str(self.tok_path), prompt="a",
+            model="base", tokens=3, temperature=0.0, seed=0,
+        )
+        self.save_model(ovl.OFFSET + 1)
+
+    def save_model(self, selected):
+        model = ovl.TinyGPT(**self.cfg)
+        # A real transformer with constant final activations and one winning
+        # tied embedding row. No mocked logits or tokenizer decoding.
+        with torch.no_grad():
+            for p in model.parameters():
+                p.zero_()
+            model.transformer["ln_f"].bias[:2] = torch.tensor([1., -1.])
+            model.transformer["wte"].weight[selected, :2] = torch.tensor([1., -1.])
+        model.lm_head.weight = model.transformer["wte"].weight
+        torch.save(model.state_dict(), self.run / "base-model.pt")
+
+    def chat(self):
+        self.tok.save(str(self.tok_path))
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            ovl.cmd_chat(self.args)
+        return output.getvalue()
+
+    def test_missing_generated_token_exits(self):
+        self.tok = Tokenizer(models.BPE(vocab={"a": 0}, merges=[]))
+        with self.assertRaisesRegex(SystemExit, r"generated model token ID 6.*tokenizer ID 1"):
+            self.chat()
+
+    def test_out_of_range_encoded_input_exits(self):
+        self.tok = Tokenizer(models.BPE(vocab={"a": 0, "b": 1, "c": 2}, merges=[]))
+        self.args.prompt = "c"
+        with self.assertRaisesRegex(SystemExit, r"input model token ID 7.*embedding vocabulary.*7"):
+            self.chat()
+
+    def test_out_of_range_added_token_exits(self):
+        self.tok.add_tokens(["extra"])
+        self.args.prompt = "extra"
+        self.assertEqual(self.tok.encode("extra").ids, [2])
+        with self.assertRaisesRegex(SystemExit, r"input model token ID 7.*embedding vocabulary.*7"):
+            self.chat()
+
+    def test_matched_inference(self):
+        self.assertEqual(self.chat(), "b b b\n")
+
+    def test_unused_embedding_entries_are_allowed(self):
+        self.tok = Tokenizer(models.BPE(vocab={"a": 0}, merges=[]))
+        self.save_model(ovl.OFFSET)
+        self.assertEqual(self.chat(), "a a a\n")
+
+    def test_eos_stops_after_one_forward(self):
+        self.save_model(ovl.EOS)
+        calls = []
+        original = ovl.TinyGPT.forward
+
+        def forward(model, idx):
+            calls.append(idx.tolist())
+            return original(model, idx)
+
+        with mock.patch.object(ovl.TinyGPT, "forward", forward):
+            self.assertEqual(self.chat(), "\n")
+        self.assertEqual(len(calls), 1)
+
+    def test_other_controls_remain_hidden_and_do_not_stop_generation(self):
+        calls = []
+        original = ovl.TinyGPT.forward
+
+        def forward(model, idx):
+            calls.append(idx.tolist())
+            return original(model, idx)
+
+        for token in (ovl.PAD, ovl.BOS, ovl.USER, ovl.ASSISTANT):
+            with self.subTest(token=token):
+                self.save_model(token)
+                calls.clear()
+                with mock.patch.object(ovl.TinyGPT, "forward", forward):
+                    self.assertEqual(self.chat(), "\n")
+                self.assertEqual(len(calls), self.args.tokens)
+                self.assertEqual(calls[-1][0][-1], token)
+
+    def test_tokenizer_special_entry_keeps_existing_decode_behavior(self):
+        self.tok.add_special_tokens(["b"])
+        self.assertEqual(self.chat(), "\n")
 
 
 if __name__ == "__main__":
