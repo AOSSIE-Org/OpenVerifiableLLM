@@ -16,6 +16,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECKER_POD = ROOT / "simple" / "checker_pod.sh"
+HWMAP_CHECK = ROOT / "simple" / "hwmap_check.sh"
+POD_LOCK = ROOT / "requirements" / "pod.lock"
 
 
 def _find_posix_bash():
@@ -385,12 +387,40 @@ exec "$REAL_PYTHON" "$@"
         self.assertNotIn("segment 0", res.stdout)
         self.assertNotIn("OVL check PASS", res.stdout)
 
+    def test_pod_lock_url_pinned_and_hash_matches(self):
+        expected_sha = hashlib.sha256(POD_LOCK.read_bytes()).hexdigest()
+        expected_url = (
+            "https://raw.githubusercontent.com/AOSSIE-Org/OpenVerifiableLLM/"
+            "$POD_LOCK_COMMIT/requirements/pod.lock"
+        )
+        seen = {}
+        for script in (CHECKER_POD, HWMAP_CHECK):
+            text = script.read_text(encoding="utf-8")
+            m_commit = re.search(r"^POD_LOCK_COMMIT=([0-9a-f]{40})$", text, re.MULTILINE)
+            self.assertIsNotNone(m_commit, f"{script.name} must pin POD_LOCK_COMMIT to a 40-hex commit SHA")
+            m_sha = re.search(r"^POD_LOCK_SHA256=([0-9a-f]{64})$", text, re.MULTILINE)
+            self.assertIsNotNone(m_sha, f"{script.name} must define POD_LOCK_SHA256")
+            self.assertEqual(
+                m_sha.group(1),
+                expected_sha,
+                f"{script.name} POD_LOCK_SHA256 out of sync with requirements/pod.lock",
+            )
+            curl_urls = re.findall(r'^curl\b.*-o\s+pod\.lock\s+"?(\S+?)"?\s*$', text, re.MULTILINE)
+            self.assertEqual(
+                curl_urls,
+                [expected_url],
+                f"{script.name} must fetch pod.lock from $POD_LOCK_COMMIT",
+            )
+            seen[script.name] = (m_commit.group(1), m_sha.group(1))
+        self.assertEqual(seen[CHECKER_POD.name], seen[HWMAP_CHECK.name])
+
     def test_shell_syntax_on_posix(self):
         bash, _ = _find_posix_bash()
         if not bash:
             self.skipTest("POSIX bash required")
-        res = subprocess.run([bash, "-n", str(CHECKER_POD)], capture_output=True, text=True)
-        self.assertEqual(res.returncode, 0, res.stderr)
+        for script in (CHECKER_POD, HWMAP_CHECK):
+            res = subprocess.run([bash, "-n", str(script)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, f"{script.name}: {res.stderr}")
 
 
 if __name__ == "__main__":
