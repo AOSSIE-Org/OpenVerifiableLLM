@@ -15,10 +15,10 @@ see [verify](../docs/verify.md).
 | Check one training segment of the release | `bash simple/verify_segment.sh` | RTX 5090 |
 | Do that in one click on a fresh pod | the RunPod template in [`checker_template.md`](checker_template.md), which runs [`checker_pod.sh`](checker_pod.sh) | RTX 5090 pod |
 | Chat with a trained model | `python simple/ovl.py chat --run RUN --tokenizer PREP/tokenizer/tokenizer.json "..."` | any CPU |
-| Check the release's timestamps | `python simple/stamp.py RUN --check` | `openssl` |
+| Check the per-entry timestamps of a run you trained (the release has only the anchor's, which `verify` checks) | `python simple/stamp.py RUN --check` | `openssl` |
 | Map an article to chain segments | `python simple/proof.py --data PREP --run RUN --article 12` | any CPU |
 | Train a model from scratch | `bash simple/run_full.sh` | RTX 5090 pod |
-| Rebuild the training data from the raw dump | `bash simple/rebuild_prep.sh` | CPU, ~150 GB disk, ~1 day |
+| Rebuild the training data from the raw dump | `bash simple/rebuild_prep.sh` | Linux, CPU, ~150 GB disk, ~1 day |
 | Test whether another GPU reproduces the bits | `bash simple/hwmap_check.sh` | any GPU |
 | Remove documents from a run and retrain | `python simple/ovl.py fork ...`, then `loo_eval.py` | RTX 5090 |
 | Estimate the cost of a bigger model | `python simple/bench_sizes.py --data PREP` | RTX 5090 |
@@ -29,6 +29,14 @@ data directory, `prepared/8de1d600…` in the
 [release dataset](https://huggingface.co/datasets/AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence).
 On a CPU, set `OVL_DEVICE=cpu`.
 
+`chat` rejects encoded input IDs outside the model's embedding vocabulary and generated text
+IDs absent from the supplied tokenizer. Unused embedding entries are allowed; these checks do
+not establish that the supplied tokenizer is the one used for training.
+With `--interactive` (`-i`), `chat` loads the model once and evaluates each prompt independently
+without carrying conversation history across turns (so later turns cannot change the meaning of
+earlier prompts). A single random generator seeded by `--seed` is reused and advances across turns,
+so the first turn with a fixed seed reproduces the one-shot output for that prompt while later turns
+continue the generator stream.
 `run_full.sh` determines training completion from the last validated entry in `chain.jsonl`.
 An incomplete record resumes from its last committed checkpoint even if `conversation-model.pt`
 was already installed. A missing or empty record starts training normally; an invalid record
@@ -37,6 +45,15 @@ which rejects a missing released model rather than regenerating it.
 
 `fork --at K` requires an existing, nonnegative boundary index in the source chain.
 Out-of-range indices are rejected before creating the fork output directory.
+When resolving article IDs to exclusion ranges, `fork` checks `wikipedia/documents.jsonl`
+against its SHA-256 entry in the chain-committed `wikipedia/stream.json`. A missing index,
+invalid hash entry or hash mismatch is rejected before the output directory is created.
+Hashing and candidate collection share one binary pass. The complete index digest is checked
+before the already-trained-page and missing-page checks, so unauthenticated candidates cannot
+determine the fork's exclusions. The row-size bound matches pinned preparation revision `3f882ad`:
+[`rows()`](https://github.com/AOSSIE-Org/OpenVerifiableLLM/blob/3f882ad9d57a0eeacb7c5db288af4242f8de5779/src/ovl_pipeline/data.py#L25-L30)
+calls [`parse_json()`](https://github.com/AOSSIE-Org/OpenVerifiableLLM/blob/3f882ad9d57a0eeacb7c5db288af4242f8de5779/src/ovl_pipeline/canonical.py#L42-L44),
+which limits the complete line, including its newline, to 16 MiB.
 
 If a fork excludes every remaining Wikipedia document, resuming `train` still records a
 `base` boundary and writes `base-model.pt` before conversation training. This boundary keeps
@@ -55,9 +72,10 @@ verifies the recipe and prepared-data hashes, hashes `wikipedia/documents.jsonl`
 at its recorded boundary (comparing entries as the JSON the links hash), checks that the original was
 never forked and that the fork's base keeps exactly the fork entry's exclusions, so every control
 document was trained by both models, and compares the model files with the hashes in the chains. Any mismatch stops
-the comparison before the first loss is computed. The output's `provenance` field lists what was checked
-and what was not: the tokenizer is recorded in neither the chain nor `stream.json`, and the anchor,
-timestamps and training steps are left to `ovl.py verify`.
+the comparison before the first loss is computed. The output's `provenance` field lists the checks.
+Both published `stream.json` files record `tokenizer_sha256`, and chain entry 0 commits to the
+hashes of those manifests. `loo_eval.py` does not compare `tokenizer.json` with that digest.
+The anchor, timestamps and training steps are left to `ovl.py verify`.
 
 `loo_eval.py --prompt` sets the completions of the base models and `--chat-prompt`
 the question asked to the conversation models. Both default to prompts about the
@@ -78,7 +96,7 @@ it mostly changes other layers.
 |---|---|
 | [`ovl.py`](ovl.py) | The loop. Commands: `train` (re-running it with the same `--out` resumes, after checking that the recipe and the prepared data are the ones entry 0 recorded), `verify` (`--weights`, `--segment`, `--random`, `--all`, `--data`; it needs the run's `anchor.json` and its two timestamps, or `--anchor FILE`; `--no-anchor` and `--no-timestamps` are only for a run that hasn't been anchored yet), `fork`, `chat`, `bench` |
 | [`model.py`](model.py), [`data.py`](data.py) | The GPT model, and the token ids, batch layout and seeding shared with the data preparation (copied unchanged from commit `3f882ad`) |
-| [`stamp.py`](stamp.py) | RFC 3161 timestamps (FreeTSA and DigiCert) for each chain entry while training runs; `--check` verifies them. `OVL_TIMESTAMP=0` turns stamping off. `OVL_OPENSSL` points verification at a specific openssl binary; on macOS use Homebrew `openssl@3`, because the system LibreSSL cannot verify the DigiCert chain |
+| [`stamp.py`](stamp.py) | RFC 3161 timestamps (FreeTSA and DigiCert) for each chain entry while training runs; `--check` verifies them. Both stop first if a line of `chain.jsonl` is not a chain entry or a link is broken, as `ovl.py verify` does. `OVL_TIMESTAMP=0` turns stamping off. `OVL_OPENSSL` points verification at a specific openssl binary; on macOS use Homebrew `openssl@3`, because the system LibreSSL cannot verify the DigiCert chain |
 | [`check_release.sh`](check_release.sh) | The laptop check in one command: a CPU-only Python environment, the release without its checkpoints, the hash list, then `ovl.py verify` |
 | [`verify_segment.sh`](verify_segment.sh) | Downloads the release's data, record and the needed checkpoints, then checks `K` random segments (or `SEGMENTS="7 8"`) |
 | [`checker_pod.sh`](checker_pod.sh) | One-click check for a fresh RTX 5090 pod: fetches the release code at a pinned revision, runs `verify_segment.sh`, prints one result line to share |
@@ -93,7 +111,7 @@ it mostly changes other layers.
 | [`review_ckpt.py`](review_ckpt.py) | Inspects checkpoints before publication: exact hashes, zip members, restricted load, allowed strings |
 | [`proof.py`](proof.py) | Maps a Wikipedia article's target interval in `documents.jsonl` to overlapping segments (or recorded exclusion ranges) in a supplied `chain.jsonl`, checked against entry 0's `stream.json` commitment and against `anchor.json` and its timestamps, as `verify` does |
 | [`export_safetensors.py`](export_safetensors.py) | Exports a released model to safetensors with every weight unchanged; `verify --weights` accepts the result |
-| [`export_gguf.py`](export_gguf.py), [`Modelfile`](Modelfile) | Export a released model to GGUF for llama.cpp and Ollama, and the Ollama build file with the training chat format |
+| [`export_gguf.py`](export_gguf.py), [`Modelfile`](Modelfile) | Export a released model to GGUF for llama.cpp and Ollama, validate FP32 GGUF weights/metadata/tokenizer for `ovl.py verify`, and the Ollama build file with the training chat format |
 
 ## Requirements
 
@@ -115,9 +133,46 @@ on the [model repository](https://huggingface.co/AOSSIE/OpenVerifiableLLM-23M) a
 (as `ovl-23m-chat.gguf` up to v1.1.0). All copies are the same file, SHA-256 `541d49c97b87cd4ed0acb90b4327535ee20b8c11c452e2583d460154e9d980de`;
 `ollama show --modelfile ryoari/openverifiablellm` prints a `FROM` line that ends in that hash.
 
-This is for trying the model, not for verifying it. llama.cpp uses a slightly different GELU and
-different kernels, so its outputs are close to PyTorch's but not bit-identical. To check the model,
-use the released `.pt` files and `ovl.py verify`.
+llama.cpp uses a slightly different GELU and different kernels, so its generated text can differ
+from PyTorch's. To verify the FP32 weights and runtime settings against the release chain and its
+committed recipe, install `gguf` and run from a checkout that includes GGUF support.
+The verifier accepts a single complete file. It rejects any `split.*` metadata because it
+cannot verify a model distributed across multiple files. Under `general.*` it checks
+`general.architecture` and `general.file_type`, allows the text labels `general.name`
+and `general.description` to vary, and rejects all other keys, including sampling
+overrides such as `general.sampling.temp`.
+
+```bash
+OVL_DEVICE=cpu python simple/ovl.py verify --run RUN --weights ovl-23m-chat-F32.gguf --tokenizer PREP/tokenizer/tokenizer.json
+```
+
+`--tokenizer` compares the embedded vocabulary and BPE merges with the supplied JSON. A successful
+comparison sets `tokenizer_matches_reference` in `local-verifications.jsonl`. For tokenizer
+provenance, pass `--tokenizer-data PREP`. The verifier checks `PREP/tokenizer/tokenizer.json`
+against the hash recorded by both chain-committed stream manifests, then compares the GGUF
+vocabulary and merges with that reference. After both checks pass, it sets `tokenizer_verified`.
+
+```bash
+OVL_DEVICE=cpu python simple/ovl.py verify --run RUN --weights ovl-23m-chat-F32.gguf --tokenizer-data PREP
+```
+
+This mode needs the reference tokenizer and the `wikipedia/stream.json` and `conversation/stream.json`
+files in `PREP`. `--data PREP` also supplies these files when checking training initialization or
+replaying segments. `--tokenizer` can provide a different path to the reference in either mode.
+Omit optional paths you do not need. An explicitly empty path such as `--tokenizer-data ""`
+fails verification.
+
+The GGUF check reports the released boundary in `chain_entry` and `match`. It sets
+`metadata_verified` after checking the recipe and the base or chat settings for that boundary.
+With only `--tokenizer`, `tokenizer_verified` stays false. Without a tokenizer reference, both
+tokenizer flags stay false and the command warns that vocabulary and merges were skipped.
+
+The `bos_source` field reports how the GGUF supplies the beginning-of-sequence token (BOS).
+Current base exports use `automatic` insertion and have no chat template. Current conversation
+exports use `template` insertion and disable automatic BOS. The published v1.1.0 chat file
+predates this prefix. For that exact file (SHA-256 above), the verifier reports `none` and
+warns about the missing BOS. It still checks the weights, recipe and requested tokenizer.
+Removing the prefix from another export fails verification.
 
 To build it yourself, you need the run folder and the tokenizer, and `pip install gguf torch`:
 
@@ -136,7 +191,7 @@ GGUF's description records the SHA-256 of the `.pt` file it came from.
 | Architecture | llama.cpp `gpt2`: 6 layers, 6 heads, 384 dimensions, 512-token context |
 | Weights | float32, unchanged from the released `.pt` file (143 MB) |
 | Tokenizer | GPT-2-style byte-level BPE, 32,000 tokens: `<\|pad\|>`, `<\|bos\|>`, `<\|eos\|>`, `<\|user\|>` and `<\|assistant\|>` at ids 0–4, then the trained vocabulary |
-| Chat format | `<\|user\|>` question `<\|eos\|>` `<\|assistant\|>` answer `<\|eos\|>`, as in training |
+| Chat format | `<\|bos\|>` `<\|user\|>` question `<\|eos\|>` `<\|assistant\|>` answer `<\|eos\|>`, as in training |
 
 Running the exported tensors with llama.cpp's GPT-2 computation reproduces the PyTorch model's
 greedy output token for token on a test prompt.

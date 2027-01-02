@@ -64,7 +64,9 @@ export function claimsFor(f: Facts) {
         `Independent checks: ${f.independentMatched} matched, ${f.independentMismatched} mismatched, ${f.segments - f.independentChecked} not checked.`,
       notice: [
         plural(f.totalChecks, 'check'),
-        `across ${plural(f.segments, 'segment')},`,
+        f.checkedSegments === f.segments
+          ? `across ${plural(f.segments, 'segment')},`
+          : `across ${f.checkedSegments} of ${f.segments} segments,`,
         anyMismatchingChecks === 0 ? 'all matching,' : `${anyMismatchingChecks} mismatching,`,
         noneIndependent ? 'none independent.' : `${f.independentChecks} independent.`,
       ].join(' '),

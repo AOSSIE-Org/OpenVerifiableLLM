@@ -1,7 +1,7 @@
 import React from 'react';
 import { claimsFor } from '../content/claims';
 import { copy } from '../content/copy';
-import type { Facts } from '../data/facts';
+import { needsIndependentCaveat, type Facts } from '../data/facts';
 
 // What the project is, the two actions, and the numbers that matter most.
 export const Hero: React.FC<{ facts: Facts }> = ({ facts }) => {
@@ -39,7 +39,7 @@ export const Hero: React.FC<{ facts: Facts }> = ({ facts }) => {
               {facts.projectMatched} / {facts.segments}
             </dd>
           </div>
-          <div className="caveat">
+          <div className={needsIndependentCaveat(facts) ? 'caveat' : undefined}>
             <dt>{c.independent}</dt>
             <dd>{facts.independentChecks}</dd>
           </div>
