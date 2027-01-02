@@ -594,7 +594,10 @@ def _run_train(a, out):
             prefix = b""
             if f.tell():
                 f.seek(-1, os.SEEK_END)
-                if f.read(1) != b"\n":
+                last = f.read(1)
+                if last == b"\r":
+                    prefix = b"\n"
+                elif last != b"\n":
                     prefix = newline
             f.seek(0, os.SEEK_END)
             f.write(prefix + json.dumps(entry, sort_keys=True).encode("utf-8") + newline)
