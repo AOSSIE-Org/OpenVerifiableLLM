@@ -6,13 +6,16 @@
 set -euo pipefail
 LAUNCH_DIR=$(pwd)
 cd "$(dirname "$0")/.."
+REPO_ROOT=$PWD
 WORK=${WORK:-/workspace}
 case "$WORK" in
   /*|[A-Za-z]:[\\/]* ) ;;
   *) WORK="$LAUNCH_DIR/$WORK" ;;
 esac
 mkdir -p "$WORK" || exit 1
-WORK=$(cd "$WORK" && pwd) || exit 1
+cd "$WORK" || exit 1
+WORK=$PWD
+cd "$REPO_ROOT" || exit 1
 export WORK
 PREP_REV=3f882ad9d57a0eeacb7c5db288af4242f8de5779   # all 14 pinned preparation files match here
 PREP_ID=8de1d60065b1e8e084c31c202e47367f28c8b89f11b4e895873f775bc0f7ba68

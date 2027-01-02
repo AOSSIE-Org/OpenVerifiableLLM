@@ -71,6 +71,18 @@ fi
         env["WORK"] = work_env
         env["OBSERVE"] = str(observe)
 
+        expected = subprocess.run(
+            [bash, "-c", 'mkdir -p "$WORK" && cd "$WORK" && pwd'],
+            cwd=launcher,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if expected.returncode != 0:
+            tmp.cleanup()
+            raise AssertionError(expected.stderr)
+
         result = subprocess.run(
             [bash, str(checkout / "simple" / "rebuild_prep.sh")],
             cwd=launcher,
@@ -79,15 +91,19 @@ fi
             text=True,
             timeout=30,
         )
-        return tmp, result, observe
+        return tmp, result, observe, expected.stdout.strip()
+
+    @staticmethod
+    def _normalize_path(path):
+        return os.path.normcase(os.path.normpath(path.replace("\\", "/")))
 
     def test_relative_work_is_resolved_from_launch_directory(self):
-        tmp, result, observe = self._run_script("./run")
+        tmp, result, observe, expected = self._run_script("./run")
         try:
             self.assertEqual(result.returncode, 0, result.stderr)
             pwd, work = observe.read_text(encoding="utf-8").strip().split("|", 1)
             self.assertNotEqual(pwd, "")
-            self.assertTrue(work.replace("\\", "/").endswith("/launcher/run"), work)
+            self.assertEqual(self._normalize_path(work), self._normalize_path(expected))
         finally:
             tmp.cleanup()
 
@@ -95,11 +111,11 @@ fi
         tmp = tempfile.TemporaryDirectory()
         try:
             absolute = Path(tmp.name) / "absolute-run"
-            outer, result, observe = self._run_script(str(absolute).replace("\\", "/"))
+            outer, result, observe, expected = self._run_script(str(absolute).replace("\\", "/"))
             try:
                 self.assertEqual(result.returncode, 0, result.stderr)
                 _, work = observe.read_text(encoding="utf-8").strip().split("|", 1)
-                self.assertTrue(work.replace("\\", "/").endswith("/absolute-run"), work)
+                self.assertEqual(self._normalize_path(work), self._normalize_path(expected))
             finally:
                 outer.cleanup()
         finally:
