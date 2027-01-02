@@ -102,13 +102,13 @@ def cpu_threads():
     whole container throttled and starves the GPU. Only integer/indexing work and byte
     copies run on the CPU after init, so this never changes a computed bit."""
     if os.environ.get("OVL_THREADS"):
-        return int(os.environ["OVL_THREADS"])
+        return max(1, int(os.environ["OVL_THREADS"]))
     n = os.cpu_count() or 1
     try:
-        quota, period = open("/sys/fs/cgroup/cpu.max").read().split()
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
         if quota != "max":
             n = min(n, int(int(quota) / int(period)))
-    except (OSError, ValueError):
+    except (OSError, ValueError, ZeroDivisionError):
         pass
     return max(1, min(n, 4))
 
