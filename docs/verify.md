@@ -121,9 +121,13 @@ SEGMENTS="7 8" bash simple/verify_segment.sh   # chosen segments
 ```
 
 The script downloads the prepared data (hash-checked), the record and only the checkpoints it
-needs. It prints `segment k->k+1: MATCH` or `MISMATCH` for each segment. The older verifier in the
-release's `code/` folder appends to `verifications.jsonl`. In a repository clone, it appends the local
+needs. It prints `segment k->k+1: MATCH` or `MISMATCH` for each segment. At `v1.1.0` and in the
+release bundle, `verify` appends to `verifications.jsonl`. The verifier on `main` appends the local
 result to `local-verifications.jsonl` (the published `verifications.jsonl` stays untouched).
+
+The full path on `main` is `$WORK/hf/$RUN_PATH/local-verifications.jsonl`. The default directory
+is `/workspace/hf/release/simple-run` for each revision. Set `WORK` (default `/workspace`) to
+change the workspace or `RUN_PATH` (default `release/simple-run`) to select another published run.
 
 **Interrupted checks.** `verify` writes one report after all requested segments finish. If you stop
 `SEGMENTS="7 8"` during segment 8, the command leaves no new report, even if segment 7 printed
