@@ -1,48 +1,98 @@
-# OpenVerifiableLLM: <br/> Language models you can check yourself
+<a name="openverifiablellm--language-models-you-can-check-yourself"></a>
 
-<p align="center">
-  <img src="docs/images/openverifiablellm_logo.png" width="160" alt="OpenVerifiableLLM logo: a speech bubble with a check mark">
-</p>
+<a name="openverifiablellm"></a>
 
-<p align="center">
-  <a href="https://scorecard.dev/viewer/?uri=github.com/AOSSIE-Org/OpenVerifiableLLM"><img src="https://api.scorecard.dev/projects/github.com/AOSSIE-Org/OpenVerifiableLLM/badge" alt="OpenSSF Scorecard"></a>
-  <a href="https://www.bestpractices.dev/projects/15952"><img src="https://www.bestpractices.dev/projects/15952/badge" alt="OpenSSF Best Practices"></a>
-  <a href="BestPracticesChecklist.md"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FAOSSIE-Org%2FOpenVerifiableLLM%2Fmain%2Fchecklist-status.json&query=%24.percent&suffix=%25&label=Best%20Practices&logo=openssf" alt="Best Practices"></a>
-  <a href="https://discord.gg/hjUhu33uAn"><img src="https://img.shields.io/discord/1022871757289422898?logo=discord&logoColor=white&label=Discord&labelColor=5865F2&color=57F287" alt="Discord"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License: GPL-3.0"></a>
-</p>
+# Replay training
 
-When a model is published, you usually have to trust how it was made. OpenVerifiableLLM makes the
-training itself the evidence: anyone with the same GPU type can recompute any part of the training
-and get exactly the same bits.
+<img align="right" width="64" src="docs/images/openverifiablellm_logo.png" alt="">
 
-**The first release** is a 23.1M-parameter model, trained on one exact pass over all of English
-Wikipedia. Its training was saved at 38 points and so split into 37 pieces, called segments. Every
-segment was recomputed bit for bit on a second machine. The other terms are defined
-[below](#words-used-here).
-[Model on Hugging Face](https://huggingface.co/AOSSIE/OpenVerifiableLLM-23M)
-· [Data and training record](https://huggingface.co/datasets/AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence)
-· [Releases](https://github.com/AOSSIE-Org/OpenVerifiableLLM/releases) · `ollama run ryoari/openverifiablellm`
+**OpenVerifiableLLM** publishes the data, code and checkpoints for a
+[23.1M-parameter language model](https://huggingface.co/AOSSIE/OpenVerifiableLLM-23M).
+Start from a checkpoint, replay one segment and compare the result bit for bit.
 
-<a href="docs/verify.md">
-<img src="docs/images/check_snippet.svg" align="right" width="440"
-     alt="Terminal session: the published weights match chain entry 37, and a recomputed training segment matches. Follow the link to check one yourself.">
-</a>
+The project reproduced **37 of 37 segments** on a second RTX 5090.
+The [46 reports](#read-the-record) include **no outside checks**.
 
-**What is shown**
+[CPU check](#check-the-release-on-a-cpu) · [RTX 5090 replay](#replay-a-segment) · [Ollama](#try-the-model) · [Contribute](CONTRIBUTING.md)
 
--   37 of 37 segments recomputed bit for bit (by the project, on a second RTX 5090)
--   The training data rebuilds byte for byte from the raw Wikipedia dump
--   The record is timestamped by two independent authorities (20 Oct 2026)
--   A fork that provably never trained on one article
+<a name="getting-started"></a>
 
-**What is not shown**
+## Check the release on a CPU
 
--   That the model's answers are true. It is small and often wrong
--   That it works on other GPUs. Bits match only on the training GPU type
--   An independent check. No one outside the project has checked a segment yet
+Compare the weights with the timestamped record. The script saves about 189 MiB of files
+plus Python dependencies in `./ovl-check/`.
 
-<br clear="right"/>
+Use Bash, Git, Python 3.12 or newer with `venv` and pip, OpenSSL, system CA certificates
+and an internet connection. On macOS, [set up OpenSSL 3 first](docs/verify.md#macos-setup).
+
+```bash
+git clone --depth 1 https://github.com/AOSSIE-Org/OpenVerifiableLLM
+bash OpenVerifiableLLM/simple/check_release.sh
+```
+
+From an existing clone, run `bash simple/check_release.sh` instead. Look for both lines.
+
+```text
+verify PASS: 2 checks; 0 of 37 segments
+OVL release check PASS: the released model matches its timestamped training record.
+```
+
+**Why zero?** The script checks file hashes, the chain, both timestamps and the conversation
+weights. It repeats no training. The final line confirms the check passed.
+
+[Find the report or fix a failed check](docs/verify.md#1-consistency-check-without-a-gpu) · [Chat with the checked weights](simple/README.md#chat-with-the-checked-weights)
+
+## Replay a segment
+
+On an **RTX 5090**, load checkpoint 8, repeat the training steps in segment 8 and compare
+the hash of the resulting model and optimizer state with entry 9. A match covers that segment.
+
+[Follow the replay instructions](docs/verify.md#2-one-segment-one-click) before renting.
+Allow about 22 GB of downloads and an hour. The project estimated US$1–1.50 at the time.
+Check the current rate and terminate the pod even if the check fails.
+
+## Try the model
+
+[Install Ollama](https://ollama.com/download) to generate text locally. The first run downloads
+about 143 MB of weights, separate from the PyTorch files above.
+
+```bash
+ollama run ryoari/openverifiablellm "Tell me about the Moon."
+```
+
+The model often gets facts wrong. In [one CPU example](simple/README.md#chat-with-the-checked-weights)
+it described the Moon as a game. [Check the Ollama model digest](simple/README.md#run-the-model-in-ollama).
+
+## Read the record
+
+[Open the report for segment 8](https://huggingface.co/datasets/AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence/blob/96dc282a/release/simple-run/verifications.jsonl#L9)
+in a browser. The checker is `project second pod` and the result is `MATCH`.
+
+The [release snapshot](https://huggingface.co/datasets/AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence/tree/96dc282a/release/simple-run)
+contains **46 reports for 37 distinct segments**. Repeated checks add rows without increasing
+coverage. The timestamped release hash list excludes this report file, `verifications.jsonl`.
+
+| What the project replayed | Segments |
+|---|---:|
+| Training updates | 34 |
+| Phase or epoch changes only (31, 33 and 35) | 3 |
+
+[How to interpret the results](docs/how-it-works.md#results)
+
+## How it works
+
+1. **Training data.** The model saw each eligible English Wikipedia article once, then
+   made three passes over 3,481 conversations.
+2. **Checkpoints.** Each of the 38 entries in `chain.jsonl` records the training
+   position and a hash of the full model and optimizer state. Each entry after the first
+   links to the previous one. The run used a fixed seed and CUDA kernels with TF32 disabled.
+3. **Timestamps.** DigiCert and FreeTSA timestamped the release record on
+   20 October 2026. This shows it existed by that date. It cannot establish when or how
+   training took place.
+
+[Method and limits](docs/how-it-works.md) · [Excluding one article](docs/how-it-works.md#verifiable-exclusion) · [Releases](https://github.com/AOSSIE-Org/OpenVerifiableLLM/releases)
+
+[![Terminal output from a release check and a segment replay](docs/images/check_snippet.svg)](docs/verify.md)
 
 ## Words used here
 
@@ -50,69 +100,19 @@ segment was recomputed bit for bit on a second machine. The other terms are defi
 |---|---|
 | **checkpoint** | A saved copy of the full model and optimizer state |
 | **boundary** | A point in training where a checkpoint is saved. This run has 38 |
-| **segment** | The training between two boundaries. This run has 37. Each one takes about 20 minutes on one GPU |
+| **segment** | The interval between two boundaries. A segment can contain training updates or just a change of phase or epoch |
 | **chain entry** | One line of `chain.jsonl`, written at each boundary: the training position, a SHA-256 of the full state, and the hash of the previous entry |
 | **chain head** | The hash of the last chain entry. It fixes the whole record |
 | **anchor** | `anchor.json`: the chain head and the release's file hashes, timestamped by DigiCert and FreeTSA (RFC 3161) |
 | **consistency check** | A check on a laptop: the released files match the timestamped record. It recomputes no training |
 | **verification** | Recomputing a segment from its checkpoint and comparing the result bit for bit |
 
-## Getting started
-
-**1. Try the model (2 minutes).** This checks nothing; it is a demo.
-
-```bash
-ollama run ryoari/openverifiablellm "Tell me about the Moon."
-```
-
-**2. Consistency check, no GPU (about 2 minutes).** Needs Python 3.12 or newer, `git`, `openssl`
-and network access. One command sets up a CPU-only Python environment, downloads the release without
-its checkpoints, checks both models, the chain and the recipe against the anchored hash list, and checks the record and the
-weights:
-
-```bash
-git clone -q --depth 1 https://github.com/AOSSIE-Org/OpenVerifiableLLM
-bash OpenVerifiableLLM/simple/check_release.sh
-# anchor anchor.json: chain head MATCH (38 entries)
-# anchor timestamp freetsa: OK (Oct 20 14:38:43 2026 GMT)
-# anchor timestamp digicert: OK (Oct 20 14:38:43 2026 GMT)
-# weights conversation-model.pt: MATCH chain entry 37
-# OVL release check PASS: the released model matches its timestamped training record.
-```
-
-To run each step yourself, pinned to the v1.1.0 code, see [docs/verify.md](docs/verify.md#1-consistency-check-without-a-gpu).
-
-**3. Verification, on an RTX 5090 (about 1 hour, about US$1.50).**
-[Deploy the RunPod template](https://console.runpod.io/deploy?template=mai1ozh35g), wait, and read
-the last line of the log. Then terminate the pod. Post the line in Discord: every independent check
-counts.
-
-All the details, including macOS and checking by hand: [docs/verify.md](docs/verify.md).
-
-## How it works
-
-```text
- raw Wikipedia dump ──rebuild──▶ prepared tokens ──┐
-                                                    ▼
- entry 0 ─▶ entry 1 ─▶ entry 2 ─▶ … ─▶ entry 37     chain.jsonl: each entry hashes the full
-   │          │          │                │          model + optimizer state, the data
- ckpt 0     ckpt 1     ckpt 2    …     ckpt 37       position and the previous entry
-
- check segment k:  load ckpt k ─▶ train to boundary k+1 ─▶ compare with entry k+1, bit for bit
-```
-
-Training is deterministic (fixed seed, deterministic CUDA kernels, no TF32). Every step checks that
-its data continues exactly where the previous step stopped. So recomputing a segment gives the same
-bits, and checking all 37 verifies the whole training. Segments are independent: many people can
-check different segments at the same time.
-
-Method, results, cost and lessons: [docs/how-it-works.md](docs/how-it-works.md).
-
 ## Repository
 
 | Path | What it is |
 |---|---|
-| [`simple/`](simple/README.md) | All the code: `ovl.py` (train, verify, fork, chat) and the scripts around it |
+| [`simple/`](simple/README.md) | `ovl.py` (train, verify, fork, chat) and the scripts around it |
+| [`frontend/`](frontend/README.md) | The project site and a local copy of the evidence |
 | `tests/` | Tests for `simple/`. They run on a CPU |
 | [`docs/`](docs/README.md) | [How it works](docs/how-it-works.md), [verify](docs/verify.md), [roadmap](docs/roadmap.md), the [GSoC 2026 report](docs/gsoc-2026-report.md) |
 | [`audit/`](audit/README.md) | Outside reviews and our responses |
@@ -125,24 +125,30 @@ Method, results, cost and lessons: [docs/how-it-works.md](docs/how-it-works.md).
 
 ## Development
 
-All the code is in [`simple/`](simple/README.md). `simple/ovl.py` is the training loop behind the
-released model. Open pull requests against `main`. Issues labeled `good first issue` are a good
-start, and the [roadmap](docs/roadmap.md) lists what is most useful.
-
-For a small fix (a typo, a doc fix, an obvious bug), open a pull request directly. For anything
-larger, open an issue first, or comment on an existing one. A change to determinism, the chain
-format or `verify` is much cheaper to discuss before you write it.
+See [Contributing](CONTRIBUTING.md) for the workflow, [site setup](frontend/README.md#commands)
+for the frontend and the [roadmap](docs/roadmap.md#next) for open work.
 
 ### Setup
 
-Use Python 3.12: the lock file was compiled for it, and `--require-hashes` installs can fail on
-other versions.
+Use Python 3.12 for the CPU tests. From the repository root on Linux or macOS, run
 
 ```bash
-git clone https://github.com/<your-username>/OpenVerifiableLLM
-cd OpenVerifiableLLM
-pip install --require-hashes -r requirements/preparation.lock   # the same CPU environment as CI
-pip install --require-hashes -r requirements/ci.lock            # pytest, ruff and the export tools
+python3.12 -m venv .venv
+source .venv/bin/activate
+```
+
+On Windows, use Git Bash and run these two commands instead.
+
+```bash
+py -3.12 -m venv .venv
+source .venv/Scripts/activate
+```
+
+In the activated environment, install both locks and run the checks.
+
+```bash
+python -m pip install --require-hashes -r requirements/preparation.lock   # the same CPU environment as CI
+python -m pip install --require-hashes -r requirements/ci.lock            # pytest, ruff and the export tools
 OVL_DEVICE=cpu OVL_TIMESTAMP=0 python -m pytest -q tests
 ruff check simple tests
 ```
@@ -167,7 +173,8 @@ This is verification software, so three rules apply:
 
 1. **Don't change the bits.** A change to seeds, data order, dtypes, kernels, determinism settings,
    RNG or optimizer state, or how `chain.jsonl` and checkpoints are written changes the hashes and
-   breaks verification of the published run. If a change must do this, say so in the PR.
+   can break verification of the published run. Discuss it on an issue first and describe the
+   effect in the PR.
 2. **Test the failure, not only the success.** A change to `verify`, the chain or checkpoints needs
    a test where honest input passes and a test where tampered input fails.
 3. **Fail closed.** A missing file, hash, timestamp or field must give a failure, never a silent
@@ -183,7 +190,15 @@ reproducibility problems, the GPU and CUDA version), what you expected and what 
 
 ## Join us
 
--   **Check a segment.** See step 3 above. It is the most useful contribution right now
+<p align="center">
+  <a href="https://scorecard.dev/viewer/?uri=github.com/AOSSIE-Org/OpenVerifiableLLM"><img src="https://api.scorecard.dev/projects/github.com/AOSSIE-Org/OpenVerifiableLLM/badge" alt="OpenSSF Scorecard"></a>
+  <a href="https://www.bestpractices.dev/projects/15952"><img src="https://www.bestpractices.dev/projects/15952/badge" alt="OpenSSF Best Practices"></a>
+  <a href="BestPracticesChecklist.md"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FAOSSIE-Org%2FOpenVerifiableLLM%2Fmain%2Fchecklist-status.json&query=%24.percent&suffix=%25&label=Best%20Practices&logo=openssf" alt="Best Practices"></a>
+  <a href="https://discord.gg/hjUhu33uAn"><img src="https://img.shields.io/discord/1022871757289422898?logo=discord&logoColor=white&label=Discord&labelColor=5865F2&color=57F287" alt="Discord"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License: GPL-3.0"></a>
+</p>
+
+-   **Check a segment.** [Replay a segment](#replay-a-segment) and share the result.
 -   **Contribute code or docs.** Read [CONTRIBUTING.md](CONTRIBUTING.md)
 -   **Talk to us** in the project's
     [Discord channel](https://discord.com/channels/1022871757289422898/1472946773235466443) on the

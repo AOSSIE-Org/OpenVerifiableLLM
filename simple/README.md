@@ -119,18 +119,62 @@ it mostly changes other layers.
 
 Tests: `OVL_DEVICE=cpu OVL_TIMESTAMP=0 python -m pytest tests`.
 
+## Chat with the checked weights
+
+After a [CPU check](../README.md#check-the-release-on-a-cpu) passes, try the same conversation
+weights in PyTorch. Use the [locked development environment](../README.md#setup) for `tokenizers`.
+You only need one extra data file, the tokenizer (about 1 MB).
+
+From the repository root, set `work` to the check directory. If you ran the quick start from the
+parent directory, use `work=../ovl-check` instead. The example uses Bash and curl.
+
+```bash
+(
+  set -e
+  work=./ovl-check
+  data=https://huggingface.co/datasets/AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence
+  prep=8de1d60065b1e8e084c31c202e47367f28c8b89f11b4e895873f775bc0f7ba68
+  tok="$work/tokenizer.json"
+  curl -fsSL "$data/resolve/96dc282a/prepared/$prep/tokenizer/tokenizer.json" -o "$tok"
+  echo "6eab0d9bcd5736cee484992b24e7a84459bee1cc3024c0e958a76842a57728c0  $tok" | shasum -a 256 -c -
+  OVL_DEVICE=cpu python simple/ovl.py chat --run "$work/release/simple-run" \
+    --tokenizer "$tok" --tokens 48 --temperature 0 "Tell me about the Moon."
+)
+```
+
+The digest comes from `tokenizer_sha256` in the Wikipedia stream manifest. If `shasum` is
+unavailable, replace `shasum -a 256` with `sha256sum`. A file check says nothing about factual accuracy.
+In one CPU run the model described the Moon as a game.
+
 ## Run the model in Ollama
 
-The chat model is on the Ollama registry as
-[`ryoari/openverifiablellm`](https://ollama.com/ryoari/openverifiablellm). The GGUF file is also
-on the [model repository](https://huggingface.co/AOSSIE/OpenVerifiableLLM-23M) as `ovl-23m-chat-F32.gguf`
-(all weights are F32) and attached to each [release](https://github.com/AOSSIE-Org/OpenVerifiableLLM/releases)
-(as `ovl-23m-chat.gguf` up to v1.1.0). All copies are the same file, SHA-256 `541d49c97b87cd4ed0acb90b4327535ee20b8c11c452e2583d460154e9d980de`;
-`ollama show --modelfile ryoari/openverifiablellm` prints a `FROM` line that ends in that hash.
+[Try the model](../README.md#try-the-model) from the [Ollama registry](https://ollama.com/ryoari/openverifiablellm).
+The published model layer has the same SHA-256 as
+[`ovl-23m-chat-F32.gguf`](https://huggingface.co/AOSSIE/OpenVerifiableLLM-23M/blob/4f1bf41040737fd434088fc377b274b1038fc3fe/ovl-23m-chat-F32.gguf)
+on Hugging Face. The [v1.1.0 release](https://github.com/AOSSIE-Org/OpenVerifiableLLM/releases/tag/v1.1.0)
+calls the file `ovl-23m-chat.gguf`.
 
-llama.cpp uses a slightly different GELU and different kernels, so its generated text can differ
-from PyTorch's. To verify the FP32 weights and runtime settings against the release chain and its
-committed recipe, install `gguf` and run from a checkout that includes GGUF support.
+```bash
+ollama show --modelfile ryoari/openverifiablellm
+```
+
+Look for a `FROM` line ending in `541d49c97b87cd4ed0acb90b4327535ee20b8c11c452e2583d460154e9d980de`.
+That digest identifies the published model layer. It excludes the separate Ollama prompt template.
+
+**A fresh export can have a different digest.** The [current exporter](export_gguf.py) includes
+a beginning-of-sequence token in the embedded chat template. The published file omits it.
+With the released chat weights and tokenizer, all 77 tensors matched byte for byte in a local
+comparison. The template metadata differed. llama.cpp also uses different kernels and a different
+GELU approximation. [Check the PyTorch weights](../docs/verify.md#1-consistency-check-without-a-gpu)
+to compare with the training record.
+
+### Verify a GGUF file
+
+Use the [locked Python environment](../README.md#setup). Replace `RUN` and `PREP` with the
+[run and prepared data directories](#which-script-do-i-want). To check a local Ollama model
+layer, use the file path from `FROM` in place of `ovl-23m-chat-F32.gguf`. The check covers
+the GGUF file. It cannot check a separate Ollama prompt template.
+
 The verifier accepts a single complete file. It rejects any `split.*` metadata because it
 cannot verify a model distributed across multiple files. Under `general.*` it checks
 `general.architecture` and `general.file_type`, allows the text labels `general.name`
@@ -154,8 +198,8 @@ OVL_DEVICE=cpu python simple/ovl.py verify --run RUN --weights ovl-23m-chat-F32.
 This mode needs the reference tokenizer and the `wikipedia/stream.json` and `conversation/stream.json`
 files in `PREP`. `--data PREP` also supplies these files when checking training initialization or
 replaying segments. `--tokenizer` can provide a different path to the reference in either mode.
-Omit optional paths you do not need. An explicitly empty path such as `--tokenizer-data ""`
-fails verification.
+Omit optional paths you do not need. Empty `--tokenizer`, `--tokenizer-data` or `--data`
+arguments fail the GGUF check.
 
 The GGUF check reports the released boundary in `chain_entry` and `match`. It sets
 `metadata_verified` after checking the recipe and the base or chat settings for that boundary.
@@ -169,7 +213,10 @@ predates this prefix. For that exact file (SHA-256 above), the verifier reports 
 warns about the missing BOS. It still checks the weights, recipe and requested tokenizer.
 Removing the prefix from another export fails verification.
 
-To build it yourself, you need the run folder and the tokenizer, and `pip install gguf torch`:
+### Build your own GGUF
+
+To build it yourself, use the [locked Python environment](../README.md#setup). Replace `RUN`
+and `PREP` with the run and prepared data directories [described above](#which-script-do-i-want).
 
 ```bash
 python simple/export_gguf.py --run RUN --tokenizer PREP/tokenizer/tokenizer.json --out ovl-23m-chat-F32.gguf
@@ -188,5 +235,5 @@ GGUF's description records the SHA-256 of the `.pt` file it came from.
 | Tokenizer | GPT-2-style byte-level BPE, 32,000 tokens: `<\|pad\|>`, `<\|bos\|>`, `<\|eos\|>`, `<\|user\|>` and `<\|assistant\|>` at ids 0–4, then the trained vocabulary |
 | Chat format | `<\|bos\|>` `<\|user\|>` question `<\|eos\|>` `<\|assistant\|>` answer `<\|eos\|>`, as in training |
 
-Running the exported tensors with llama.cpp's GPT-2 computation reproduces the PyTorch model's
-greedy output token for token on a test prompt.
+In a test with one prompt, llama.cpp's GPT-2 computation reproduced PyTorch's greedy output
+token for token. Other prompts and templates can give different results.
