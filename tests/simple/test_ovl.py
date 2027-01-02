@@ -93,6 +93,24 @@ class ChainLinkTests(unittest.TestCase):
         write_chain(self.run, self.chain)
         self.assertEqual(ovl.read_chain(self.run), self.chain)
 
+    def test_invalid_utf8_is_reported_with_its_line_number(self):
+        path = self.run / "chain.jsonl"
+
+        for line_number in (1, 2):
+            with self.subTest(line_number=line_number):
+                if line_number == 1:
+                    path.write_bytes(b"\xff\n")
+                else:
+                    write_chain(self.run, self.chain[:1])
+                    with path.open("ab") as f:
+                        f.write(b"\xff\n")
+
+                with self.assertRaisesRegex(
+                    SystemExit,
+                    rf"chain\.jsonl: line {line_number} is not valid UTF-8",
+                ):
+                    ovl.read_chain(self.run)
+
     def test_non_integer_indexes_are_reported_with_their_line_number(self):
         for bad in (0.0, False, True, "0"):
             with self.subTest(index=bad):
@@ -161,6 +179,23 @@ class ChainLinkTests(unittest.TestCase):
         (Path(self.run) / "chain.jsonl").write_bytes(
             "".join(json.dumps(e, ensure_ascii=False, sort_keys=True) + "\n" for e in self.chain).encode("utf-8")
         )
+        self.assertEqual(ovl.read_chain(self.run), self.chain)
+
+    def test_chain_with_literal_u2028_in_json_string_reads(self):
+        self.chain[0]["comment"] = "Text before\u2028Text after"
+
+        for i in range(1, len(self.chain)):
+            self.chain[i]["previous"] = link(self.chain[i - 1])
+
+        content = "".join(
+            json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n"
+            for entry in self.chain
+        ).encode("utf-8")
+
+        path = self.run / "chain.jsonl"
+        path.write_bytes(content)
+
+        self.assertIn(b"\xe2\x80\xa8", content)
         self.assertEqual(ovl.read_chain(self.run), self.chain)
 
     def test_line_that_is_not_a_json_object_is_reported_with_its_line_number(self):
