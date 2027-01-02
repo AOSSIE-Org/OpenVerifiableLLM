@@ -264,6 +264,47 @@ exit 0
         self.assertNotEqual(rc, 0)
         self.assertIn("the chain has 2 fork entries (20, 31)", msg)
 
+    def test_fork_with_only_its_transition_left_draws_nothing(self):
+        # Forked at the last boundary: only the fork segment, which runs no update, is its own.
+        self._fork_chain(forks=(38,))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc, out = _exec_block(self.selector, [str(self.chain_path), "", "1"])
+        self.assertEqual((rc, out.strip()), (0, "37"))
+        self.assertIn("random draws: 0 of 1 requested: no segment that trains is left to draw", err.getvalue())
+        self.assertIn("not counted as draws: 37", err.getvalue())
+
+    def test_selector_reports_draws_apart_from_no_update_segments(self):
+        steps = [0, 10, 10, 20, 20, 30]
+        entries = [{"index": i, "control": {"global_step": s}} for i, s in enumerate(steps)]
+        self.chain_path.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+        err = io.StringIO()
+        with mock.patch("secrets.randbelow", return_value=1), contextlib.redirect_stderr(err):
+            rc, out = _exec_block(self.selector, [str(self.chain_path), "", "1"])
+        self.assertEqual((rc, out.strip()), (0, "1 2 3"))  # one draw (2) and the two boundary checks (1, 3)
+        self.assertEqual(err.getvalue().splitlines(), [
+            "random draws: 1 of 1 requested, from the segments that train: segment 2",
+            "no-update segments replayed on every random check, not counted as draws: 1, 3"])
+
+    def test_selector_writes_its_pick_for_verify_selection(self):
+        steps = [0, 10, 10, 20]
+        entries = [{"index": i, "control": {"global_step": s}} for i, s in enumerate(steps)]
+        self.chain_path.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+        target = Path(self.tmp.name) / "selection.json"
+        with mock.patch("secrets.randbelow", return_value=0), contextlib.redirect_stderr(io.StringIO()):
+            rc, out = _exec_block(self.selector, [str(self.chain_path), "", "1", str(target)])
+        self.assertEqual((rc, out.strip()), (0, "0 1"))
+        self.assertEqual(json.loads(target.read_text()), {"requested": 1, "drawn": [0], "no_update": [1], "chosen": []})
+        # Chosen segments make no random pick, so nothing is written.
+        target.unlink()
+        self.assertEqual(_exec_block(self.selector, [str(self.chain_path), "2", "1", str(target)]), (0, "2\n"))
+        self.assertFalse(target.exists())
+
+    def test_script_passes_the_pick_to_verify_only_for_a_random_check(self):
+        text = VERIFY_SH.read_text(encoding="utf-8")
+        self.assertIn('if [ -z "${SEGMENTS:-}" ]; then SELECTION_ARGS=(--selection "$SELECTION"); fi', text)
+        self.assertIn('${SELECTION_ARGS[@]+"${SELECTION_ARGS[@]}"}', text)
+
     def test_selector_refuses_a_random_check_over_an_unclassified_segment(self):
         # One valid update (segment 0) and one missing counter (entry 2): the draw must not land on
         # segment 1, and the check must not skip it, so the selector stops. Chosen segments still run.

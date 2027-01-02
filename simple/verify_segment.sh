@@ -29,9 +29,11 @@ source simple/fetch.sh
 pip install --break-system-packages -q --require-hashes -r requirements/pod.lock
 fetch "$RUN_PATH/chain.jsonl"
 RUN=$WORK/hf/$RUN_PATH
-PICK=$(python - "$RUN/chain.jsonl" "${SEGMENTS:-}" "${K:-1}" <<'PY'
+SELECTION=$WORK/random-selection.json
+PICK=$(python - "$RUN/chain.jsonl" "${SEGMENTS:-}" "${K:-1}" "$SELECTION" <<'PY'
 import json, sys
-chain_path, segs_raw, k_raw = sys.argv[1:]
+chain_path, segs_raw, k_raw = sys.argv[1:4]
+selection_path = sys.argv[4] if len(sys.argv) > 4 else None
 try:
     with open(chain_path, encoding="utf-8") as fh:
         entries = [json.loads(line) for line in fh.read().splitlines()]
@@ -50,16 +52,23 @@ if segs_raw != "":
             chosen.append(idx)
     print(*sorted(chosen))
 else:
-    # Picks come from segments that train, from the fork point on, and every segment without an
-    # update in that range is replayed too. The rule lives in simple/segments.py, which
+    # Draws come from segments that train, from the fork point on, and every segment without an
+    # update in that range is replayed too; the draw lines keep the two apart (on stderr, so the
+    # pick stays the only output). The rule lives in simple/segments.py, which
     # `ovl.py verify --random` also uses. A record with an unclassified segment or more than one
     # fork entry stops here.
     sys.path.insert(0, "simple")
     import segments
     try:
-        print(*segments.random_segments(entries, int(k_raw)))
+        selection = segments.random_selection(entries, int(k_raw))
     except ValueError as err:
         sys.exit(f"random check: {err}")
+    for line in segments.draw_lines(selection):
+        print(line, file=sys.stderr)
+    if selection_path:  # ovl.py verify --selection checks it and keeps it in the report
+        with open(selection_path, "w", encoding="utf-8") as fh:
+            json.dump(selection, fh)
+    print(*sorted(selection["drawn"] + selection["no_update"]))
 PY
 )
 read -r -a PICK_ARR <<< "$PICK"
@@ -89,4 +98,8 @@ check_prep "$WORK/hf/prepared/$PREP_ID"
 # verify checks the anchor's two timestamps with openssl against the system CA certificates.
 command -v openssl >/dev/null && [ -f /etc/ssl/certs/ca-certificates.crt ] || { apt-get update -qq && apt-get install -y -qq openssl ca-certificates; } >/dev/null
 # --anchor makes a missing or different anchor.json fail instead of being skipped.
-python simple/ovl.py verify --data "$WORK/hf/prepared/$PREP_ID" --run "$RUN" --anchor "$RUN/anchor.json" --segment "${PICK_ARR[@]}"
+# A random pick also passes --selection, so the report keeps its draws apart from the added checks.
+SELECTION_ARGS=()
+if [ -z "${SEGMENTS:-}" ]; then SELECTION_ARGS=(--selection "$SELECTION"); fi
+python simple/ovl.py verify --data "$WORK/hf/prepared/$PREP_ID" --run "$RUN" --anchor "$RUN/anchor.json" \
+  --segment "${PICK_ARR[@]}" ${SELECTION_ARGS[@]+"${SELECTION_ARGS[@]}"}

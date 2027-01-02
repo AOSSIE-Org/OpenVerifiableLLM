@@ -738,15 +738,20 @@ def verify_segment(data, run, chain, k):
 
 def segment_summary(checks):
     """One line with the segments replayed that train, those without an update and any that are
-    unclassified, each with its result."""
+    unclassified, each with its result; it says so when no training update was replayed (and
+    none of the segments replayed is unclassified, which may have trained)."""
     def part(label, cs):
         return f"{label}{'s' if len(cs) > 1 else ''} " + ", ".join(
             f"{c['segment'][0]} {'MATCH' if c['match'] else 'MISMATCH'}" for c in cs)
     segs = [c for c in checks if "segment" in c]
-    groups = [("training segment", [c for c in segs if c.get("updates") is True]),
-              ("no-update segment", [c for c in segs if c.get("updates") is False]),
-              ("unclassified segment", [c for c in segs if c.get("updates") is None])]
-    return "; ".join(part(label, cs) for label, cs in groups if cs)
+    training = [c for c in segs if c.get("updates") is True]
+    unclassified = [c for c in segs if c.get("updates") is None]
+    parts = [part("training segment", training)] if training else [] if unclassified else ["0 training updates replayed"]
+    for label, cs in (("no-update segment", [c for c in segs if c.get("updates") is False]),
+                      ("unclassified segment", unclassified)):
+        if cs:
+            parts.append(part(label, cs))
+    return "; ".join(parts)
 
 
 def weights_verdict(chain, hit, ok):
@@ -928,15 +933,26 @@ def cmd_verify(a):
         if a.all or random_count:
             print(f"WARNING: {source}", flush=True)
     own = range(first, n)  # the segments this folder has checkpoints for; all of them unless it is a fork
-    replay = list(own) if a.all else list(a.segment or [])
+    chosen = list(own) if a.all else list(a.segment or [])
+    selection = None
     if random_count and not a.all:  # --all already replays every segment of this folder
-        # Picks come from segments that train; every segment without an update is replayed too
-        # (simple/segments.py, shared with verify_segment.sh). Decided before any download or
-        # replay, so a record that can't be classified stops here.
+        # Draws come from segments that train; every segment without an update is replayed too,
+        # and the two are reported apart (simple/segments.py, shared with verify_segment.sh).
+        # Decided before any download or replay, so a record that can't be classified stops here.
         try:
-            replay = segments.random_segments(chain, random_count, replay)
+            selection = segments.random_selection(chain, random_count, chosen)
         except ValueError as err:
             sys.exit(f"--random: {err}")
+    if getattr(a, "selection", None):
+        # verify_segment.sh makes its random pick before it downloads, then replays it with
+        # --segment; --selection carries that pick so the report keeps the draws apart as well.
+        if random_count or a.all or not a.segment:
+            sys.exit("--selection goes with --segment only: it records the random pick verify_segment.sh made")
+        try:
+            data = json.loads(Path(a.selection).read_text(encoding="utf-8"))
+            selection = segments.check_selection(chain, data, a.segment)
+        except (OSError, ValueError) as err:
+            sys.exit(f"--selection {a.selection}: {err}")
     if a.data:
         check_recipe_and_data(chain, a.data)  # before the anchor's network checks
     # getattr: callers that build their own Namespace may leave out flags that only matter with an anchor.
@@ -961,6 +977,12 @@ def cmd_verify(a):
               and state_digest(model, opt) == chain[0]["state"])
         print(f"initialization: {'MATCH' if ok else 'MISMATCH'}", flush=True)
         report["checks"].append({"initialization": ok})
+        replay = chosen
+        if selection:
+            report["random"] = selection
+            for line in segments.draw_lines(selection):
+                print(line, flush=True)
+            replay = selection["chosen"] + selection["drawn"] + selection["no_update"]  # no repeats
         for k in sorted(replay):
             report["checks"].append({"segment": [k, k + 1], "updates": segments.updates(chain, k),
                                      "match": verify_segment(a.data, run, chain, k)})
@@ -1106,6 +1128,7 @@ def main():
     v.add_argument("--segment", type=int, nargs="*", help="recompute these segments (k means boundary k to k+1)")
     v.add_argument("--random", type=int, default=None, help="also recompute up to this many randomly chosen segments that train, plus every segment without a training update; on a fork, both from its own segments")
     v.add_argument("--all", action="store_true", help="recompute every segment; on a fork, every segment after the fork point")
+    v.add_argument("--selection", help="with --segment: the random pick verify_segment.sh made for these segments (JSON), checked against the chain and kept in the report")
     v.add_argument("--weights", help="check that this model file (.pt or .safetensors) is in the record")
     anchored = v.add_mutually_exclusive_group()
     anchored.add_argument("--anchor", help="the timestamped anchor to compare with (default: RUN/anchor.json)")

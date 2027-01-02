@@ -147,7 +147,8 @@ torch_ver = r.get("environment", {}).get("torch", "unknown")
 
 # Name the segments that train (end entry has a later global_step) apart from those without an
 # update (a transition or a fork entry) and any whose step counts can't be read (unclassified),
-# so a reader can count the training updates replayed. Same rule as
+# so a reader can count the training updates replayed; with none (and no unclassified segment,
+# which may have trained), the line says so. Same rule as
 # simple/segments.py, read from the chain because the release's own code may predate it.
 def step(i):
     control = chain[i].get("control") if 0 <= i < len(chain) and isinstance(chain[i], dict) else None
@@ -162,12 +163,17 @@ def part(label, cs):
     return f"{label}{'s' if len(cs) > 1 else ''} " + ", ".join(
         f"{c['segment'][0]} {'MATCH' if c['match'] else 'MISMATCH'}" for c in cs)
 
-groups = [part(label, cs) for label, cs in (
-    ("training segment", [c for c in segs if updates(c["segment"][0]) is True]),
+training = [c for c in segs if updates(c["segment"][0]) is True]
+unclassified = [c for c in segs if updates(c["segment"][0]) is None]
+groups = [part("training segment", training)] if training else [] if unclassified else ["0 training updates replayed"]
+groups += [part(label, cs) for label, cs in (
     ("no-update segment", [c for c in segs if updates(c["segment"][0]) is False]),
-    ("unclassified segment", [c for c in segs if updates(c["segment"][0]) is None])) if cs]
+    ("unclassified segment", unclassified)) if cs]
+# A record from a verify that kept its random pick says how many draws were asked for and made.
+pick = r.get("random") if isinstance(r.get("random"), dict) else None
+draws = f" | {len(pick.get('drawn', []))} of {pick.get('requested')} random draws" if pick else ""
 print("\n===== paste this line =====")
-print(f"OVL check {result}: " + "; ".join(groups)
+print(f"OVL check {result}: " + "; ".join(groups) + draws
       + f" | anchor {'MATCH' if anchored else 'MISMATCH'}, {stamp} | {gpu} | torch {torch_ver}"
       + f" | final state {r['chain_head'][:12]} | release {rev[:8]} | {time.strftime('%Y-%m-%d', time.gmtime())}")
 print("============================\nDone. Terminate this pod now so it stops billing.")

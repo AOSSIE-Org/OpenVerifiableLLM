@@ -204,10 +204,26 @@ class CheckerPodTests(unittest.TestCase):
         # Only a later step trains, as in simple/segments.py.
         self._check_result_line([0, 10, 5, 20])
 
-    def _check_result_line(self, steps):
+    def test_result_line_says_zero_training_updates_and_names_unclassified(self):
+        # A fork with only its transition left replays no training update; a segment whose end
+        # entry has no step count is named as unclassified, not as training.
+        out = self._check_result_line([0, 10, 10, None], checks=[[1, 2]], expect=None)
+        self.assertIn("OVL check PASS: 0 training updates replayed; no-update segment 1 MATCH | anchor MATCH", out)
+        out = self._check_result_line([0, 10, 10, None], checks=[[1, 2], [2, 3]], expect=None)
+        # An unclassified segment may have trained, so the line makes no claim of zero then.
+        self.assertIn("OVL check PASS: no-update segment 1 MATCH; unclassified segment 2 MATCH | anchor MATCH", out)
+
+    def test_result_line_counts_random_draws_when_the_record_has_them(self):
+        out = self._check_result_line([0, 10, 10, 20], record_extra={
+            "random": {"requested": 3, "drawn": [2], "no_update": [1], "chosen": []}}, expect=None)
+        self.assertIn("OVL check PASS: training segment 2 MATCH; no-update segment 1 MATCH | 1 of 3 random draws"
+                      " | anchor MATCH", out)
+
+    def _check_result_line(self, steps, checks=([1, 2], [2, 3]), expect="classified", record_extra=None):
         chain, prev = [], None
         for i, step in enumerate(steps):
-            e = {"index": i, "kind": "progress", "control": {"global_step": step}, "state": f"{i:064x}",
+            control = {} if step is None else {"global_step": step}
+            e = {"index": i, "kind": "progress", "control": control, "state": f"{i:064x}",
                  "model": "b" * 64, "previous": prev}
             prev = hashlib.sha256(json.dumps(e, sort_keys=True).encode()).hexdigest()
             chain.append(e)
@@ -216,10 +232,12 @@ class CheckerPodTests(unittest.TestCase):
         (self.pub_dir / "anchor.json").write_text(json.dumps({"chain_entries": len(chain), "chain_head_sha256": prev}),
                                                   encoding="utf-8")
         record = {**self.pass_record, "chain_head": chain[-1]["state"],
-                  "checks": [{"segment": [1, 2], "match": True}, {"segment": [2, 3], "match": True}]}
+                  "checks": [{"segment": list(c), "match": True} for c in checks], **(record_extra or {})}
         (self.run_dir / "local-verifications.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
         code, out = self._exec_report(verify_rc=0, before_local=0, before_verif=0)
         self.assertEqual(code, 0)
+        if expect is None:
+            return out
         self.assertIn("OVL check PASS: training segment 2 MATCH; no-update segment 1 MATCH | anchor MATCH", out)
 
         # The pod line groups segments by the same rule as simple/segments.py.

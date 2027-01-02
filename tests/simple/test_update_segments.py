@@ -1,5 +1,5 @@
-"""Random segment checks pick from segments that train, always replay the ones without an update,
-refuse unclassified segments, and share one fork rule with verify_segment.sh."""
+"""Random segment checks draw from segments that train, always replay the ones without an update,
+report the two apart, refuse unclassified segments, and share one fork rule with verify_segment.sh."""
 import argparse
 import importlib.util
 import io
@@ -66,6 +66,8 @@ class UpdateSegmentsTests(unittest.TestCase):
                 chain[2]["control"] = bad
                 self.assertEqual(segments.update_segments(chain), ([0], [], [1]))
                 with self.assertRaisesRegex(ValueError, "segment 1 is unclassified: entry 2 has no integer"):
+                    segments.random_selection(chain, 1)
+                with self.assertRaises(ValueError):
                     segments.random_segments(chain, 1)
 
     def test_fork_entry_has_no_update(self):
@@ -83,6 +85,18 @@ class UpdateSegmentsTests(unittest.TestCase):
         with mock.patch.object(segments.secrets, "randbelow", return_value=0):  # chosen segments aren't drawn again
             self.assertEqual(segments.random_segments(chain, 1, [0, 0]), [0, 1, 2, 3, 5])
 
+    def test_draws_are_kept_apart_from_no_update_segments(self):
+        chain = chain_with_steps(RELEASE_TAIL_STEPS)
+        with mock.patch.object(segments.secrets, "randbelow", return_value=2):
+            selection = segments.random_selection(chain, 1)
+        self.assertEqual(selection, {"requested": 1, "drawn": [4], "no_update": [1, 3, 5], "chosen": []})
+        self.assertEqual(segments.draw_lines(selection), [
+            "random draws: 1 of 1 requested, from the segments that train: segment 4",
+            "no-update segments replayed on every random check, not counted as draws: 1, 3, 5"])
+        # A chosen segment without an update is listed once, as chosen.
+        with mock.patch.object(segments.secrets, "randbelow", return_value=0):
+            self.assertEqual(segments.random_selection(chain, 2, [3]),
+                             {"requested": 2, "drawn": [0, 2], "no_update": [1, 5], "chosen": [3]})
 
 
 class ForkRuleTests(unittest.TestCase):
@@ -103,7 +117,8 @@ class ForkRuleTests(unittest.TestCase):
         self.assertEqual(segments.first_own_segment(chain), 3)
         self.assertEqual(ovl.first_own_segment(chain), 3)
         with mock.patch.object(segments.secrets, "randbelow", return_value=0):
-            self.assertEqual(segments.random_segments(chain, 10), [3, 4, 5, 6])
+            self.assertEqual(segments.random_selection(chain, 10),
+                             {"requested": 10, "drawn": [4, 5, 6], "no_update": [3], "chosen": []})
 
     def test_entry_0_is_never_a_fork_point(self):
         chain = chain_with_steps([0, 10, 20])
@@ -117,7 +132,7 @@ class ForkRuleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"the chain has 2 fork entries \(2, 5\)"):
             segments.first_own_segment(chain)
         with self.assertRaises(ValueError):
-            segments.random_segments(chain, 1)
+            segments.random_selection(chain, 1)
         with self.assertRaisesRegex(SystemExit, "2 fork entries"):
             ovl.first_own_segment(chain)
 
@@ -214,10 +229,19 @@ class VerifySelectionTests(unittest.TestCase):
                                               {"segment": [2, 3], "updates": True, "match": False}]),
                          "training segments 0 MATCH, 2 MISMATCH")
 
-    def test_summary_names_unclassified_segments(self):
+    def test_summary_names_unclassified_and_says_zero_only_when_it_is_known(self):
         self.assertEqual(ovl.segment_summary([{"segment": [1, 2], "updates": None, "match": True},
                                               {"segment": [3, 4], "updates": False, "match": True}]),
                          "no-update segment 3 MATCH; unclassified segment 1 MATCH")
+        self.assertEqual(ovl.segment_summary([{"segment": [3, 4], "updates": False, "match": True}]),
+                         "0 training updates replayed; no-update segment 3 MATCH")
+
+    def test_one_training_draw_is_named_and_boundary_checks_are_listed_apart(self):
+        _, report, out = self.verify(1, picks=(2,), bad=())
+        self.assertEqual(report["random"], {"requested": 1, "drawn": [4], "no_update": [1, 3, 5], "chosen": []})
+        self.assertIn("random draws: 1 of 1 requested, from the segments that train: segment 4\n"
+                      "no-update segments replayed on every random check, not counted as draws: 1, 3, 5\n", out)
+        self.assertIn("training segment 4 MATCH; no-update segments 1 MATCH, 3 MATCH, 5 MATCH", out)
 
     def test_one_draw_with_a_missing_counter_stops_before_any_replay(self):
         # One valid update (segment 0) and one missing counter (entry 2).
@@ -249,9 +273,20 @@ class VerifySelectionTests(unittest.TestCase):
         self.assertEqual([c["updates"] for c in report["checks"] if "segment" in c], [True, None])
         self.assertIn("training segment 0 MATCH; unclassified segment 1 MATCH", out)
 
-    def test_all_with_random_replays_every_segment(self):
+    def test_fork_with_only_its_transition_left_replays_zero_training_updates(self):
+        chain = ForkRuleTests.fork_chain([7])  # forked at the last boundary: segment 6 is its only own one
+        self.write_chain(chain)
+        seen, report, out = self.verify(1, bad=())
+        self.assertEqual(seen, [6])
+        self.assertEqual(report["random"], {"requested": 1, "drawn": [], "no_update": [6], "chosen": []})
+        self.assertIn("random draws: 0 of 1 requested: no segment that trains is left to draw", out)
+        self.assertIn("0 training updates replayed; no-update segment 6 MATCH", out)
+
+    def test_all_with_random_replays_every_segment_without_draw_lines(self):
         seen_all = self.verify_all_random()
         self.assertEqual(seen_all[0], list(range(7)))
+        self.assertNotIn("random draws", seen_all[2])
+        self.assertNotIn("random", seen_all[1])
 
     def verify_all_random(self):
         with mock.patch.object(ovl, "read_chain", side_effect=self.read_chain), \
@@ -267,6 +302,50 @@ class VerifySelectionTests(unittest.TestCase):
             except SystemExit:
                 pass  # the fake entries don't match the initialization
         return [c.args[3] for c in replay.call_args_list], reports[-1], out.getvalue()
+
+    def selection_file(self, selection):
+        path = self.run / "selection.json"
+        path.write_text(json.dumps(selection), encoding="utf-8")
+        return str(path)
+
+    def verify_selection(self, segment, selection, random_count=0):
+        a = argparse.Namespace(run=str(self.run), data="d", weights=None, segment=segment, random=random_count,
+                               all=False, anchor=None, no_anchor=True, selection=self.selection_file(selection))
+        reports, out, code = [], io.StringIO(), 0
+        with mock.patch.object(ovl, "read_chain", side_effect=self.read_chain), \
+                mock.patch.object(ovl, "check_recipe_and_data"), mock.patch.object(ovl, "check_anchor", return_value=None), \
+                mock.patch.object(ovl, "fresh", return_value=(mock.MagicMock(), mock.MagicMock())), \
+                mock.patch.object(ovl, "verify_segment", side_effect=lambda d, r, c, k: True) as replay, \
+                mock.patch.object(ovl, "_write_verification_report", side_effect=lambda run, chain, r: reports.append(r)), \
+                redirect_stdout(out):
+            try:
+                ovl.cmd_verify(a)
+            except SystemExit as stop:
+                code = stop.code
+        return [c.args[3] for c in replay.call_args_list], reports, out.getvalue(), code
+
+    def test_selection_from_the_shell_is_checked_and_kept_in_the_report(self):
+        pick = {"requested": 1, "drawn": [4], "no_update": [1, 3, 5], "chosen": []}
+        seen, reports, out, _ = self.verify_selection([1, 3, 4, 5], pick)
+        self.assertEqual((seen, reports[-1]["random"]), ([1, 3, 4, 5], pick))
+        self.assertIn("random draws: 1 of 1 requested, from the segments that train: segment 4", out)
+
+    def test_selection_that_breaks_the_rule_is_refused_before_any_replay(self):
+        cases = [
+            ([1, 3, 5], {"requested": 1, "drawn": [3], "no_update": [1, 5], "chosen": []}),  # a transition as a draw
+            ([1, 3, 4, 5], {"requested": 2, "drawn": [4], "no_update": [1, 3, 5], "chosen": []}),  # one draw short
+            ([1, 4, 5], {"requested": 1, "drawn": [4], "no_update": [1, 5], "chosen": []}),  # a transition left out
+            ([1, 3, 4, 5, 6], {"requested": 1, "drawn": [4], "no_update": [1, 3, 5], "chosen": []}),  # not --segment
+            ([4], {"requested": True, "drawn": [4], "no_update": [], "chosen": []}),  # not a count
+            ([4], ["not", "a", "selection"]),
+        ]
+        for segment, pick in cases:
+            with self.subTest(pick=pick):
+                seen, reports, _, code = self.verify_selection(segment, pick)
+                self.assertEqual((seen, reports), ([], []))
+                self.assertIn("--selection", str(code))
+        seen, _, _, code = self.verify_selection([4], {"requested": 1, "drawn": [4], "no_update": [], "chosen": []}, 1)
+        self.assertIn("goes with --segment only", str(code))
 
     def test_two_fork_entries_stop_verify(self):
         self.write_chain(ForkRuleTests.fork_chain([2, 5]))
