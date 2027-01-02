@@ -36,7 +36,13 @@ class CausalSelfAttention(nn.Module):
     def __init__(self, embed_dim, num_heads, max_seq_len, dropout=0.1,
                  attn_impl="manual"):
         super().__init__()
-        assert embed_dim % num_heads == 0
+        if num_heads <= 0:
+            raise ValueError(f"num_heads must be positive, got {num_heads}")
+        if embed_dim % num_heads != 0:
+            raise ValueError(f"embed_dim ({embed_dim}) must be divisible by num_heads ({num_heads})")
+        if attn_impl not in ("manual", "sdpa"):
+            raise ValueError(f"attn_impl must be 'manual' or 'sdpa', got {attn_impl!r}")
+
         self.c_attn = nn.Linear(embed_dim, 3 * embed_dim)
         self.c_proj = nn.Linear(embed_dim, embed_dim)
         self.attn_dropout = nn.Dropout(dropout)
