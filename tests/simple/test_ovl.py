@@ -412,10 +412,12 @@ class VerifySegmentSelectionTests(unittest.TestCase):
              mock.patch.object(ovl, "state_digest", return_value=self.chain[0]["state"]), \
              mock.patch.object(ovl, "verify_segment", return_value=match) as replay, \
              mock.patch("sys.stdout", new_callable=io.StringIO) as out:
-            try:
-                ovl.cmd_verify(a)
-            except SystemExit:
-                pass
+            if match:
+                ovl.cmd_verify(a)  # a passing check must not exit
+            else:
+                with self.assertRaises(SystemExit) as exit_:
+                    ovl.cmd_verify(a)
+                self.assertEqual(exit_.exception.code, 1)
         report = json.loads((self.run / "local-verifications.jsonl").read_text().splitlines()[-1])
         return [c.args[3] for c in replay.call_args_list], out.getvalue(), report
 
