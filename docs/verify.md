@@ -21,6 +21,9 @@ folder `release/simple-run/`. The terms (segment, boundary, chain entry, anchor)
 Run `bash simple/check_release.sh` from a clone of this repository (about 2 minutes). It also checks
 the SHA-256 of `release-hashes.txt` against `anchor.json` and requires both model files, the chain
 and the recipe. The manual commands below skip missing files and do not authenticate the hash list.
+On native Windows, `check_release.sh` cannot complete the DigiCert timestamp check because
+`simple/stamp.py` only searches Unix CA bundle paths; run it in WSL, or use the manual steps
+below.
 
 One macOS limitation applies to both checks: the system `openssl` is LibreSSL, which cannot build
 the DigiCert timestamp chain, so the DigiCert timestamp check fails there even when the anchor is
@@ -34,21 +37,47 @@ a python.org Python on macOS and the FreeTSA certificate download fails with a c
 export `SSL_CERT_FILE=/etc/ssl/cert.pem` as well.
 
 The manual check needs Python 3.12 or newer, `git`, `openssl`, `sha256sum` and network access. On
-macOS, `sha256sum` comes with `brew install coreutils` (as `gsha256sum`). Download `release/simple-run/`
-without the `ckpt-*.pt` files, then from that folder:
+macOS, `sha256sum` comes with `brew install coreutils` (as `gsha256sum`). On Windows, Git for
+Windows provides `sha256sum.exe` and `openssl.exe` in `C:\Program Files\Git\usr\bin` (add that
+directory to `PATH`, or run the steps in Git Bash). Neither `v1.1.0` nor the current code includes
+a Windows CA bundle lookup yet, so on native Windows pass `--no-timestamps` to `verify` and
+verify both timestamps manually with `openssl` as described in
+[Check the timestamps by hand](#check-the-timestamps-by-hand) (the manual `openssl` checks are still
+required when `--no-timestamps` is used). Download `release/simple-run/` without the `ckpt-*.pt`
+files, then from that folder:
 
 ```bash
 # On Linux, add --index-url https://download.pytorch.org/whl/cpu to the torch install: the default
 # download includes CUDA (several GB), and this check needs only the CPU.
 pip install torch
 pip install huggingface_hub numpy
-sha256sum -c --ignore-missing release-hashes.txt   # every downloaded file matches the hash list
+# Confirm every downloaded file matches the hash list:
+sha256sum -c --ignore-missing release-hashes.txt
 git clone -q --depth 1 --branch v1.1.0 https://github.com/AOSSIE-Org/OpenVerifiableLLM ovl-code
 OVL_DEVICE=cpu python ovl-code/simple/ovl.py verify --run . --weights conversation-model.pt
 # anchor anchor.json: chain head MATCH (38 entries)
 # anchor timestamp freetsa: OK (Oct 20 14:38:43 2026 GMT)
 # anchor timestamp digicert: OK (Oct 20 14:38:43 2026 GMT)
 # weights conversation-model.pt: MATCH chain entry 37
+```
+
+On native Windows, run `verify` with `--no-timestamps` and then complete
+[Check the timestamps by hand](#check-the-timestamps-by-hand):
+
+```powershell
+$env:OVL_DEVICE="cpu"; python ovl-code/simple/ovl.py verify --run . --weights conversation-model.pt --no-timestamps
+```
+
+```bat
+set "OVL_DEVICE=cpu" && python ovl-code/simple/ovl.py verify --run . --weights conversation-model.pt --no-timestamps
+```
+
+With `--no-timestamps`, `verify` prints:
+
+```text
+anchor anchor.json: chain head MATCH (38 entries)
+WARNING: --no-timestamps: the anchor itself is not checked against its timestamps
+weights conversation-model.pt: MATCH chain entry 37
 ```
 
 `verify` checks four things:
@@ -217,10 +246,12 @@ nothing to that proof or its `verify_cmd`.
 `verify` already does this. To do it yourself with `openssl`:
 
 ```bash
-# DigiCert. On macOS, use -CAfile /etc/ssl/cert.pem
+# DigiCert. On macOS, use -CAfile /etc/ssl/cert.pem.
+# On Windows (Git for Windows), use -CAfile "C:\Program Files\Git\ucrt64\etc\ssl\certs\ca-bundle.crt" (or mingw64 on older installs; /ucrt64/etc/ssl/certs/ca-bundle.crt or /mingw64/etc/ssl/certs/ca-bundle.crt in Git Bash).
 openssl ts -verify -in anchor.digicert.tsr -data anchor.json -CAfile /etc/ssl/certs/ca-certificates.crt
-# FreeTSA
-curl -sO https://freetsa.org/files/cacert.pem; curl -sO https://freetsa.org/files/tsa.crt
+# FreeTSA (run in bash / Git Bash; in PowerShell or CMD, use curl.exe on separate lines)
+curl -sO https://freetsa.org/files/cacert.pem
+curl -sO https://freetsa.org/files/tsa.crt
 openssl ts -verify -in anchor.freetsa.tsr -data anchor.json -CAfile cacert.pem -untrusted tsa.crt
 ```
 
