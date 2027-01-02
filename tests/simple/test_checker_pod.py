@@ -65,9 +65,12 @@ class CheckerPodTests(unittest.TestCase):
         self.run_dir.mkdir()
         self.pub_dir.mkdir()
 
-        e0 = {"index": 0, "kind": "initial", "state": "a" * 64, "model": "b" * 64, "previous": None}
+        # Step counts as training writes them, so segment 0 is a training segment.
+        e0 = {"index": 0, "kind": "initial", "control": {"global_step": 0}, "state": "a" * 64, "model": "b" * 64,
+              "previous": None}
         h0 = hashlib.sha256(json.dumps(e0, sort_keys=True).encode()).hexdigest()
-        e1 = {"index": 1, "kind": "final", "state": "c" * 64, "model": "d" * 64, "previous": h0}
+        e1 = {"index": 1, "kind": "final", "control": {"global_step": 10}, "state": "c" * 64, "model": "d" * 64,
+              "previous": h0}
         self.chain = [e0, e1]
         (self.run_dir / "chain.jsonl").write_text(
             "".join(json.dumps(e, sort_keys=True) + "\n" for e in self.chain),
@@ -222,7 +225,7 @@ class CheckerPodTests(unittest.TestCase):
         # The pod line groups segments by the same rule as simple/segments.py.
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "simple"))
         import segments
-        self.assertEqual(segments.update_segments(chain), ([0, 2], [1]))
+        self.assertEqual(segments.update_segments(chain), ([0, 2], [1], []))
 
     def _run_checker_pod_shell(self, stub_verify_body, pre_existing_records=1, pre_existing_verif=None):
         bash, extra_bin = _find_posix_bash()
@@ -382,7 +385,7 @@ exec "$REAL_PYTHON" "$@"
             verify_rc=0, before_local=before_local, before_verif=before_verif, digi_ok=True, free_ok=True
         )
         self.assertEqual(code, 1)
-        self.assertIn("OVL check FAIL: training segment 1 MISMATCH", out)
+        self.assertIn("OVL check FAIL: unclassified segment 1 MISMATCH", out)  # entry 2 is not in this chain
         self.assertNotIn("segment 0", out)
 
         (self.run_dir / "local-verifications.jsonl").write_text(
@@ -400,7 +403,7 @@ exec "$REAL_PYTHON" "$@"
             verify_rc=0, before_local=before_local2, before_verif=before_verif2, digi_ok=True, free_ok=True
         )
         self.assertEqual(code_ok, 0)
-        self.assertIn("OVL check PASS: training segment 2 MATCH", out_ok)
+        self.assertIn("OVL check PASS: unclassified segment 2 MATCH", out_ok)  # entry 3 is not in this chain
         self.assertNotIn("segment 0", out_ok)
 
     def test_shell_both_report_files_exist_only_verifications_grows(self):
@@ -412,7 +415,7 @@ exec "$REAL_PYTHON" "$@"
             pre_existing_verif=[self.pass_record],
         )
         self.assertEqual(res.returncode, 1)
-        self.assertIn("OVL check FAIL: training segment 1 MISMATCH", res.stdout)
+        self.assertIn("OVL check FAIL: unclassified segment 1 MISMATCH", res.stdout)  # entry 2 is not in this chain
         self.assertNotIn("segment 0", res.stdout)
         self.assertNotIn("OVL check PASS", res.stdout)
 

@@ -1,4 +1,5 @@
-"""Random segment checks pick from segments that train and always replay the ones without an update."""
+"""Random segment checks pick from segments that train, always replay the ones without an update,
+refuse unclassified segments, and share one fork rule with verify_segment.sh."""
 import argparse
 import importlib.util
 import io
@@ -21,8 +22,8 @@ ovl = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ovl)
 import segments  # noqa: E402
 
-# The released run from entry 30 on: base -> transition -> epoch -> transition -> epoch ->
-# transition -> final, where each transition keeps the global_step of the entry before it.
+# The released run from entry 30 on: progress -> base -> transition -> epoch -> transition ->
+# epoch -> transition -> final, where each transition keeps the global_step of the entry before it.
 RELEASE_TAIL_STEPS = [542400, 560177, 560177, 560324, 560324, 560471, 560471, 560618]
 
 
@@ -33,30 +34,45 @@ def chain_with_steps(steps):
 
 class UpdateSegmentsTests(unittest.TestCase):
     def test_transitions_have_no_update(self):
-        self.assertEqual(segments.update_segments(chain_with_steps(RELEASE_TAIL_STEPS)), ([0, 2, 4, 6], [1, 3, 5]))
+        self.assertEqual(segments.update_segments(chain_with_steps(RELEASE_TAIL_STEPS)), ([0, 2, 4, 6], [1, 3, 5], []))
 
     def test_released_run_shape(self):
         # 31 segments of Wikipedia training, then the conversation tail: 37 segments, 3 without an update.
         steps = [i * 18080 for i in range(31)] + [560177] + RELEASE_TAIL_STEPS[2:]
-        training, still = segments.update_segments(chain_with_steps(steps))
-        self.assertEqual((len(training), still), (34, [31, 33, 35]))
+        training, still, unclassified = segments.update_segments(chain_with_steps(steps))
+        self.assertEqual((len(training), still, unclassified), (34, [31, 33, 35], []))
 
     def test_step_going_down_is_replayed_every_time(self):
         # Only a later step trains; one that goes down is put with the segments always replayed.
-        self.assertEqual(segments.update_segments(chain_with_steps([0, 10, 5, 7])), ([0, 2], [1]))
+        self.assertEqual(segments.update_segments(chain_with_steps([0, 10, 5, 7])), ([0, 2], [1], []))
         with mock.patch.object(segments.secrets, "randbelow", return_value=0):
             self.assertEqual(segments.random_segments(chain_with_steps([0, 10, 5, 7]), 1), [0, 1])
 
-    def test_unreadable_steps_count_as_training(self):
+    def test_unreadable_steps_are_unclassified(self):
+        # Missing, null, boolean and float steps are not counted as training (or as no update).
         chain = [{"index": 0}, {"index": 1, "control": {}}, {"index": 2, "control": {"global_step": True}},
-                 {"index": 3, "control": {"global_step": 5}}, {"index": 4, "control": {"global_step": 5.0}}]
-        self.assertEqual(segments.update_segments(chain), ([0, 1, 2, 3], []))
+                 {"index": 3, "control": {"global_step": 5}}, {"index": 4, "control": {"global_step": 5.0}},
+                 {"index": 5, "control": {"global_step": 6}}, {"index": 6, "control": {"global_step": None}}]
+        self.assertEqual(segments.update_segments(chain), ([], [], [0, 1, 2, 3, 4, 5]))
+        self.assertEqual([segments.updates(chain, k) for k in range(6)], [None] * 6)
+
+    def test_one_draw_never_lands_on_a_missing_counter(self):
+        # One valid update (segment 0) and one missing counter (entry 2, so segment 1): the single
+        # draw must not be spent on segment 1, and segment 1 must not drop out of the check, so a
+        # random check refuses the record instead of guessing.
+        for bad in ({}, {"global_step": True}):
+            with self.subTest(bad=bad):
+                chain = chain_with_steps([0, 10, 0])
+                chain[2]["control"] = bad
+                self.assertEqual(segments.update_segments(chain), ([0], [], [1]))
+                with self.assertRaisesRegex(ValueError, "segment 1 is unclassified: entry 2 has no integer"):
+                    segments.random_segments(chain, 1)
 
     def test_fork_entry_has_no_update(self):
         # cmd_fork copies the boundary's control into the fork entry, so its global_step is unchanged.
         chain = chain_with_steps([0, 10, 10, 20])
         chain[2]["kind"] = "fork"
-        self.assertEqual(segments.update_segments(chain), ([0, 2], [1]))
+        self.assertEqual(segments.update_segments(chain), ([0, 2], [1], []))
 
     def test_random_segments(self):
         chain = chain_with_steps(RELEASE_TAIL_STEPS)
@@ -67,9 +83,6 @@ class UpdateSegmentsTests(unittest.TestCase):
         with mock.patch.object(segments.secrets, "randbelow", return_value=0):  # chosen segments aren't drawn again
             self.assertEqual(segments.random_segments(chain, 1, [0, 0]), [0, 1, 2, 3, 5])
 
-    def test_ovl_uses_the_shared_rule(self):
-        self.assertIs(ovl.update_segments, segments.update_segments)
-        self.assertIs(ovl.random_segments, segments.random_segments)
 
 
 class ForkRuleTests(unittest.TestCase):
@@ -109,7 +122,7 @@ class ForkRuleTests(unittest.TestCase):
             ovl.first_own_segment(chain)
 
     def test_ovl_uses_the_shared_rule(self):
-        self.assertIs(ovl.shared, segments)
+        self.assertIs(ovl.segments, segments)
 
 
 class VerifySelectionTests(unittest.TestCase):
@@ -197,10 +210,63 @@ class VerifySelectionTests(unittest.TestCase):
         self.assertIn("no-update segments 1 MATCH, 3 MISMATCH, 5 MATCH", out)
 
     def test_summary_without_still_segments(self):
-        self.assertEqual(ovl.segment_summary([{"segment": [0, 1], "match": True},
+        self.assertEqual(ovl.segment_summary([{"segment": [0, 1], "updates": True, "match": True},
                                               {"segment": [2, 3], "updates": True, "match": False}]),
                          "training segments 0 MATCH, 2 MISMATCH")
 
+    def test_summary_names_unclassified_segments(self):
+        self.assertEqual(ovl.segment_summary([{"segment": [1, 2], "updates": None, "match": True},
+                                              {"segment": [3, 4], "updates": False, "match": True}]),
+                         "no-update segment 3 MATCH; unclassified segment 1 MATCH")
+
+    def test_one_draw_with_a_missing_counter_stops_before_any_replay(self):
+        # One valid update (segment 0) and one missing counter (entry 2).
+        for bad in ({}, {"global_step": True}):
+            with self.subTest(bad=bad):
+                chain = chain_with_steps([0, 10, 0])
+                chain[2]["control"] = bad
+                self.write_chain(chain)
+                codes = []
+                with mock.patch.object(ovl, "read_chain", side_effect=self.read_chain), \
+                        mock.patch.object(ovl, "_write_verification_report") as write, \
+                        mock.patch.object(ovl, "verify_segment") as replay, \
+                        mock.patch.object(ovl, "fresh") as fresh, \
+                        mock.patch.object(ovl, "check_recipe_and_data"), redirect_stdout(io.StringIO()):
+                    with self.assertRaises(SystemExit) as stop:
+                        ovl.cmd_verify(argparse.Namespace(run=str(self.run), data="d", weights=None, segment=None,
+                                                          random=1, all=False, anchor=None, no_anchor=True))
+                    codes.append(stop.exception.code)
+                self.assertIn("--random: segment 1 is unclassified: entry 2 has no integer control.global_step",
+                              codes[0])
+                self.assertFalse(replay.called or fresh.called or write.called)
+
+    def test_chosen_unclassified_segment_is_replayed_and_reported(self):
+        chain = chain_with_steps([0, 10, 0])
+        chain[2]["control"] = {}
+        self.write_chain(chain)
+        seen, report, out = self.verify(0, segment=[0, 1], bad=())
+        self.assertEqual(seen, [0, 1])
+        self.assertEqual([c["updates"] for c in report["checks"] if "segment" in c], [True, None])
+        self.assertIn("training segment 0 MATCH; unclassified segment 1 MATCH", out)
+
+    def test_all_with_random_replays_every_segment(self):
+        seen_all = self.verify_all_random()
+        self.assertEqual(seen_all[0], list(range(7)))
+
+    def verify_all_random(self):
+        with mock.patch.object(ovl, "read_chain", side_effect=self.read_chain), \
+                mock.patch.object(ovl, "check_recipe_and_data"), mock.patch.object(ovl, "check_anchor", return_value=None), \
+                mock.patch.object(ovl, "fresh", return_value=(mock.MagicMock(), mock.MagicMock())), \
+                mock.patch.object(ovl, "verify_segment", side_effect=lambda d, r, c, k: True) as replay, \
+                mock.patch.object(ovl, "_write_verification_report", side_effect=lambda run, chain, r: reports.append(r)), \
+                redirect_stdout(io.StringIO()) as out:
+            reports = []
+            try:
+                ovl.cmd_verify(argparse.Namespace(run=str(self.run), data="d", weights=None, segment=None, random=2,
+                                                  all=True, anchor=None, no_anchor=True))
+            except SystemExit:
+                pass  # the fake entries don't match the initialization
+        return [c.args[3] for c in replay.call_args_list], reports[-1], out.getvalue()
 
     def test_two_fork_entries_stop_verify(self):
         self.write_chain(ForkRuleTests.fork_chain([2, 5]))

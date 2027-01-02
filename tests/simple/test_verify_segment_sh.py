@@ -150,7 +150,7 @@ exit 0
         return res, fetched
 
     def test_selector_deduplicates_segments_and_rejects_blank_lines(self):
-        entries = [{"index": i} for i in range(4)]
+        entries = [{"index": i, "control": {"global_step": 10 * i}} for i in range(4)]
         self.chain_path.write_text(
             "\n".join(json.dumps(e) for e in entries) + "\n",
             encoding="utf-8",
@@ -263,6 +263,19 @@ exit 0
         rc, msg = _exec_block(self.selector, [str(self.chain_path), "", "1"])
         self.assertNotEqual(rc, 0)
         self.assertIn("the chain has 2 fork entries (20, 31)", msg)
+
+    def test_selector_refuses_a_random_check_over_an_unclassified_segment(self):
+        # One valid update (segment 0) and one missing counter (entry 2): the draw must not land on
+        # segment 1, and the check must not skip it, so the selector stops. Chosen segments still run.
+        for bad in ({}, {"global_step": None}, {"global_step": True}, {"global_step": 20.0}):
+            with self.subTest(bad=bad):
+                entries = [{"index": 0, "control": {"global_step": 0}}, {"index": 1, "control": {"global_step": 10}},
+                           {"index": 2, "control": bad}]
+                self.chain_path.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+                rc, msg = _exec_block(self.selector, [str(self.chain_path), "", "1"])
+                self.assertNotEqual(rc, 0)
+                self.assertIn("segment 1 is unclassified: entry 2 has no integer control.global_step", msg)
+                self.assertEqual(_exec_block(self.selector, [str(self.chain_path), "1", "1"]), (0, "1\n"))
 
     def test_fork_checkpoints_include_fork_entry_and_deduplicate(self):
         entries = [

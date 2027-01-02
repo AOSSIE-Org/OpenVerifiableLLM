@@ -54,8 +54,7 @@ import torch.nn.functional as F
 from data import PAD, BOS, EOS, USER, ASSISTANT, OFFSET, _collate, stream_arrays, configure
 from model import TinyGPT
 import stamp
-import segments as shared
-from segments import random_segments, update_segments
+import segments
 
 RECIPE = {"batch_size": 32, "boundary_every": 18080, "context": 512, "init": "normal-0.02-tied-v1",
           "seed": 1234, "weight_decay": "0.01", "conversation_epochs": 3,
@@ -738,13 +737,15 @@ def verify_segment(data, run, chain, k):
 
 
 def segment_summary(checks):
-    """One line naming the segments that train and those without an update, with each result."""
+    """One line with the segments replayed that train, those without an update and any that are
+    unclassified, each with its result."""
     def part(label, cs):
         return f"{label}{'s' if len(cs) > 1 else ''} " + ", ".join(
             f"{c['segment'][0]} {'MATCH' if c['match'] else 'MISMATCH'}" for c in cs)
     segs = [c for c in checks if "segment" in c]
-    groups = [("training segment", [c for c in segs if c.get("updates", True)]),
-              ("no-update segment", [c for c in segs if not c.get("updates", True)])]
+    groups = [("training segment", [c for c in segs if c.get("updates") is True]),
+              ("no-update segment", [c for c in segs if c.get("updates") is False]),
+              ("unclassified segment", [c for c in segs if c.get("updates") is None])]
     return "; ".join(part(label, cs) for label, cs in groups if cs)
 
 
@@ -846,7 +847,7 @@ def first_own_segment(chain):
     simple/segments.py, shared with verify_segment.sh; a record with more than one fork entry,
     which `fork` cannot make, exits here."""
     try:
-        return shared.first_own_segment(chain)
+        return segments.first_own_segment(chain)
     except ValueError as err:
         sys.exit(str(err))
 
@@ -926,6 +927,16 @@ def cmd_verify(a):
             sys.exit(source)
         if a.all or random_count:
             print(f"WARNING: {source}", flush=True)
+    own = range(first, n)  # the segments this folder has checkpoints for; all of them unless it is a fork
+    replay = list(own) if a.all else list(a.segment or [])
+    if random_count and not a.all:  # --all already replays every segment of this folder
+        # Picks come from segments that train; every segment without an update is replayed too
+        # (simple/segments.py, shared with verify_segment.sh). Decided before any download or
+        # replay, so a record that can't be classified stops here.
+        try:
+            replay = segments.random_segments(chain, random_count, replay)
+        except ValueError as err:
+            sys.exit(f"--random: {err}")
     if a.data:
         check_recipe_and_data(chain, a.data)  # before the anchor's network checks
     # getattr: callers that build their own Namespace may leave out flags that only matter with an anchor.
@@ -950,17 +961,10 @@ def cmd_verify(a):
               and state_digest(model, opt) == chain[0]["state"])
         print(f"initialization: {'MATCH' if ok else 'MISMATCH'}", flush=True)
         report["checks"].append({"initialization": ok})
-        own = range(first, n)  # the segments this folder has checkpoints for; all of them unless it is a fork
-        segments = own if a.all else list(a.segment or [])
-        if random_count:
-            # Picks come from segments that train; every segment without an update is replayed too
-            # (simple/segments.py, shared with verify_segment.sh).
-            segments = random_segments(chain, random_count, segments)
-        training, _ = update_segments(chain)
-        for k in sorted(segments):
-            report["checks"].append({"segment": [k, k + 1], "updates": k in training,
+        for k in sorted(replay):
+            report["checks"].append({"segment": [k, k + 1], "updates": segments.updates(chain, k),
                                      "match": verify_segment(a.data, run, chain, k)})
-        if segments:
+        if replay:
             print(segment_summary(report["checks"]), flush=True)
     report["result"] = "PASS" if report["checks"] and all(c.get("match", c.get("initialization")) for c in report["checks"]) else "FAIL"
     _write_verification_report(run, chain, report)
