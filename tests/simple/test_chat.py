@@ -43,7 +43,8 @@ class ChatCommandTests(unittest.TestCase):
             model="conversation", tokens=1, temperature=0.0, seed=0,
         )
         vocab_size = ovl.RECIPE["model"]["vocab_size"]
-        controlled_logits = torch.zeros(1, 10, vocab_size)
+        controlled_logits = torch.full((1, 10, vocab_size), -1e9)
+        controlled_logits[0, -1, ovl.OFFSET:ovl.OFFSET + 10] = 0.0
         target_token = 12
         controlled_logits[0, -1, target_token] = 99.0
 
@@ -202,6 +203,79 @@ class ChatCommandTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             ovl.cmd_chat(a)
 
+    def test_interactive_chat_handles_multiple_turns_and_exit(self):
+        a = argparse.Namespace(
+            run=str(self.run), tokenizer=str(self.tok_path), prompt=None,
+            interactive=True, model="conversation", tokens=1, temperature=0.0, seed=0,
+        )
+        vocab_size = ovl.RECIPE["model"]["vocab_size"]
+        controlled_logits = torch.full((1, 10, vocab_size), -1e9)
+        controlled_logits[0, -1, ovl.OFFSET:ovl.OFFSET + 10] = 0.0
+        controlled_logits[0, -1, 12] = 99.0
+
+        def fake_encode(text, add_special_tokens=False):
+            return argparse.Namespace(ids=[10] if text == "Hello" else [20])
+
+        with mock.patch("builtins.input", side_effect=["   ", "Hello", "World", "/exit"]), \
+             mock.patch.object(Tokenizer, "encode", side_effect=fake_encode), \
+             mock.patch.object(ovl.TinyGPT, "forward", return_value=controlled_logits) as mock_fwd, \
+             mock.patch.object(Tokenizer, "decode", side_effect=["first", "second"]):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                ovl.cmd_chat(a)
+        self.assertEqual(mock_fwd.call_count, 2)
+        self.assertEqual(
+            [c.args[0].tolist() for c in mock_fwd.call_args_list],
+            [
+                [[ovl.BOS, ovl.USER, 10 + ovl.OFFSET, ovl.EOS, ovl.ASSISTANT]],
+                [[ovl.BOS, ovl.USER, 20 + ovl.OFFSET, ovl.EOS, ovl.ASSISTANT]],
+            ],
+        )
+        self.assertEqual(buf.getvalue().splitlines(), ["first", "second"])
+
+        with mock.patch("builtins.input", side_effect=["   ", "Hello", "", "World", EOFError()]), \
+             mock.patch.object(ovl, "TinyGPT", wraps=ovl.TinyGPT) as mock_model, \
+             mock.patch.object(ovl.TinyGPT, "forward", return_value=controlled_logits), \
+             mock.patch.object(Tokenizer, "decode", side_effect=["first", "second"]):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                ovl.cmd_chat(a)
+        self.assertEqual(mock_model.call_count, 1)
+        self.assertEqual(buf.getvalue().splitlines(), ["first", "second", ""])
+
+    def test_interactive_chat_reuses_generator_across_turns(self):
+        a = argparse.Namespace(
+            run=str(self.run), tokenizer=str(self.tok_path), prompt=None,
+            interactive=True, model="conversation", tokens=1, temperature=0.8, seed=42,
+        )
+        vocab_size = ovl.RECIPE["model"]["vocab_size"]
+        controlled_logits = torch.full((1, 10, vocab_size), -1e9)
+        controlled_logits[0, -1, ovl.OFFSET:ovl.OFFSET + 10] = 0.0
+
+        with mock.patch("builtins.input", side_effect=["Hello", "World", "/exit"]), \
+             mock.patch.object(ovl.TinyGPT, "forward", return_value=controlled_logits), \
+             mock.patch("torch.multinomial", wraps=torch.multinomial) as mock_multinomial, \
+             mock.patch.object(Tokenizer, "decode", side_effect=["first", "second"]):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                ovl.cmd_chat(a)
+        self.assertEqual(mock_multinomial.call_count, 2)
+        g0 = mock_multinomial.call_args_list[0].kwargs["generator"]
+        g1 = mock_multinomial.call_args_list[1].kwargs["generator"]
+        self.assertIs(g0, g1)
+        expected = torch.Generator(device="cpu").manual_seed(42)
+        torch.multinomial(torch.softmax(controlled_logits[0, -1] / 0.8, -1), 1, generator=expected)
+        torch.multinomial(torch.softmax(controlled_logits[0, -1] / 0.8, -1), 1, generator=expected)
+        self.assertTrue(torch.equal(g1.get_state(), expected.get_state()))
+
+    def test_missing_prompt_requires_interactive_flag(self):
+        a = argparse.Namespace(
+            run=str(self.run), tokenizer=str(self.tok_path), prompt=None,
+            model="conversation", tokens=1, temperature=0.0, seed=0,
+        )
+        with self.assertRaisesRegex(SystemExit, "prompt is required unless --interactive is set"):
+            ovl.cmd_chat(a)
+
 
 class ChatTokenCompatibilityTests(unittest.TestCase):
     def setUp(self):
@@ -243,6 +317,31 @@ class ChatTokenCompatibilityTests(unittest.TestCase):
         self.tok = Tokenizer(models.BPE(vocab={"a": 0}, merges=[]))
         with self.assertRaisesRegex(SystemExit, r"generated model token ID 6.*tokenizer ID 1"):
             self.chat()
+
+    def test_interactive_second_turn_rejects_unknown_generated_token(self):
+        Tokenizer(models.BPE(vocab={"a": 0}, merges=[])).save(str(self.tok_path))
+        model = ovl.TinyGPT(**self.cfg)
+        with torch.no_grad():
+            for p in model.parameters():
+                p.zero_()
+            model.transformer["ln_f"].weight[2] = 10.0
+            model.transformer["ln_f"].bias[0] = 1.0
+            model.transformer["wpe"].weight[2, 2] = 10.0
+            model.transformer["wpe"].weight[2, 3] = -10.0
+            model.transformer["wte"].weight[ovl.OFFSET, 0] = 1.0
+            model.transformer["wte"].weight[ovl.OFFSET + 1, 2] = 1.0
+        model.lm_head.weight = model.transformer["wte"].weight
+        torch.save(model.state_dict(), self.run / "base-model.pt")
+        a = argparse.Namespace(
+            run=str(self.run), tokenizer=str(self.tok_path), prompt=None,
+            interactive=True, model="base", tokens=1, temperature=0.0, seed=0,
+        )
+        buf = io.StringIO()
+        with mock.patch("builtins.input", side_effect=["a", "a a", "/exit"]), \
+             contextlib.redirect_stdout(buf):
+            with self.assertRaisesRegex(SystemExit, r"generated model token ID 6.*tokenizer ID 1"):
+                ovl.cmd_chat(a)
+        self.assertEqual(buf.getvalue().splitlines(), ["a"])
 
     def test_out_of_range_encoded_input_exits(self):
         self.tok = Tokenizer(models.BPE(vocab={"a": 0, "b": 1, "c": 2}, merges=[]))

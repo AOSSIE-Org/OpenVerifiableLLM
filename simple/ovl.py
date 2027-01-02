@@ -1174,8 +1174,39 @@ def _chat_config(run_dir):
     return model_cfg, context
 
 
+def _chat_reply(model, tok, tok_path, prompt, model_kind, context, tokens, temperature, generator):
+    """Generate a single independent reply for `prompt` without carrying prior turn history.
+
+    Callers in `--interactive` mode pass the same `generator` across turns, so `--seed`
+    reproduces the one-shot output on the first turn while advancing the generator for later turns.
+    """
+    ids = [i + OFFSET for i in tok.encode(prompt, add_special_tokens=False).ids]
+    vocab_size = model.transformer["wte"].num_embeddings
+    for token in ids:
+        if not 0 <= token < vocab_size:
+            sys.exit(f"tokenizer {tok_path}: input model token ID {token} is outside embedding vocabulary of size {vocab_size}")
+    ids = ([BOS, USER] + ids + [EOS, ASSISTANT]) if model_kind == "conversation" else ([BOS] + ids)
+    out = []
+    for _ in range(tokens):
+        x = torch.tensor([ids[-context:]], device=DEV)
+        logits = model(x)[0, -1].float()
+        if temperature == 0:
+            nxt = int(logits.argmax())
+        else:
+            nxt = int(torch.multinomial(torch.softmax(logits / temperature, -1), 1, generator=generator))
+        if nxt == EOS:
+            break
+        if nxt >= OFFSET and tok.id_to_token(nxt - OFFSET) is None:
+            sys.exit(f"generated model token ID {nxt} has no corresponding tokenizer ID {nxt - OFFSET} in {tok_path}")
+        ids.append(nxt)
+        out.append(nxt)
+    return tok.decode([i - OFFSET for i in out if i >= OFFSET])
+
+
 @torch.no_grad()
 def cmd_chat(a):
+    interactive = getattr(a, "interactive", False)
+    prompt = getattr(a, "prompt", None)
     if not math.isfinite(a.temperature) or a.temperature < 0:
         sys.exit("--temperature must be non-negative and finite")
     if a.tokens <= 0:
@@ -1222,28 +1253,25 @@ def cmd_chat(a):
 
     model.lm_head.weight = model.transformer["wte"].weight
     model.eval()
-    ids = [i + OFFSET for i in tok.encode(a.prompt, add_special_tokens=False).ids]
-    vocab_size = model.transformer["wte"].num_embeddings
-    for token in ids:
-        if not 0 <= token < vocab_size:
-            sys.exit(f"tokenizer {tok_path}: input model token ID {token} is outside embedding vocabulary of size {vocab_size}")
-    ids = ([BOS,USER] + ids + [EOS, ASSISTANT]) if a.model == "conversation" else ([BOS] + ids)
     g = torch.Generator(device=DEV).manual_seed(a.seed)
-    out = []
-    for _ in range(a.tokens):
-        x = torch.tensor([ids[-context:]], device=DEV)
-        logits = model(x)[0, -1].float()
-        if a.temperature == 0:
-            nxt = int(logits.argmax())
-        else:
-            nxt = int(torch.multinomial(torch.softmax(logits / a.temperature, -1), 1, generator=g))
-        if nxt == EOS:
+    if not interactive:
+        if prompt is None:
+            sys.exit("prompt is required unless --interactive is set")
+        print(_chat_reply(model, tok, tok_path, prompt, a.model, context, a.tokens, a.temperature, g))
+        return
+    if prompt is not None:
+        print(_chat_reply(model, tok, tok_path, prompt, a.model, context, a.tokens, a.temperature, g), flush=True)
+    while True:
+        try:
+            line = input("> ")
+        except (EOFError, KeyboardInterrupt):
+            print()
             break
-        if nxt >= OFFSET and tok.id_to_token(nxt - OFFSET) is None:
-            sys.exit(f"generated model token ID {nxt} has no corresponding tokenizer ID {nxt - OFFSET} in {tok_path}")
-        ids.append(nxt)
-        out.append(nxt)
-    print(tok.decode([i - OFFSET for i in out if i >= OFFSET]))
+        if line.strip() in ("/exit", "/quit"):
+            break
+        if not line.strip():
+            continue
+        print(_chat_reply(model, tok, tok_path, line, a.model, context, a.tokens, a.temperature, g), flush=True)
 
 
 def main():
@@ -1277,7 +1305,9 @@ def main():
     c = s.add_parser("chat", help="generate a completion from a released model")
     c.add_argument("--run", required=True, help="run directory with recipe.json and the *-model.pt files")
     c.add_argument("--tokenizer", required=True, help="tokenizer JSON file (tokenizer.json)")
-    c.add_argument("prompt", help="prompt text to continue")
+    c.add_argument("prompt", nargs="?", help="prompt text to continue (optional with --interactive)")
+    c.add_argument("-i", "--interactive", action="store_true",
+                   help="keep reading prompts from stdin until EOF or /exit")
     c.add_argument("--model", default="conversation", choices=["base", "conversation"],
                    help="model to load (default: conversation)")
     c.add_argument("--tokens", type=int, default=200, help="maximum new tokens to generate (default: 200)")
@@ -1285,6 +1315,8 @@ def main():
                    help="sampling temperature; 0 means greedy (default: 0.8)")
     c.add_argument("--seed", type=int, default=0, help="random seed for sampling (default: 0)")
     a = p.parse_args()
+    if a.cmd == "chat" and not a.interactive and a.prompt is None:
+        p.error("prompt is required unless --interactive is set")
     if a.cmd == "verify" and a.random is not None:
         if a.random < 0:
             sys.exit("--random must not be negative")

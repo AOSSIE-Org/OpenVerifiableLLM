@@ -32,6 +32,11 @@ On a CPU, set `OVL_DEVICE=cpu`.
 `chat` rejects encoded input IDs outside the model's embedding vocabulary and generated text
 IDs absent from the supplied tokenizer. Unused embedding entries are allowed; these checks do
 not establish that the supplied tokenizer is the one used for training.
+With `--interactive` (`-i`), `chat` loads the model once and evaluates each prompt independently
+without carrying conversation history across turns (so later turns cannot change the meaning of
+earlier prompts). A single random generator seeded by `--seed` is reused and advances across turns,
+so the first turn with a fixed seed reproduces the one-shot output for that prompt while later turns
+continue the generator stream.
 `run_full.sh` determines training completion from the last validated entry in `chain.jsonl`.
 An incomplete record resumes from its last committed checkpoint even if `conversation-model.pt`
 was already installed. A missing or empty record starts training normally; an invalid record
