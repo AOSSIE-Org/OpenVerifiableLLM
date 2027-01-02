@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 4,
+  "schemaVersion": 5,
   "dataset": "AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence",
   "revision": "96dc282a",
   "revisionFull": "96dc282a9803616c6b30bb31bfc3a0b91a7191e6",
@@ -22,7 +22,8 @@
   },
   "release": {
     "tag": "v1.1.0",
-    "publishedAt": "2026-10-31T16:21:50Z"
+    "publishedAt": "2026-10-31T16:21:50Z",
+    "ggufAsset": "ovl-23m-chat.gguf"
   },
   "preparation": {
     "articles": 7232582,

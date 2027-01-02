@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { EvidenceData } from './data/contracts';
 import { type Facts, summarize } from './data/facts';
-import { validateEvidence, SnapshotError } from './data/validate';
+import { agreesWithEarlierSnapshot, validateEvidence, OlderSnapshotError, SCHEMA_VERSION, SnapshotError } from './data/validate';
 import { ErrorBoundary, SnapshotProblem } from './components/ErrorBoundary';
 import { Header } from './components/Header';
 import { Contents } from './components/Contents';
@@ -30,7 +30,8 @@ export const App: React.FC<AppProps> = ({ initialData }) => {
     async function loadEvidence() {
       let res: Response;
       try {
-        res = await fetch('data/evidence.json');
+        // Versioned by schema, so a response cached before a release upgrade isn't reused.
+        res = await fetch(`data/evidence.json?schema=${SCHEMA_VERSION}`);
         if (!res.ok) {
           throw new SnapshotError(`Failed to load evidence.json: HTTP ${res.status}`);
         }
@@ -62,8 +63,16 @@ export const App: React.FC<AppProps> = ({ initialData }) => {
           setLoaded({ evidence, facts });
         }
       } catch (err) {
+        // An earlier snapshot (a stale cache) that says exactly what the prerendered one says,
+        // apart from its schema version and release.ggufAsset, changes nothing: keep the page.
+        // One that disagrees, or anything malformed, replaces the page with the error.
+        let message = err instanceof Error ? err.message : String(err);
+        if (err instanceof OlderSnapshotError && initialData) {
+          if (agreesWithEarlierSnapshot(err.snapshot, initialData.evidence)) return;
+          message = `The evidence snapshot fetched for this page (schema ${err.version}) disagrees with the one it was built with. Reload to fetch the current snapshot.`;
+        }
         if (active) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(message);
         }
       }
     }
@@ -113,7 +122,7 @@ export const App: React.FC<AppProps> = ({ initialData }) => {
           exclusion={evidence.exclusion}
         />
         <CheckLadder facts={facts} />
-        <Downloads facts={facts} releaseHashes={evidence.releaseHashes} />
+        <Downloads facts={facts} releaseHashes={evidence.releaseHashes} evidence={evidence} />
         <Faq facts={facts} />
       </main>
 

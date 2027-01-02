@@ -936,6 +936,61 @@ table.sr-only {
   margin: 6px 0 0;
 }
 
+/* Check your download */
+.dl-check {
+  margin-top: 28px;
+}
+
+.dropzone {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 18px;
+  border: 1px dashed var(--rule-strong);
+  background: var(--sheet);
+}
+
+.dropzone.over {
+  border-style: solid;
+  border-color: var(--ink);
+}
+
+.dl-results {
+  list-style: none;
+  margin-top: 12px;
+  border-top: 1px solid var(--rule);
+}
+
+.dl-results > li {
+  padding-block: 10px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.dl-results ul {
+  margin: 6px 0 0 18px;
+  font-size: var(--fs-sm);
+}
+
+/* The hints sit under the verdict, labelled, so they read as an explanation and not a second verdict */
+.dl-diagnostics {
+  margin-top: 6px;
+}
+
+.dl-compared {
+  margin-top: 10px;
+}
+
+/* A tick or a cross as well as colour */
+.dl-same {
+  color: var(--match);
+}
+
+.dl-differs {
+  color: var(--miss);
+}
+
 /* FAQ: plain, ruled */
 .qa {
   display: grid;

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { EvidenceData } from '../src/data/contracts';
 import { sha256Hex } from '../src/data/sha256';
-import { validateEvidence, SnapshotError } from '../src/data/validate';
+import { validateEvidence, OlderSnapshotError, SnapshotError } from '../src/data/validate';
 import { loadEvidence, withMismatch, withoutChecks } from './evidence-cases';
 
 // Corrupts a copy of the real snapshot. Fields are loose here because the whole point
@@ -171,7 +171,9 @@ describe('Evidence Validator', () => {
     });
 
     it('rejects an unexpected schema, so an old snapshot cannot be misread', () => {
-      rejects(e => { e.schemaVersion = 3; }, /Unsupported schemaVersion 3, expected 4/);
+      rejects(e => { e.schemaVersion = 3; }, /Unsupported schemaVersion 3, expected 5/);
+      rejects(e => { e.schemaVersion = 6; }, /schema 6, newer than this page \(schema 5\)\. Reload/);
+      rejects(e => { e.schemaVersion = '5'; }, /Unsupported schemaVersion 5, expected 5/);
       rejects(e => { delete e.schemaVersion; }, /Unsupported schemaVersion/);
     });
 
@@ -337,6 +339,10 @@ describe('Evidence Validator', () => {
       rejects(e => { e.sourceHashes['release/simple-run/chain.jsonl'] = 'corrupted_hash_not_64_hex'; }, /Invalid or corrupted SHA-256 hash/);
     });
 
+    it('fails if the raw anchor hash is absent', () => {
+      rejects(e => { delete e.sourceHashes['release/simple-run/anchor.json']; }, /sourceHashes has no hash for release\/simple-run\/anchor.json/);
+    });
+
     it('fails if the fetched chain is not the one release-hashes.txt lists', () => {
       rejects(e => { e.releaseHashes['chain.jsonl'] = 'a'.repeat(64); }, /chain\.jsonl does not match its hash in release-hashes\.txt/);
     });
@@ -358,6 +364,39 @@ describe('Evidence Validator', () => {
 
     it('fails if a file the page offers has no hash', () => {
       rejects(e => { delete e.releaseHashes['ovl-23m-chat.gguf']; }, /no hash for ovl-23m-chat\.gguf/);
+    });
+
+    it('recognises a well-formed schema 4 snapshot without release.ggufAsset as older, not broken', () => {
+      const older = corrupt(e => { e.schemaVersion = 4; delete e.release.ggufAsset; });
+      expect(() => validateEvidence(older)).toThrow(OlderSnapshotError);
+    });
+
+    it('keeps the schema 4 requirement of a hash for ovl-23m-chat.gguf', () => {
+      rejects(e => { e.schemaVersion = 4; delete e.release.ggufAsset; delete e.releaseHashes['ovl-23m-chat.gguf']; },
+        /no hash for ovl-23m-chat\.gguf/);
+    });
+
+    it('still rejects a malformed schema 4 snapshot as malformed', () => {
+      const broken = corrupt(e => { e.schemaVersion = 4; delete e.release.ggufAsset; e.anchor.chain_entries = 12; });
+      expect(() => validateEvidence(broken)).toThrow(/Anchor records 12 chain entries/);
+      expect(() => validateEvidence(broken)).not.toThrow(OlderSnapshotError);
+    });
+
+    it('fails if the GGUF asset name is not one distinct .gguf filename', () => {
+      // Swapped with another download: nonempty and hashed, but the link would serve the wrong file
+      rejects(e => { e.release.ggufAsset = 'Modelfile'; }, /release\.ggufAsset must be a single \.gguf filename/);
+      rejects(e => { e.release.ggufAsset = 'conversation-model.pt'; }, /release\.ggufAsset must be a single \.gguf filename/);
+      rejects(e => { e.release.ggufAsset = '../ovl-23m-chat.gguf'; }, /release\.ggufAsset must be a single \.gguf filename/);
+      rejects(e => { e.release.ggufAsset = 'ovl 23m.gguf'; }, /release\.ggufAsset must be a single \.gguf filename/);
+    });
+
+    it('accepts a renamed GGUF asset that has its own hash', () => {
+      const renamed = corrupt(e => {
+        e.releaseHashes['ovl-23m-chat-F32.gguf'] = e.releaseHashes[e.release.ggufAsset];
+        delete e.releaseHashes[e.release.ggufAsset];
+        e.release.ggufAsset = 'ovl-23m-chat-F32.gguf';
+      });
+      expect(validateEvidence(renamed).release.ggufAsset).toBe('ovl-23m-chat-F32.gguf');
     });
 
     it('fails if the anchor does not match the chain it stamped', () => {

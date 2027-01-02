@@ -19,7 +19,10 @@ const DATASET = 'AOSSIE/openverifiable-enwiki-20260901-20260918-r1-evidence';
 const REVISION = '96dc282a';
 const REPOSITORY = 'AOSSIE-Org/OpenVerifiableLLM';
 const RELEASE_TAG = 'v1.1.0';
-const RELEASE_ASSETS = ['ovl-23m-chat.gguf', 'Modelfile'];
+// The GGUF asset's name is version-specific (the model repo uses ovl-23m-chat-F32.gguf);
+// pin it here once and carry it through to the evidence so the UI never hardcodes it.
+const GGUF_ASSET = 'ovl-23m-chat.gguf';
+const RELEASE_ASSETS = [GGUF_ASSET, 'Modelfile'];
 const PREPARED_ID = '8de1d60065b1e8e084c31c202e47367f28c8b89f11b4e895873f775bc0f7ba68';
 const AUTHORITIES = { digicert: 'DigiCert', freetsa: 'FreeTSA' };
 
@@ -245,7 +248,7 @@ export async function buildEvidenceData() {
   };
 
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     dataset: DATASET,
     revision: REVISION,
     revisionFull: revisionInfo.sha,
@@ -253,7 +256,7 @@ export async function buildEvidenceData() {
       ...Object.fromEntries(Object.entries(fetched).map(([path, f]) => [path, f.sha256])),
       [`github:${RELEASE_TAG}/docs/how-it-works.md`]: sha256(docs),
     },
-    release: { tag: RELEASE_TAG, publishedAt: release.published_at },
+    release: { tag: RELEASE_TAG, publishedAt: release.published_at, ggufAsset: GGUF_ASSET },
     preparation,
     trainingEvents,
     chain,

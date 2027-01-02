@@ -97,7 +97,7 @@ test.describe('OpenVerifiableLLM Site', () => {
 
   test('a stored dark theme applies before the evidence loads, and on the error page', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('ovl-theme', 'dark'));
-    await page.route('**/data/evidence.json', route => route.fulfill({ json: {} }));
+    await page.route('**/data/evidence.json*', route => route.fulfill({ json: {} }));
     await page.goto('/');
     await expect(page.getByRole('alert')).toBeVisible();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
@@ -127,7 +127,7 @@ test.describe('OpenVerifiableLLM Site', () => {
     { name: 'training-pod-only matches', evidence: withTrainingPodOnly, summary: 'Project: 8 / 37 matched (29 not checked)', hardware: 'RTX 5090' },
   ]) {
     test(`describes matching hardware accurately with ${name}`, async ({ page }) => {
-      await page.route('**/data/evidence.json', route => route.fulfill({ json: evidence() }));
+      await page.route('**/data/evidence.json*', route => route.fulfill({ json: evidence() }));
       await page.goto('/');
       await expect(page.locator('#overview')).toContainText(summary);
       await expect(page.locator('#overview .sub')).toContainText(`Matching project checks used ${hardware}.`);
@@ -138,7 +138,7 @@ test.describe('OpenVerifiableLLM Site', () => {
   }
 
   test('a mismatch shows on the page and removes the all-matched claims', async ({ page }) => {
-    await page.route('**/data/evidence.json', route => route.fulfill({ json: withMismatch(5) }));
+    await page.route('**/data/evidence.json*', route => route.fulfill({ json: withMismatch(5) }));
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/');
     await expect(page.locator('.figures').first()).toContainText('36 / 37');
@@ -153,7 +153,7 @@ test.describe('OpenVerifiableLLM Site', () => {
   });
 
   test('a missing check shows as not checked, never as a pass', async ({ page }) => {
-    await page.route('**/data/evidence.json', route => route.fulfill({ json: withoutChecks(25) }));
+    await page.route('**/data/evidence.json*', route => route.fulfill({ json: withoutChecks(25) }));
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/');
     await expect(page.getByText(/Project: 36 \/ 37 matched \(1 not checked\)/)).toBeVisible();
@@ -186,7 +186,7 @@ test.describe('OpenVerifiableLLM Site', () => {
     test(`refuses to show evidence with ${name}`, async ({ page }) => {
       const bad = loadEvidence();
       change(bad);
-      await page.route('**/data/evidence.json', route => route.fulfill({ json: bad }));
+      await page.route('**/data/evidence.json*', route => route.fulfill({ json: bad }));
       await page.goto('/');
       await expect(page.getByRole('alert')).toContainText(message);
       await expect(page.getByRole('heading', { level: 1 })).toHaveText('Snapshot unavailable or invalid');
@@ -217,6 +217,16 @@ test.describe('OpenVerifiableLLM Site', () => {
 
     await page.keyboard.press('Enter');
     await expect(page.locator('#main')).toBeFocused();
+  });
+
+  test('checks a downloaded chain.jsonl in the page', async ({ page }) => {
+    await page.goto('/');
+    const chain = `${loadEvidence().chain.map(entry => entry.record).join('\n')}\n`;
+    const input = page.locator('#downloads input[type=file]');
+    await input.setInputFiles({ name: 'chain.jsonl', mimeType: 'text/plain', buffer: Buffer.from(chain) });
+    await expect(page.locator('#downloads').getByText(/Same as the release/)).toBeVisible();
+    await input.setInputFiles({ name: 'chain.jsonl', mimeType: 'text/plain', buffer: Buffer.from(chain.replace('"kind"', '"kinds"')) });
+    await expect(page.locator('#downloads').getByText(/Differs from the release/)).toBeVisible();
   });
 
   test('every control can be reached by keyboard and shows a focus ring', async ({ page }) => {
@@ -262,7 +272,7 @@ test.describe('OpenVerifiableLLM Site', () => {
   });
 
   test('keeps the prerendered report when evidence.json cannot be fetched', async ({ page }) => {
-    await page.route('**/data/evidence.json', route =>
+    await page.route('**/data/evidence.json*', route =>
       route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Internal Server Error' }) }),
     );
     await page.goto('/');
@@ -272,8 +282,41 @@ test.describe('OpenVerifiableLLM Site', () => {
     await expect(page.getByRole('alert')).toHaveCount(0);
   });
 
+  // evidence.json as the previous release served it, as a browser cache could still return it
+  const previousRelease = (evidence: Record<string, any> = loadEvidence()) => {
+    const older = structuredClone(evidence);
+    older.schemaVersion = 4;
+    delete older.release.ggufAsset;
+    return older;
+  };
+
+  test('keeps the prerendered report when a cached earlier snapshot agrees with it', async ({ page }) => {
+    const requested: string[] = [];
+    await page.route('**/data/evidence.json*', route => {
+      requested.push(new URL(route.request().url()).search);
+      return route.fulfill({ json: previousRelease() });
+    });
+    await page.goto('/');
+    await expect(page.getByText('Project: 37 / 37 matched')).toBeVisible();
+    await expect.poll(() => requested).toEqual(['?schema=5']);
+    await page.waitForTimeout(500);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  });
+
+  for (const { name, body } of [
+    { name: 'reports a mismatch', body: () => previousRelease(withMismatch(5)) },
+    { name: 'lacks the GGUF hash', body: () => { const e = previousRelease(); delete e.releaseHashes['ovl-23m-chat.gguf']; return e; } },
+  ]) {
+    test(`shows an error when a cached earlier snapshot ${name}`, async ({ page }) => {
+      await page.route('**/data/evidence.json*', route => route.fulfill({ json: body() }));
+      await page.goto('/');
+      await expect(page.getByRole('heading', { level: 1, name: 'Snapshot unavailable or invalid' })).toBeVisible();
+      await expect(page.getByText('Project: 37 / 37 matched')).toHaveCount(0);
+    });
+  }
+
   test('replaces the page with the error when the fetched evidence is invalid', async ({ page }) => {
-    await page.route('**/data/evidence.json', route => route.fulfill({ json: { error: 'not evidence' } }));
+    await page.route('**/data/evidence.json*', route => route.fulfill({ json: { error: 'not evidence' } }));
     await page.goto('/');
     await expect(page.getByRole('alert')).toBeVisible();
     await expect(page.getByRole('heading', { level: 1, name: 'Snapshot unavailable or invalid' })).toBeVisible();
