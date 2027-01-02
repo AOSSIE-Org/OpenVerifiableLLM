@@ -145,9 +145,24 @@ without some data. The release folder for this is `unlearning-3i-atlas`.
 
 This proves that the fork never trained on the article. It is exact retraining without a range
 that training hadn't reached. It is not unlearning in the research sense: it doesn't remove
-something a model already learned. Exclusion is by document: other articles that mention 3I/ATLAS
-stayed in, and how much of its content they carry hasn't been measured. The 50 controls were matched
-for length, not rarity. Both are on the [roadmap](roadmap.md).
+something a model already learned. Exclusion in `unlearning-3i-atlas` is by document, so other
+articles that mention "3I/ATLAS" stayed in, and the 50 controls above were matched for length, not
+rarity.
+
+**Secondary mentions.** The [analysis tool](../simple/README.md#near-duplicate-leakage-near_duplicatespy)
+searches the remaining articles for specified token sequences. It compares the change in
+next-token loss (fork minus original) on those mentions with the change on control mentions.
+Each matching window contributes one mean over its scored mention tokens. The 95% bootstrap
+interval resamples whole articles, keeping all windows from each draw together. Articles that
+mention both groups stay paired. The controls were chosen by hand without matching rarity.
+
+Comparing `simple-run` with `unlearning-3i-atlas` using the linked command (seed 1234),
+we found 43 target windows in 30 articles and 59 control windows in 40 articles.
+Thirteen articles contained both. Mean loss rose by 0.0787 for targets and 0.0681 for
+controls. The difference was 0.0106 (95% interval [−0.0148, 0.0310], one-sided
+permutation p = 0.143). The interval includes zero, so the data do not show a selective
+effect. Only one target window started at or after the fork cursor. We did not check
+missed mentions by hand. This comparison cannot establish topic removal.
 
 ## What "verified" means
 
