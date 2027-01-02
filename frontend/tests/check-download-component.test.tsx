@@ -86,6 +86,16 @@ describe('CheckDownload component', () => {
     expect(compared).toHaveTextContent('has not independently verified a timestamp or replayed training');
   });
 
+  it('keeps naming the snapshot the results were compared with when the evidence changes', async () => {
+    const { rerender } = render(<CheckDownload evidence={evidence} />);
+    await userEvent.upload(screen.getByLabelText('Choose files', { selector: 'input' }), new File([chainText], 'chain.jsonl'));
+    await screen.findByText(/Same as the release/);
+    rerender(<CheckDownload evidence={{ ...evidence, revision: 'newer-snapshot' }} />);
+    const compared = screen.getByText(/compared these local files with evidence snapshot/);
+    expect(compared).toHaveTextContent(evidence.revision);
+    expect(compared).not.toHaveTextContent('newer-snapshot');
+  });
+
   it('names no snapshot before any file is checked', () => {
     render(<CheckDownload evidence={evidence} />);
     expect(screen.queryByText(/compared these local files/)).not.toBeInTheDocument();

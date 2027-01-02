@@ -17,13 +17,17 @@ export const CheckDownload: React.FC<CheckDownloadProps> = ({ evidence }) => {
   const text = copy.downloads.check;
   const input = useRef<HTMLInputElement>(null);
   const latest = useRef(0);
-  const [outcomes, setOutcomes] = useState<Outcome[]>([]);
+  // The results and the snapshot they were compared with are stored together, so a later
+  // evidence update can't relabel old results with a revision they weren't checked against.
+  const [checked, setChecked] = useState<{ outcomes: Outcome[]; revision: string }>({ outcomes: [], revision: '' });
+  const outcomes = checked.outcomes;
   const [busy, setBusy] = useState(false);
   const [over, setOver] = useState(false);
 
   async function check(files: FileList | null) {
     if (!files || files.length === 0) return;
     const invocation = ++latest.current;
+    const snapshot = evidence;
     setBusy(true);
     const results: Outcome[] = [];
     try {
@@ -45,7 +49,7 @@ export const CheckDownload: React.FC<CheckDownloadProps> = ({ evidence }) => {
           const which = identifyFile(file.name, bytes);
           results.push(
             which
-              ? { kind: 'checked', check: checkFile(evidence, which, bytes, file.name) }
+              ? { kind: 'checked', check: checkFile(snapshot, which, bytes, file.name) }
               : { kind: 'skipped', name: file.name, reason: text.unknown },
           );
         } catch {
@@ -54,7 +58,7 @@ export const CheckDownload: React.FC<CheckDownloadProps> = ({ evidence }) => {
       }
     } finally {
       if (invocation === latest.current) {
-        setOutcomes(results);
+        setChecked({ outcomes: results, revision: snapshot.revision });
         setBusy(false);
       }
     }
@@ -142,7 +146,7 @@ export const CheckDownload: React.FC<CheckDownloadProps> = ({ evidence }) => {
         )}
         {!busy && outcomes.some(outcome => outcome.kind === 'checked') && (
           <p className="source dl-compared">
-            {text.comparedWith} <code>{evidence.revision}</code>. {text.notVerified}
+            {text.comparedWith} <code>{checked.revision}</code>. {text.notVerified}
           </p>
         )}
       </div>
