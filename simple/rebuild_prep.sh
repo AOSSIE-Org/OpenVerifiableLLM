@@ -4,6 +4,11 @@
 # from the dump). CPU only, ~100 GB disk. Run from a checkout of this repository:
 #   bash simple/rebuild_prep.sh
 set -euo pipefail
+OS=$(uname -s)
+if [ "$OS" != "Linux" ]; then
+  echo "simple/rebuild_prep.sh requires Linux (detected: $OS); run it on Linux or under WSL." >&2
+  exit 1
+fi
 cd "$(dirname "$0")/.."
 WORK=${WORK:-/workspace}
 PREP_REV=3f882ad9d57a0eeacb7c5db288af4242f8de5779   # all 14 pinned preparation files match here
