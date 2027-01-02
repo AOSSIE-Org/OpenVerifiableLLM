@@ -555,6 +555,48 @@ class TrainResumeTests(unittest.TestCase):
             self.resume(self.data)
         self.assertTrue(self.loaded)
 
+    def test_resume_separates_appended_entry_when_trailing_newline_is_missing(self):
+        chain_file = self.run / "chain.jsonl"
+        body = chain_file.read_bytes().rstrip(b"\r\n")
+
+        def invoke_progress_boundary(_data, _model, o, on_boundary, *_rest):
+            on_boundary("progress", ovl.initial_control(), o)
+
+        fake_model = mock.Mock()
+        fake_model.state_dict.return_value = {}
+        fake_opt = mock.Mock()
+        fake_opt.state_dict.return_value = {}
+        args = argparse.Namespace(data=str(self.data), out=str(self.run))
+
+        for linesep in ("\n", "\r\n"):
+            newline = linesep.encode("utf-8")
+            for terminator in (b"", b"\n", b"\r\n", b"\r"):
+                with self.subTest(linesep=linesep, terminator=terminator):
+                    prefix = body + terminator
+                    chain_file.write_bytes(prefix)
+                    with mock.patch.object(ovl.os, "linesep", linesep), \
+                         mock.patch.object(ovl, "fresh", return_value=(fake_model, fake_opt)), \
+                         mock.patch.object(ovl, "load_checkpoint", return_value=fake_opt), \
+                         mock.patch.object(ovl, "state_digest", return_value="2" * 64), \
+                         mock.patch.object(ovl, "model_digest", return_value="3" * 64), \
+                         mock.patch.object(ovl, "_atomic_torch_save"), \
+                         mock.patch.object(ovl, "run_phases", side_effect=invoke_progress_boundary):
+                        ovl._run_train(args, self.run)
+                    raw = chain_file.read_bytes()
+                    appended = raw[len(prefix):]
+                    self.assertTrue(raw.startswith(prefix))
+                    self.assertTrue(raw.endswith(newline))
+                    if terminator == b"\r":
+                        self.assertTrue(appended.startswith(b"\n{"))
+                    elif terminator == b"":
+                        self.assertTrue(appended.startswith(newline + b"{"))
+                    else:
+                        self.assertTrue(appended.startswith(b"{"))
+                    self.assertEqual(len(raw.splitlines()), 3)
+                    entries = ovl.read_chain(self.run)
+                    self.assertEqual(len(entries), 3)
+                    self.assertEqual(entries[2]["index"], 2)
+
 
 class NextTargetAndExclusionTests(unittest.TestCase):
     def test_excluded_sorts_and_filters_by_phase(self):
