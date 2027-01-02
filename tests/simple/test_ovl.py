@@ -811,9 +811,13 @@ class ForkBoundaryTests(unittest.TestCase):
             run=str(self.run), data=str(self.data), weights=None,
             segment=[0], random=None, all=False, anchor=None, no_anchor=True, no_timestamps=False,
         )
-        with self.assertRaisesRegex(SystemExit, "checkpoint 0 control differs from the chain"):
+        with self.assertRaises(SystemExit) as stopped:
             ovl.cmd_verify(vargs)
-        self.assertFalse((self.run / "local-verifications.jsonl").exists())
+        self.assertEqual(stopped.exception.code, 1)
+        report = json.loads((self.run / "local-verifications.jsonl").read_text().splitlines()[-1])
+        self.assertEqual(report["result"], "FAIL")
+        self.assertEqual(report["checks"][-1], {"segment": [0, 1], "match": False,
+                                                "error": "checkpoint 0 control differs from the chain"})
 
         (self.run / "ckpt-00000.pt").write_bytes(ckpt0_bytes)
         shutil.copyfile(self.run / "ckpt-00000.pt", self.run / "ckpt-00001.pt")
@@ -843,8 +847,13 @@ class ForkBoundaryTests(unittest.TestCase):
             run=str(vrun), data=str(self.data), weights=None,
             segment=[0], random=None, all=False, anchor=None, no_anchor=True, no_timestamps=False,
         )
-        with self.assertRaisesRegex(SystemExit, "checkpoint 0 control differs from the chain"):
+        with self.assertRaises(SystemExit) as stopped:
             ovl.cmd_verify(vfork_args)
+        self.assertEqual(stopped.exception.code, 1)
+        report = json.loads((vrun / "local-verifications.jsonl").read_text().splitlines()[-1])
+        self.assertEqual(report["result"], "FAIL")
+        self.assertEqual(report["checks"][-1], {"segment": [0, 1], "match": False,
+                                                "error": "checkpoint 0 control differs from the chain"})
 
 
     def test_fork_preserves_inherited_receipts_and_stamps_new_entry(self):

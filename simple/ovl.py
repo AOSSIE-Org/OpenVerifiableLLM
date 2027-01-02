@@ -491,36 +491,45 @@ def check_recipe_and_data(chain, data):
         sys.exit("prepared data differs from the data the chain trained on (the stream.json hashes in entry 0)")
 
 
+class CheckpointError(SystemExit):
+    """A boundary checkpoint is missing, unreadable or differs from the chain. Ends the command unless caught."""
+
+
+def _load_failure(err, message):
+    """Running out of memory says nothing about the checkpoint, so only other errors count against it."""
+    return (SystemExit if isinstance(err, (MemoryError, torch.OutOfMemoryError)) else CheckpointError)(message)
+
+
 def _verify_checkpoint(ckpt_path, entry, model, map_location=DEV):
     """Load and validate a boundary checkpoint against its chain entry."""
     try:
         ck = torch.load(ckpt_path, map_location=map_location, weights_only=True)
     except Exception as err:
-        sys.exit(f"checkpoint {ckpt_path} could not be loaded: {err}")
+        raise _load_failure(err, f"checkpoint {ckpt_path} could not be loaded: {err}") from err
     if not isinstance(ck, dict) or not {"control", "model", "opt"} <= ck.keys():
-        sys.exit(f"checkpoint {ckpt_path} is malformed")
+        raise CheckpointError(f"checkpoint {ckpt_path} is malformed")
     if ck["control"] != entry["control"]:
-        sys.exit(f"checkpoint {entry['index']} control differs from the chain")
+        raise CheckpointError(f"checkpoint {entry['index']} control differs from the chain")
     if not isinstance(ck["model"], dict) or not all(torch.is_tensor(v) for v in ck["model"].values()):
-        sys.exit(f"checkpoint {ckpt_path} is malformed")
+        raise CheckpointError(f"checkpoint {ckpt_path} is malformed")
     if model_digest(ck["model"]) != entry["model"]:
-        sys.exit(f"checkpoint {entry['index']} weights differ from the chain")
+        raise CheckpointError(f"checkpoint {entry['index']} weights differ from the chain")
     try:
         model.load_state_dict(ck["model"])
         model.lm_head.weight = model.transformer["wte"].weight
     except Exception as err:
-        sys.exit(f"checkpoint {ckpt_path} is malformed: {err}")
+        raise _load_failure(err, f"checkpoint {ckpt_path} is malformed: {err}") from err
     if model_digest(model.state_dict()) != entry["model"]:  # load_state_dict casts, e.g. float64 to float32
-        sys.exit(f"loaded checkpoint {entry['index']} weights differ from the chain")
+        raise CheckpointError(f"loaded checkpoint {entry['index']} weights differ from the chain")
     opt = optimizer(model)
     if not isinstance(ck["opt"], dict):
-        sys.exit(f"checkpoint {ckpt_path} is malformed")
+        raise CheckpointError(f"checkpoint {ckpt_path} is malformed")
     try:
         opt.load_state_dict(ck["opt"])
     except Exception as err:
-        sys.exit(f"checkpoint {ckpt_path} is malformed: {err}")
+        raise _load_failure(err, f"checkpoint {ckpt_path} is malformed: {err}") from err
     if state_digest(model, opt) != entry["state"]:
-        sys.exit(f"checkpoint {entry['index']} state differs from the chain")
+        raise CheckpointError(f"checkpoint {entry['index']} state differs from the chain")
     return ck, opt
 
 
@@ -852,7 +861,7 @@ def first_own_segment(chain):
 def _write_verification_report(run, chain, report):
     with (run / "local-verifications.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(report, sort_keys=True) + "\n")
-    replayed = sum("segment" in c for c in report["checks"])
+    replayed = sum("segment" in c and "error" not in c for c in report["checks"])
     if report["result"] == "PASS" and not replayed:
         print("No training was recomputed. See docs/verify.md to check a segment on an RTX 5090.", flush=True)
     n, first = len(chain) - 1, first_own_segment(chain)
@@ -955,7 +964,13 @@ def cmd_verify(a):
             pool = [k for k in own if k not in segments]
             segments = list(segments) + [pool.pop(secrets.randbelow(len(pool))) for _ in range(min(random_count, len(pool)))]
         for k in sorted(segments):
-            report["checks"].append({"segment": [k, k + 1], "match": verify_segment(a.data, run, chain, k)})
+            check = {"segment": [k, k + 1]}
+            try:
+                check["match"] = verify_segment(a.data, run, chain, k)
+            except CheckpointError as err:  # record it and go on: the other segments can still be checked
+                check.update(match=False, error=str(err))
+                print(f"segment {k}->{k + 1}: FAIL ({err})", flush=True)
+            report["checks"].append(check)
     report["result"] = "PASS" if report["checks"] and all(c.get("match", c.get("initialization")) for c in report["checks"]) else "FAIL"
     _write_verification_report(run, chain, report)
     if report["result"] != "PASS":
