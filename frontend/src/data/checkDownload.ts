@@ -27,8 +27,11 @@ export interface FileCheck {
 // The snapshot's anchor adds the timestamp list; the anchor.json file has no such field.
 const SNAPSHOT_ONLY_ANCHOR_FIELDS = ['timestamps'];
 // GitHub release assets: the snapshot has their digests, release-hashes.txt doesn't list them
-// (RELEASE_ASSETS in scripts/fetch-evidence.mjs).
-const NOT_IN_HASH_LIST = ['ovl-23m-chat.gguf', 'Modelfile'];
+// (RELEASE_ASSETS in scripts/fetch-evidence.mjs). The GGUF's name changes between releases, so it
+// comes from the same snapshot the hashes do (release.ggufAsset), never a fixed string.
+function releaseAssets(evidence: EvidenceData): string[] {
+  return [evidence.release.ggufAsset, 'Modelfile'];
+}
 // More differences than this are counted, not listed
 const MAX_LISTED = 5;
 const HASH_LINE = /^([0-9a-f]{64}) [ *](.+)$/;
@@ -194,7 +197,8 @@ function hashListDiagnostics(evidence: EvidenceData, text: string): string[] {
   });
   if (malformed > MAX_LISTED) diagnostics.push(`${malformed - MAX_LISTED} more malformed lines.`);
   if (duplicates > MAX_LISTED) diagnostics.push(`${duplicates - MAX_LISTED} more duplicate filenames.`);
-  const published = Object.entries(evidence.releaseHashes).filter(([name]) => !NOT_IN_HASH_LIST.includes(name));
+  const assets = releaseAssets(evidence);
+  const published = Object.entries(evidence.releaseHashes).filter(([name]) => !assets.includes(name));
   const changed = published.filter(([name, hash]) => listed.has(name) && listed.get(name) !== hash).map(([name]) => name);
   const missing = published.filter(([name]) => !listed.has(name)).map(([name]) => name);
   const extra = [...listed.keys()].filter(name => !published.some(([known]) => known === name));

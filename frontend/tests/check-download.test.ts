@@ -19,7 +19,7 @@ const sorted = (value: Record<string, unknown>) =>
   );
 const anchorText = `${JSON.stringify(sorted(anchorFields), null, 1)}\n`;
 const hashListText = Object.entries(evidence.releaseHashes)
-  .filter(([name]) => !['ovl-23m-chat.gguf', 'Modelfile'].includes(name))
+  .filter(([name]) => ![evidence.release.ggufAsset, 'Modelfile'].includes(name))
   .sort(([a], [b]) => (a < b ? -1 : 1))
   .map(([name, hash]) => `${hash}  ${name}\n`)
   .join('');
@@ -215,6 +215,19 @@ describe('checkFile on changed files', () => {
       'Missing: recipe.json.',
       'Not in the release: extra.bin.',
     ]);
+  });
+
+  it('takes the GGUF asset name from the snapshot, so a renamed GGUF is not reported missing', () => {
+    const { [evidence.release.ggufAsset]: ggufHash, ...others } = evidence.releaseHashes;
+    const renamed = {
+      ...evidence,
+      release: { ...evidence.release, ggufAsset: 'ovl-23m-chat-F32.gguf' },
+      releaseHashes: { ...others, 'ovl-23m-chat-F32.gguf': ggufHash },
+    };
+    expect(checkFile(renamed, 'release-hashes.txt', encode(hashListText)).match).toBe(true);
+    // Diagnosing a different change names only that change, not the renamed asset
+    const changed = hashListText.replace(evidence.releaseHashes['chain.jsonl'], 'a'.repeat(64));
+    expect(checkFile(renamed, 'release-hashes.txt', encode(changed)).diagnostics).toEqual(['Different hash for chain.jsonl.']);
   });
 
   it('reports a duplicate filename even when the correct hash follows it', () => {
