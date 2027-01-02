@@ -566,11 +566,12 @@ class ForkBoundaryTests(unittest.TestCase):
         ctl1 = {**ctl0, "global_step": 1}
         state = ovl.state_digest(model, opt)
         model_hash = ovl.model_digest(self.model_state)
+        stream_bytes = json.dumps({"targets": 100}).encode()
         self.chain = [
             {"index": 0, "kind": "initial", "control": ctl0, "state": state, "model": model_hash,
              "previous": None, "time": 0,
              "recipe": hashlib.sha256(json.dumps(self.TINY_RECIPE, sort_keys=True).encode()).hexdigest(),
-             "data": {p: hashlib.sha256(b"{}").hexdigest() for p in ("wikipedia", "conversation")}},
+             "data": {p: hashlib.sha256(stream_bytes).hexdigest() for p in ("wikipedia", "conversation")}},
             {"index": 1, "kind": "progress", "control": ctl1, "state": state, "model": model_hash,
              "previous": None, "time": 0},
         ]
@@ -580,7 +581,7 @@ class ForkBoundaryTests(unittest.TestCase):
         self.data = self.root / "data"
         for phase in ("wikipedia", "conversation"):
             (self.data / phase).mkdir(parents=True)
-            (self.data / phase / "stream.json").write_text("{}")
+            (self.data / phase / "stream.json").write_bytes(stream_bytes)
         doc = {"identity": ["wikipedia", "42"], "target_start": 10, "targets": 3}
         index = self.data / "wikipedia" / "documents.jsonl"
         index.write_text(json.dumps(doc) + "\n")
@@ -899,6 +900,8 @@ class ForkExclusionVerificationTests(unittest.TestCase):
         self.run_dir = self.root / "run"
         self.run_dir.mkdir()
         self.data = self.root / "data"
+        (self.data / "wikipedia").mkdir(parents=True)
+        (self.data / "wikipedia" / "stream.json").write_text(json.dumps({"targets": 200}))
         self.model, self.opt = ovl.fresh()
         self.state = ovl.state_digest(self.model, self.opt)
         self.model_hash = ovl.model_digest(self.model.state_dict())
@@ -906,9 +909,9 @@ class ForkExclusionVerificationTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def verify_fork(self, base_ctl, excl):
+    def verify_fork(self, base_ctl, excl, base_kind="initial"):
         e0 = {
-            "index": 0, "kind": "initial", "control": base_ctl,
+            "index": 0, "kind": base_kind, "control": base_ctl,
             "state": self.state, "model": self.model_hash,
             "previous": None, "time": 0,
         }
@@ -933,6 +936,22 @@ class ForkExclusionVerificationTests(unittest.TestCase):
     def test_valid_range_starting_at_cursor_matches(self):
         base_ctl = {**ovl.initial_control(), "cursor": 100}
         self.assertTrue(self.verify_fork(base_ctl, {"wikipedia": [[100, 5]]}))
+        self.assertTrue(self.verify_fork(base_ctl, {"wikipedia": [[100, 5], [105, 5]]}))
+        self.assertTrue(self.verify_fork(base_ctl, {"wikipedia": [[100, 100]]}))
+
+    def test_rejects_base_out_of_bounds_duplicate_or_overlapping_exclusions(self):
+        wiki_ctl = {**ovl.initial_control(), "cursor": 100}
+        base_ctl = {**ovl.initial_control(), "cursor": 200}
+        cases = [
+            ("fork after base", base_ctl, {"wikipedia": [[200, 5]]}, "base"),
+            ("past stream end", wiki_ctl, {"wikipedia": [[999, 5]]}, "progress"),
+            ("straddling stream end", wiki_ctl, {"wikipedia": [[195, 10]]}, "progress"),
+            ("duplicate start", wiki_ctl, {"wikipedia": [[100, 5], [100, 10]]}, "progress"),
+            ("overlapping ranges", wiki_ctl, {"wikipedia": [[100, 10], [105, 10]]}, "progress"),
+        ]
+        for label, ctl, excl, kind in cases:
+            with self.subTest(label=label, excl=excl):
+                self.assertFalse(self.verify_fork(ctl, excl, base_kind=kind))
 
     def test_rejects_empty_wrong_phase_non_positive_or_malformed_exclusions(self):
         wiki_ctl = {**ovl.initial_control(), "cursor": 100}
