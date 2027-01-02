@@ -97,7 +97,7 @@ test.describe('OpenVerifiableLLM Site', () => {
 
   test('a stored dark theme applies before the evidence loads, and on the error page', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('ovl-theme', 'dark'));
-    await page.route('**/data/evidence.json', route => route.fulfill({ json: {} }));
+    await page.route('**/data/evidence.json*', route => route.fulfill({ json: {} }));
     await page.goto('/');
     await expect(page.getByRole('alert')).toBeVisible();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
@@ -127,7 +127,7 @@ test.describe('OpenVerifiableLLM Site', () => {
     { name: 'training-pod-only matches', evidence: withTrainingPodOnly, summary: 'Project: 8 / 37 matched (29 not checked)', hardware: 'RTX 5090' },
   ]) {
     test(`describes matching hardware accurately with ${name}`, async ({ page }) => {
-      await page.route('**/data/evidence.json', route => route.fulfill({ json: evidence() }));
+      await page.route('**/data/evidence.json*', route => route.fulfill({ json: evidence() }));
       await page.goto('/');
       await expect(page.locator('#overview')).toContainText(summary);
       await expect(page.locator('#overview .sub')).toContainText(`Matching project checks used ${hardware}.`);
@@ -138,7 +138,7 @@ test.describe('OpenVerifiableLLM Site', () => {
   }
 
   test('a mismatch shows on the page and removes the all-matched claims', async ({ page }) => {
-    await page.route('**/data/evidence.json', route => route.fulfill({ json: withMismatch(5) }));
+    await page.route('**/data/evidence.json*', route => route.fulfill({ json: withMismatch(5) }));
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/');
     await expect(page.locator('.figures').first()).toContainText('36 / 37');
@@ -153,7 +153,7 @@ test.describe('OpenVerifiableLLM Site', () => {
   });
 
   test('a missing check shows as not checked, never as a pass', async ({ page }) => {
-    await page.route('**/data/evidence.json', route => route.fulfill({ json: withoutChecks(25) }));
+    await page.route('**/data/evidence.json*', route => route.fulfill({ json: withoutChecks(25) }));
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/');
     await expect(page.getByText(/Project: 36 \/ 37 matched \(1 not checked\)/)).toBeVisible();
@@ -186,7 +186,7 @@ test.describe('OpenVerifiableLLM Site', () => {
     test(`refuses to show evidence with ${name}`, async ({ page }) => {
       const bad = loadEvidence();
       change(bad);
-      await page.route('**/data/evidence.json', route => route.fulfill({ json: bad }));
+      await page.route('**/data/evidence.json*', route => route.fulfill({ json: bad }));
       await page.goto('/');
       await expect(page.getByRole('alert')).toContainText(message);
       await expect(page.getByRole('heading', { level: 1 })).toHaveText('Snapshot unavailable or invalid');
@@ -272,7 +272,7 @@ test.describe('OpenVerifiableLLM Site', () => {
   });
 
   test('keeps the prerendered report when evidence.json cannot be fetched', async ({ page }) => {
-    await page.route('**/data/evidence.json', route =>
+    await page.route('**/data/evidence.json*', route =>
       route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Internal Server Error' }) }),
     );
     await page.goto('/');
@@ -283,7 +283,7 @@ test.describe('OpenVerifiableLLM Site', () => {
   });
 
   test('replaces the page with the error when the fetched evidence is invalid', async ({ page }) => {
-    await page.route('**/data/evidence.json', route => route.fulfill({ json: { error: 'not evidence' } }));
+    await page.route('**/data/evidence.json*', route => route.fulfill({ json: { error: 'not evidence' } }));
     await page.goto('/');
     await expect(page.getByRole('alert')).toBeVisible();
     await expect(page.getByRole('heading', { level: 1, name: 'Snapshot unavailable or invalid' })).toBeVisible();

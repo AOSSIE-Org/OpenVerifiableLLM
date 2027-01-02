@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { EvidenceData } from './data/contracts';
 import { type Facts, summarize } from './data/facts';
-import { validateEvidence, SnapshotError } from './data/validate';
+import { validateEvidence, OlderSnapshotError, SCHEMA_VERSION, SnapshotError } from './data/validate';
 import { ErrorBoundary, SnapshotProblem } from './components/ErrorBoundary';
 import { Header } from './components/Header';
 import { Contents } from './components/Contents';
@@ -30,7 +30,8 @@ export const App: React.FC<AppProps> = ({ initialData }) => {
     async function loadEvidence() {
       let res: Response;
       try {
-        res = await fetch('data/evidence.json');
+        // Versioned by schema, so a response cached before a release upgrade isn't reused.
+        res = await fetch(`data/evidence.json?schema=${SCHEMA_VERSION}`);
         if (!res.ok) {
           throw new SnapshotError(`Failed to load evidence.json: HTTP ${res.status}`);
         }
@@ -50,6 +51,10 @@ export const App: React.FC<AppProps> = ({ initialData }) => {
           setLoaded({ evidence, facts });
         }
       } catch (err) {
+        // An earlier, well-formed snapshot (a stale cache) says nothing against the prerendered
+        // one, which passed validation at build time: keep showing it. Anything malformed still
+        // replaces the page with the error.
+        if (err instanceof OlderSnapshotError && initialData) return;
         if (active) {
           setError(err instanceof Error ? err.message : String(err));
         }

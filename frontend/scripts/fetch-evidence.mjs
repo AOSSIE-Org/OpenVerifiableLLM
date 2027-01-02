@@ -248,7 +248,7 @@ export async function buildEvidenceData() {
   };
 
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     dataset: DATASET,
     revision: REVISION,
     revisionFull: revisionInfo.sha,

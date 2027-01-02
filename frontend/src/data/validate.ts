@@ -17,6 +17,15 @@ export class SnapshotError extends Error {
   }
 }
 
+// A well-formed snapshot from before the current schema, such as a cached evidence.json from the
+// previous release. It is not malformed, just older than the page.
+export class OlderSnapshotError extends SnapshotError {
+  constructor(version: number) {
+    super(`The evidence snapshot uses schema ${version}; this page needs schema ${SCHEMA_VERSION}. Reload to fetch the current snapshot.`);
+    this.name = 'OlderSnapshotError';
+  }
+}
+
 function assert(condition: boolean, message: string): asserts condition {
   if (!condition) {
     throw new SnapshotError(message);
@@ -25,7 +34,9 @@ function assert(condition: boolean, message: string): asserts condition {
 
 type Fields = Record<string, unknown>;
 
-const SCHEMA_VERSION = 4;
+// Bumped whenever a field becomes required (5: release.ggufAsset), so an earlier snapshot is
+// recognised as earlier rather than reported as broken.
+export const SCHEMA_VERSION = 5;
 const HEX_64_REGEX = /^[0-9a-f]{64}$/i;
 const CHAIN_KINDS = new Set(['initial', 'progress', 'base', 'transition', 'epoch', 'final']);
 const RUN_ANCHOR = 'release/simple-run/anchor.json';
@@ -202,7 +213,7 @@ function validateVerifications(root: Fields, segmentCount: number, boundaries: n
   );
 }
 
-function validateHashes(root: Fields, chainLength: number): Fields {
+function validateHashes(root: Fields, chainLength: number, version: number): Fields {
   assert(isFields(root.sourceHashes), 'Missing sourceHashes');
   for (const [file, hash] of Object.entries(root.sourceHashes)) {
     assert(isHash(hash), `Invalid or corrupted SHA-256 hash for ${file}: ${hash}`);
@@ -213,12 +224,10 @@ function validateHashes(root: Fields, chainLength: number): Fields {
   for (const [file, hash] of Object.entries(root.releaseHashes)) {
     assert(isHash(hash), `Invalid SHA-256 hash in releaseHashes for ${file}: ${hash}`);
   }
+  // release.ggufAsset itself is checked in validateSnapshot, before this runs
   const release = fields(root.release, 'release');
-  assert(
-    isGgufAsset(release.ggufAsset),
-    `release.ggufAsset must be a single .gguf filename distinct from ${DOWNLOADED_FILES.join(' and ')}: ${JSON.stringify(release.ggufAsset)}`,
-  );
-  for (const file of [release.ggufAsset, ...DOWNLOADED_FILES]) {
+  const offered = version >= 5 ? [release.ggufAsset as string, ...DOWNLOADED_FILES] : DOWNLOADED_FILES;
+  for (const file of offered) {
     assert(isHash(root.releaseHashes[file]), `releaseHashes has no hash for ${file}`);
   }
   // One checkpoint per boundary, and the fetched record is the one the release lists
@@ -335,11 +344,23 @@ function validateExclusion(root: Fields, chain: Fields[]): void {
   );
 }
 
+// The schema before release.ggufAsset became required. A snapshot in it is still checked in full,
+// except for that field, so a malformed one is reported as malformed, not as merely older.
+const PREVIOUS_SCHEMA_VERSION = 4;
+
 export function validateEvidence(data: unknown): EvidenceData {
   assert(isFields(data), 'Evidence data must be a non-null object');
   const root = data;
 
+  if (root.schemaVersion === PREVIOUS_SCHEMA_VERSION) {
+    validateSnapshot(root, PREVIOUS_SCHEMA_VERSION);
+    throw new OlderSnapshotError(PREVIOUS_SCHEMA_VERSION);
+  }
   assert(root.schemaVersion === SCHEMA_VERSION, `Unsupported schemaVersion ${root.schemaVersion}, expected ${SCHEMA_VERSION}`);
+  return validateSnapshot(root, SCHEMA_VERSION);
+}
+
+function validateSnapshot(root: Fields, version: number): EvidenceData {
   assert(
     typeof root.dataset === 'string' && DATASET_ID_REGEX.test(root.dataset) && !/\.\.|--/.test(root.dataset),
     `Invalid dataset identifier, expected owner/name: ${JSON.stringify(root.dataset)}`,
@@ -358,20 +379,22 @@ export function validateEvidence(data: unknown): EvidenceData {
     `Invalid release tag, expected a version like v1.2.3: ${JSON.stringify(release.tag)}`,
   );
   assert(isDate(release.publishedAt), `Invalid release date: ${release.publishedAt}`);
-  assert(
-    isGgufAsset(release.ggufAsset),
-    `release.ggufAsset must be a single .gguf filename distinct from ${DOWNLOADED_FILES.join(' and ')}: ${JSON.stringify(release.ggufAsset)}`,
-  );
+  if (version >= 5) {
+    assert(
+      isGgufAsset(release.ggufAsset),
+      `release.ggufAsset must be a single .gguf filename distinct from ${DOWNLOADED_FILES.join(' and ')}: ${JSON.stringify(release.ggufAsset)}`,
+    );
+  }
 
   const chain = validateChain(root);
   const segmentCount = chain.length - 1;
   validateVerifications(root, segmentCount, chain.length);
-  const source = validateHashes(root, chain.length);
+  const source = validateHashes(root, chain.length, version);
   validateAnchor(root, chain, source);
   validateHardware(root, segmentCount);
   validatePreparation(root, source);
   validateTrainingEvents(root, segmentCount);
   validateExclusion(root, chain);
 
-  return data as unknown as EvidenceData;
+  return root as unknown as EvidenceData;
 }
