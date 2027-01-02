@@ -40,7 +40,6 @@ import json
 import math
 from pathlib import Path
 import queue
-import secrets
 import shutil
 import sys
 import tempfile
@@ -55,6 +54,7 @@ import torch.nn.functional as F
 from data import PAD, BOS, EOS, USER, ASSISTANT, OFFSET, _collate, stream_arrays, configure
 from model import TinyGPT
 import stamp
+import segments
 
 RECIPE = {"batch_size": 32, "boundary_every": 18080, "context": 512, "init": "normal-0.02-tied-v1",
           "seed": 1234, "weight_decay": "0.01", "conversation_epochs": 3,
@@ -736,6 +736,24 @@ def verify_segment(data, run, chain, k):
     return ok
 
 
+def segment_summary(checks):
+    """One line with the segments replayed that train, those without an update and any that are
+    unclassified, each with its result; it says so when no training update was replayed (and
+    none of the segments replayed is unclassified, which may have trained)."""
+    def part(label, cs):
+        return f"{label}{'s' if len(cs) > 1 else ''} " + ", ".join(
+            f"{c['segment'][0]} {'MATCH' if c['match'] else 'MISMATCH'}" for c in cs)
+    segs = [c for c in checks if "segment" in c]
+    training = [c for c in segs if c.get("updates") is True]
+    unclassified = [c for c in segs if c.get("updates") is None]
+    parts = [part("training segment", training)] if training else [] if unclassified else ["0 training updates replayed"]
+    for label, cs in (("no-update segment", [c for c in segs if c.get("updates") is False]),
+                      ("unclassified segment", unclassified)):
+        if cs:
+            parts.append(part(label, cs))
+    return "; ".join(parts)
+
+
 def weights_verdict(chain, hit, ok):
     """Console message for a weights check: a match on a non-released entry is not 'not in the chain'."""
     if ok:
@@ -845,8 +863,13 @@ def check_anchor_timestamps(anchor, data, out=None):
 def first_own_segment(chain):
     """0, or K for a fork made at boundary K: it has entries 0..K of its source run but only the
     checkpoints from K on, so it can replay segments K and later. The chain links fix the fork
-    entry's position; nothing checks its from_entry, so it is not used."""
-    return next((e["index"] - 1 for e in chain[1:] if e.get("kind") == "fork"), 0)
+    entry's position; nothing checks its from_entry, so it is not used. The rule lives in
+    simple/segments.py, shared with verify_segment.sh; a record with more than one fork entry,
+    which `fork` cannot make, exits here."""
+    try:
+        return segments.first_own_segment(chain)
+    except ValueError as err:
+        sys.exit(str(err))
 
 
 def _write_verification_report(run, chain, report):
@@ -924,6 +947,27 @@ def cmd_verify(a):
             sys.exit(source)
         if a.all or random_count:
             print(f"WARNING: {source}", flush=True)
+    own = range(first, n)  # the segments this folder has checkpoints for; all of them unless it is a fork
+    chosen = list(own) if a.all else list(a.segment or [])
+    selection = None
+    if random_count and not a.all:  # --all already replays every segment of this folder
+        # Draws come from segments that train; every segment without an update is replayed too,
+        # and the two are reported apart (simple/segments.py, shared with verify_segment.sh).
+        # Decided before any download or replay, so a record that can't be classified stops here.
+        try:
+            selection = segments.random_selection(chain, random_count, chosen)
+        except ValueError as err:
+            sys.exit(f"--random: {err}")
+    if getattr(a, "selection", None):
+        # verify_segment.sh makes its random pick before it downloads, then replays it with
+        # --segment; --selection carries that pick so the report keeps the draws apart as well.
+        if random_count or a.all or not a.segment:
+            sys.exit("--selection goes with --segment only: it records the random pick verify_segment.sh made")
+        try:
+            data = json.loads(Path(a.selection).read_text(encoding="utf-8"))
+            selection = segments.check_selection(chain, data, a.segment)
+        except (OSError, ValueError) as err:
+            sys.exit(f"--selection {a.selection}: {err}")
     if a.data:
         check_recipe_and_data(chain, a.data)  # before the anchor's network checks
     # getattr: callers that build their own Namespace may leave out flags that only matter with an anchor.
@@ -949,13 +993,17 @@ def cmd_verify(a):
               and state_digest(model, opt) == chain[0]["state"])
         print(f"initialization: {'MATCH' if ok else 'MISMATCH'}", flush=True)
         report["checks"].append({"initialization": ok})
-        own = range(first, n)  # the segments this folder has checkpoints for; all of them unless it is a fork
-        segments = own if a.all else list(a.segment or [])
-        if random_count:
-            pool = [k for k in own if k not in segments]
-            segments = list(segments) + [pool.pop(secrets.randbelow(len(pool))) for _ in range(min(random_count, len(pool)))]
-        for k in sorted(segments):
-            report["checks"].append({"segment": [k, k + 1], "match": verify_segment(a.data, run, chain, k)})
+        replay = chosen
+        if selection:
+            report["random"] = selection
+            for line in segments.draw_lines(selection):
+                print(line, flush=True)
+            replay = selection["chosen"] + selection["drawn"] + selection["no_update"]  # no repeats
+        for k in sorted(replay):
+            report["checks"].append({"segment": [k, k + 1], "updates": segments.updates(chain, k),
+                                     "match": verify_segment(a.data, run, chain, k)})
+        if replay:
+            print(segment_summary(report["checks"]), flush=True)
     report["result"] = "PASS" if report["checks"] and all(c.get("match", c.get("initialization")) for c in report["checks"]) else "FAIL"
     _write_verification_report(run, chain, report)
     if report["result"] != "PASS":
@@ -1094,8 +1142,9 @@ def main():
     v.add_argument("--run", required=True, help="the run directory: chain.jsonl, anchor.json, models")
     v.add_argument("--data", help="the prepared data directory; needed to recompute segments")
     v.add_argument("--segment", type=int, nargs="*", help="recompute these segments (k means boundary k to k+1)")
-    v.add_argument("--random", type=int, default=None, help="also recompute this many randomly chosen segments (on a fork, from its own)")
+    v.add_argument("--random", type=int, default=None, help="also recompute up to this many randomly chosen segments that train, plus every segment without a training update; on a fork, both from its own segments")
     v.add_argument("--all", action="store_true", help="recompute every segment; on a fork, every segment after the fork point")
+    v.add_argument("--selection", help="with --segment: the random pick verify_segment.sh made for these segments (JSON), checked against the chain and kept in the report")
     v.add_argument("--weights", help="check that this model file (.pt or .safetensors) is in the record")
     anchored = v.add_mutually_exclusive_group()
     anchored.add_argument("--anchor", help="the timestamped anchor to compare with (default: RUN/anchor.json)")

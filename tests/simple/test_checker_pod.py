@@ -67,9 +67,12 @@ class CheckerPodTests(unittest.TestCase):
         self.run_dir.mkdir()
         self.pub_dir.mkdir()
 
-        e0 = {"index": 0, "kind": "initial", "state": "a" * 64, "model": "b" * 64, "previous": None}
+        # Step counts as training writes them, so segment 0 is a training segment.
+        e0 = {"index": 0, "kind": "initial", "control": {"global_step": 0}, "state": "a" * 64, "model": "b" * 64,
+              "previous": None}
         h0 = hashlib.sha256(json.dumps(e0, sort_keys=True).encode()).hexdigest()
-        e1 = {"index": 1, "kind": "final", "state": "c" * 64, "model": "d" * 64, "previous": h0}
+        e1 = {"index": 1, "kind": "final", "control": {"global_step": 10}, "state": "c" * 64, "model": "d" * 64,
+              "previous": h0}
         self.chain = [e0, e1]
         (self.run_dir / "chain.jsonl").write_text(
             "".join(json.dumps(e, sort_keys=True) + "\n" for e in self.chain),
@@ -207,7 +210,56 @@ class CheckerPodTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("anchor: DigiCert timestamp OK", out)
         self.assertIn("anchor: FreeTSA timestamp OK", out)
-        self.assertIn("OVL check PASS: segment 0 MATCH | anchor MATCH, timestamp OK", out)
+        self.assertIn("OVL check PASS: training segment 0 MATCH | anchor MATCH, timestamp OK", out)
+
+    def test_result_line_names_training_and_no_update_segments(self):
+        # Entries 1 -> 2 keep the same global_step (a transition), like segments 31, 33 and 35 of the release.
+        self._check_result_line([0, 10, 10, 20])
+
+    def test_step_going_down_is_named_as_no_update(self):
+        # Only a later step trains, as in simple/segments.py.
+        self._check_result_line([0, 10, 5, 20])
+
+    def test_result_line_says_zero_training_updates_and_names_unclassified(self):
+        # A fork with only its transition left replays no training update; a segment whose end
+        # entry has no step count is named as unclassified, not as training.
+        out = self._check_result_line([0, 10, 10, None], checks=[[1, 2]], expect=None)
+        self.assertIn("OVL check PASS: 0 training updates replayed; no-update segment 1 MATCH | anchor MATCH", out)
+        out = self._check_result_line([0, 10, 10, None], checks=[[1, 2], [2, 3]], expect=None)
+        # An unclassified segment may have trained, so the line makes no claim of zero then.
+        self.assertIn("OVL check PASS: no-update segment 1 MATCH; unclassified segment 2 MATCH | anchor MATCH", out)
+
+    def test_result_line_counts_random_draws_when_the_record_has_them(self):
+        out = self._check_result_line([0, 10, 10, 20], record_extra={
+            "random": {"requested": 3, "drawn": [2], "no_update": [1], "chosen": []}}, expect=None)
+        self.assertIn("OVL check PASS: training segment 2 MATCH; no-update segment 1 MATCH | 1 of 3 random draws"
+                      " | anchor MATCH", out)
+
+    def _check_result_line(self, steps, checks=([1, 2], [2, 3]), expect="classified", record_extra=None):
+        chain, prev = [], None
+        for i, step in enumerate(steps):
+            control = {} if step is None else {"global_step": step}
+            e = {"index": i, "kind": "progress", "control": control, "state": f"{i:064x}",
+                 "model": "b" * 64, "previous": prev}
+            prev = hashlib.sha256(json.dumps(e, sort_keys=True).encode()).hexdigest()
+            chain.append(e)
+        (self.run_dir / "chain.jsonl").write_text("".join(json.dumps(e, sort_keys=True) + "\n" for e in chain),
+                                                  encoding="utf-8")
+        (self.pub_dir / "anchor.json").write_text(json.dumps({"chain_entries": len(chain), "chain_head_sha256": prev}),
+                                                  encoding="utf-8")
+        record = {**self.pass_record, "chain_head": chain[-1]["state"],
+                  "checks": [{"segment": list(c), "match": True} for c in checks], **(record_extra or {})}
+        (self.run_dir / "local-verifications.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
+        code, out = self._exec_report(verify_rc=0, before_local=0, before_verif=0)
+        self.assertEqual(code, 0)
+        if expect is None:
+            return out
+        self.assertIn("OVL check PASS: training segment 2 MATCH; no-update segment 1 MATCH | anchor MATCH", out)
+
+        # The pod line groups segments by the same rule as simple/segments.py.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "simple"))
+        import segments
+        self.assertEqual(segments.update_segments(chain), ([0, 2], [1], []))
 
     def _run_checker_pod_shell(self, stub_verify_body, pre_existing_records=1, pre_existing_verif=None):
         bash, extra_bin = _find_posix_bash()
@@ -367,7 +419,7 @@ exec "$REAL_PYTHON" "$@"
             verify_rc=0, before_local=before_local, before_verif=before_verif, digi_ok=True, free_ok=True
         )
         self.assertEqual(code, 1)
-        self.assertIn("OVL check FAIL: segment 1 MISMATCH", out)
+        self.assertIn("OVL check FAIL: unclassified segment 1 MISMATCH", out)  # entry 2 is not in this chain
         self.assertNotIn("segment 0", out)
 
         (self.run_dir / "local-verifications.jsonl").write_text(
@@ -385,7 +437,7 @@ exec "$REAL_PYTHON" "$@"
             verify_rc=0, before_local=before_local2, before_verif=before_verif2, digi_ok=True, free_ok=True
         )
         self.assertEqual(code_ok, 0)
-        self.assertIn("OVL check PASS: segment 2 MATCH", out_ok)
+        self.assertIn("OVL check PASS: unclassified segment 2 MATCH", out_ok)  # entry 3 is not in this chain
         self.assertNotIn("segment 0", out_ok)
 
     def test_shell_both_report_files_exist_only_verifications_grows(self):
@@ -397,7 +449,7 @@ exec "$REAL_PYTHON" "$@"
             pre_existing_verif=[self.pass_record],
         )
         self.assertEqual(res.returncode, 1)
-        self.assertIn("OVL check FAIL: segment 1 MISMATCH", res.stdout)
+        self.assertIn("OVL check FAIL: unclassified segment 1 MISMATCH", res.stdout)  # entry 2 is not in this chain
         self.assertNotIn("segment 0", res.stdout)
         self.assertNotIn("OVL check PASS", res.stdout)
 

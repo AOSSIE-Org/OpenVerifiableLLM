@@ -15,6 +15,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 VERIFY_SH = ROOT / "simple" / "verify_segment.sh"
+# The selector imports simple/segments.py; the script runs from the repository root, these tests may not.
+sys.path.insert(0, str(ROOT / "simple"))
 
 
 def _find_posix_bash():
@@ -149,7 +151,7 @@ exit 0
         return res, fetched
 
     def test_selector_deduplicates_segments_and_rejects_blank_lines(self):
-        entries = [{"index": i} for i in range(4)]
+        entries = [{"index": i, "control": {"global_step": 10 * i}} for i in range(4)]
         self.chain_path.write_text(
             "\n".join(json.dumps(e) for e in entries) + "\n",
             encoding="utf-8",
@@ -169,6 +171,33 @@ exit 0
         rc_blank, msg_blank = _exec_block(self.selector, [str(self.chain_path), "0", "1"])
         self.assertNotEqual(rc_blank, 0)
         self.assertIn("could not be parsed", msg_blank)
+
+    def test_selector_draws_training_segments_and_adds_ones_without_an_update(self):
+        # Entries 1->2 and 3->4 keep the same global_step (a phase or epoch transition).
+        steps = [0, 10, 10, 20, 20, 30]
+        entries = [{"index": i, "control": {"global_step": s}} for i, s in enumerate(steps)]
+        self.chain_path.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+        seen = set()
+        for _ in range(40):
+            rc, out = _exec_block(self.selector, [str(self.chain_path), "", "1"])
+            self.assertEqual(rc, 0)
+            picked = [int(x) for x in out.split()]
+            self.assertEqual(picked, sorted(picked))
+            self.assertTrue({1, 3} <= set(picked))
+            drawn = set(picked) - {1, 3}
+            self.assertEqual(len(drawn), 1)
+            self.assertTrue(drawn <= {0, 2, 4})
+            seen |= drawn
+        self.assertEqual(seen, {0, 2, 4})
+
+        rc_all, out_all = _exec_block(self.selector, [str(self.chain_path), "", "9"])
+        self.assertEqual(rc_all, 0)
+        self.assertEqual(out_all.strip(), "0 1 2 3 4")
+
+        # Chosen segments are taken as given, including ones without an update.
+        rc_chosen, out_chosen = _exec_block(self.selector, [str(self.chain_path), "3", "1"])
+        self.assertEqual(rc_chosen, 0)
+        self.assertEqual(out_chosen.strip(), "3")
 
     def test_selector_rejects_out_of_range_and_short_chain(self):
         entries = [{"index": i} for i in range(3)]
@@ -217,18 +246,78 @@ exit 0
         text = VERIFY_SH.read_text(encoding="utf-8")
         self.assertLess(text.index('fetch "$RUN_PATH/chain.jsonl"'), text.index("$PREP_FILES"))
 
-    def test_fork_selector_picks_from_fork_point_on(self):
-        entries = [
-            {"index": i, "kind": "fork", "fork": {"from_entry": 30, "documents": []}}
-            if i == 31
-            else {"index": i, "kind": "progress"}
-            for i in range(39)
-        ]
+    def _fork_chain(self, forks=(31,), length=39):
+        # A fork entry keeps the global_step of the boundary it was made from.
+        steps = [10 * i - 10 * sum(f <= i for f in forks) for i in range(length)]
+        entries = [{"index": i, "kind": "fork" if i in forks else "progress", "control": {"global_step": s}}
+                   for i, s in enumerate(steps)]
         self.chain_path.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
 
+    def test_fork_selector_picks_from_fork_point_on(self):
+        self._fork_chain()
         rc, out = _exec_block(self.selector, [str(self.chain_path), "", "10"])
         self.assertEqual(rc, 0)
         self.assertEqual(out.strip(), "30 31 32 33 34 35 36 37")
+
+    def test_fork_selector_refuses_a_chain_with_two_fork_entries(self):
+        self._fork_chain(forks=(20, 31))
+        rc, msg = _exec_block(self.selector, [str(self.chain_path), "", "1"])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("the chain has 2 fork entries (20, 31)", msg)
+
+    def test_fork_with_only_its_transition_left_draws_nothing(self):
+        # Forked at the last boundary: only the fork segment, which runs no update, is its own.
+        self._fork_chain(forks=(38,))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc, out = _exec_block(self.selector, [str(self.chain_path), "", "1"])
+        self.assertEqual((rc, out.strip()), (0, "37"))
+        self.assertIn("random draws: 0 of 1 requested: no segment that trains is left to draw", err.getvalue())
+        self.assertIn("not counted as draws: 37", err.getvalue())
+
+    def test_selector_reports_draws_apart_from_no_update_segments(self):
+        steps = [0, 10, 10, 20, 20, 30]
+        entries = [{"index": i, "control": {"global_step": s}} for i, s in enumerate(steps)]
+        self.chain_path.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+        err = io.StringIO()
+        with mock.patch("secrets.randbelow", return_value=1), contextlib.redirect_stderr(err):
+            rc, out = _exec_block(self.selector, [str(self.chain_path), "", "1"])
+        self.assertEqual((rc, out.strip()), (0, "1 2 3"))  # one draw (2) and the two boundary checks (1, 3)
+        self.assertEqual(err.getvalue().splitlines(), [
+            "random draws: 1 of 1 requested, from the segments that train: segment 2",
+            "no-update segments replayed on every random check, not counted as draws: 1, 3"])
+
+    def test_selector_writes_its_pick_for_verify_selection(self):
+        steps = [0, 10, 10, 20]
+        entries = [{"index": i, "control": {"global_step": s}} for i, s in enumerate(steps)]
+        self.chain_path.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+        target = Path(self.tmp.name) / "selection.json"
+        with mock.patch("secrets.randbelow", return_value=0), contextlib.redirect_stderr(io.StringIO()):
+            rc, out = _exec_block(self.selector, [str(self.chain_path), "", "1", str(target)])
+        self.assertEqual((rc, out.strip()), (0, "0 1"))
+        self.assertEqual(json.loads(target.read_text()), {"requested": 1, "drawn": [0], "no_update": [1], "chosen": []})
+        # Chosen segments make no random pick, so nothing is written.
+        target.unlink()
+        self.assertEqual(_exec_block(self.selector, [str(self.chain_path), "2", "1", str(target)]), (0, "2\n"))
+        self.assertFalse(target.exists())
+
+    def test_script_passes_the_pick_to_verify_only_for_a_random_check(self):
+        text = VERIFY_SH.read_text(encoding="utf-8")
+        self.assertIn('if [ -z "${SEGMENTS:-}" ]; then SELECTION_ARGS=(--selection "$SELECTION"); fi', text)
+        self.assertIn('${SELECTION_ARGS[@]+"${SELECTION_ARGS[@]}"}', text)
+
+    def test_selector_refuses_a_random_check_over_an_unclassified_segment(self):
+        # One valid update (segment 0) and one missing counter (entry 2): the draw must not land on
+        # segment 1, and the check must not skip it, so the selector stops. Chosen segments still run.
+        for bad in ({}, {"global_step": None}, {"global_step": True}, {"global_step": 20.0}):
+            with self.subTest(bad=bad):
+                entries = [{"index": 0, "control": {"global_step": 0}}, {"index": 1, "control": {"global_step": 10}},
+                           {"index": 2, "control": bad}]
+                self.chain_path.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+                rc, msg = _exec_block(self.selector, [str(self.chain_path), "", "1"])
+                self.assertNotEqual(rc, 0)
+                self.assertIn("segment 1 is unclassified: entry 2 has no integer control.global_step", msg)
+                self.assertEqual(_exec_block(self.selector, [str(self.chain_path), "1", "1"]), (0, "1\n"))
 
     def test_fork_checkpoints_include_fork_entry_and_deduplicate(self):
         entries = [

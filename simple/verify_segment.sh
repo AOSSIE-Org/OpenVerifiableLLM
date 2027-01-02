@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Check part of a published OpenVerifiableLLM training run on your own GPU (same GPU type
-# and software as recorded in chain.jsonl entry 0). Each run picks fresh random segments,
-# so many independent checkers together cover the whole run.
+# and software as recorded in chain.jsonl entry 0). Each run picks fresh random segments that
+# train, plus every segment without a training update (about a second each, after its
+# checkpoint download), so many independent checkers together cover the whole run.
 #   bash simple/verify_segment.sh                 # 1 random segment (~10-20 min)
 #   K=3 bash simple/verify_segment.sh             # 3 random segments
 #   SEGMENTS="7 8" bash simple/verify_segment.sh  # chosen segments
@@ -35,9 +36,11 @@ require_gpu("Recomputing a segment")
 GPU
 fetch "$RUN_PATH/chain.jsonl"
 RUN=$WORK/hf/$RUN_PATH
-PICK=$(python - "$RUN/chain.jsonl" "${SEGMENTS:-}" "${K:-1}" <<'PY'
-import json, secrets, sys
-chain_path, segs_raw, k_raw = sys.argv[1:]
+SELECTION=$WORK/random-selection.json
+PICK=$(python - "$RUN/chain.jsonl" "${SEGMENTS:-}" "${K:-1}" "$SELECTION" <<'PY'
+import json, sys
+chain_path, segs_raw, k_raw = sys.argv[1:4]
+selection_path = sys.argv[4] if len(sys.argv) > 4 else None
 try:
     with open(chain_path, encoding="utf-8") as fh:
         entries = [json.loads(line) for line in fh.read().splitlines()]
@@ -56,10 +59,23 @@ if segs_raw != "":
             chosen.append(idx)
     print(*sorted(chosen))
 else:
-    start = max([0] + [i - 1 for i, e in enumerate(entries) if e.get("kind") == "fork"])
-    pool = list(range(start, n))
-    k = min(int(k_raw), len(pool))
-    print(*sorted(pool.pop(secrets.randbelow(len(pool))) for _ in range(k)))
+    # Draws come from segments that train, from the fork point on, and every segment without an
+    # update in that range is replayed too; the draw lines keep the two apart (on stderr, so the
+    # pick stays the only output). The rule lives in simple/segments.py, which
+    # `ovl.py verify --random` also uses. A record with an unclassified segment or more than one
+    # fork entry stops here.
+    sys.path.insert(0, "simple")
+    import segments
+    try:
+        selection = segments.random_selection(entries, int(k_raw))
+    except ValueError as err:
+        sys.exit(f"random check: {err}")
+    for line in segments.draw_lines(selection):
+        print(line, file=sys.stderr)
+    if selection_path:  # ovl.py verify --selection checks it and keeps it in the report
+        with open(selection_path, "w", encoding="utf-8") as fh:
+            json.dump(selection, fh)
+    print(*sorted(selection["drawn"] + selection["no_update"]))
 PY
 )
 read -r -a PICK_ARR <<< "$PICK"
@@ -89,4 +105,8 @@ check_prep "$WORK/hf/prepared/$PREP_ID"
 # verify checks the anchor's two timestamps with openssl against the system CA certificates.
 command -v openssl >/dev/null && [ -f /etc/ssl/certs/ca-certificates.crt ] || { apt-get update -qq && apt-get install -y -qq openssl ca-certificates; } >/dev/null
 # --anchor makes a missing or different anchor.json fail instead of being skipped.
-python simple/ovl.py verify --data "$WORK/hf/prepared/$PREP_ID" --run "$RUN" --anchor "$RUN/anchor.json" --segment "${PICK_ARR[@]}"
+# A random pick also passes --selection, so the report keeps its draws apart from the added checks.
+SELECTION_ARGS=()
+if [ -z "${SEGMENTS:-}" ]; then SELECTION_ARGS=(--selection "$SELECTION"); fi
+python simple/ovl.py verify --data "$WORK/hf/prepared/$PREP_ID" --run "$RUN" --anchor "$RUN/anchor.json" \
+  --segment "${PICK_ARR[@]}" ${SELECTION_ARGS[@]+"${SELECTION_ARGS[@]}"}
