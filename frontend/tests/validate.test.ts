@@ -364,6 +364,23 @@ describe('Evidence Validator', () => {
       rejects(e => { delete e.releaseHashes['ovl-23m-chat.gguf']; }, /no hash for ovl-23m-chat\.gguf/);
     });
 
+    it('fails if the GGUF asset name is not one distinct .gguf filename', () => {
+      // Swapped with another download: nonempty and hashed, but the link would serve the wrong file
+      rejects(e => { e.release.ggufAsset = 'Modelfile'; }, /release\.ggufAsset must be a single \.gguf filename/);
+      rejects(e => { e.release.ggufAsset = 'conversation-model.pt'; }, /release\.ggufAsset must be a single \.gguf filename/);
+      rejects(e => { e.release.ggufAsset = '../ovl-23m-chat.gguf'; }, /release\.ggufAsset must be a single \.gguf filename/);
+      rejects(e => { e.release.ggufAsset = 'ovl 23m.gguf'; }, /release\.ggufAsset must be a single \.gguf filename/);
+    });
+
+    it('accepts a renamed GGUF asset that has its own hash', () => {
+      const renamed = corrupt(e => {
+        e.releaseHashes['ovl-23m-chat-F32.gguf'] = e.releaseHashes[e.release.ggufAsset];
+        delete e.releaseHashes[e.release.ggufAsset];
+        e.release.ggufAsset = 'ovl-23m-chat-F32.gguf';
+      });
+      expect(validateEvidence(renamed).release.ggufAsset).toBe('ovl-23m-chat-F32.gguf');
+    });
+
     it('fails if the anchor does not match the chain it stamped', () => {
       rejects(e => { e.anchor.chain_head_sha256 = 'a'.repeat(64); }, /Anchor chain head/);
       rejects(e => { e.anchor.chain_entries = 12; }, /Anchor records 12 chain entries/);

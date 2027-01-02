@@ -37,6 +37,11 @@ const DATASET_ID_REGEX = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,94}[A-Za-z0-9])?\/[A-Z
 const RELEASE_TAG_REGEX = /^v\d+\.\d+\.\d+$/;
 // The GGUF asset's name is version-specific, so it comes from release.ggufAsset, not this list.
 const DOWNLOADED_FILES = ['Modelfile', 'conversation-model.pt'];
+// One plain .gguf filename (no path, no spaces), and never the name of another download,
+// so the "Download the model" link can't be pointed at a different release asset.
+const GGUF_ASSET_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]*\.gguf$/;
+const isGgufAsset = (value: unknown): value is string =>
+  isText(value) && GGUF_ASSET_REGEX.test(value) && !DOWNLOADED_FILES.includes(value);
 
 const isFields = (value: unknown): value is Fields =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -209,7 +214,10 @@ function validateHashes(root: Fields, chainLength: number): Fields {
     assert(isHash(hash), `Invalid SHA-256 hash in releaseHashes for ${file}: ${hash}`);
   }
   const release = fields(root.release, 'release');
-  assert(isText(release.ggufAsset), 'Missing or invalid release.ggufAsset');
+  assert(
+    isGgufAsset(release.ggufAsset),
+    `release.ggufAsset must be a single .gguf filename distinct from ${DOWNLOADED_FILES.join(' and ')}: ${JSON.stringify(release.ggufAsset)}`,
+  );
   for (const file of [release.ggufAsset, ...DOWNLOADED_FILES]) {
     assert(isHash(root.releaseHashes[file]), `releaseHashes has no hash for ${file}`);
   }
@@ -350,7 +358,10 @@ export function validateEvidence(data: unknown): EvidenceData {
     `Invalid release tag, expected a version like v1.2.3: ${JSON.stringify(release.tag)}`,
   );
   assert(isDate(release.publishedAt), `Invalid release date: ${release.publishedAt}`);
-  assert(isText(release.ggufAsset), `Invalid release GGUF asset name: ${JSON.stringify(release.ggufAsset)}`);
+  assert(
+    isGgufAsset(release.ggufAsset),
+    `release.ggufAsset must be a single .gguf filename distinct from ${DOWNLOADED_FILES.join(' and ')}: ${JSON.stringify(release.ggufAsset)}`,
+  );
 
   const chain = validateChain(root);
   const segmentCount = chain.length - 1;
