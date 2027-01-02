@@ -44,19 +44,23 @@ def bash_can_run_fixture():
         bin_dir = Path(tmp) / "bin"
         bin_dir.mkdir()
         stub = bin_dir / "python3"
-        stub.write_text("#!/usr/bin/env bash\nprintf '%s' \"$1\"\n", encoding="utf-8")
+        stub.write_text("#!/usr/bin/env bash\nprintf '%s' \"$1\" > \"$2\"\n", encoding="utf-8")
         stub.chmod(0o755)
         sentinel = str(Path(tmp) / "probe path.txt")
+        out = Path(tmp) / "probe out.txt"
         env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
-        cmd = [BASH, "-c", 'python3 "$1"', "check-prep-probe", sentinel]
+        cmd = [BASH, "-c", 'python3 "$1" "$2"', "check-prep-probe", sentinel, str(out)]
         try:
             r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=10)
+        except subprocess.TimeoutExpired:
+            return False, f"bash {BASH!r} probe timed out: command {cmd!r}"
         except OSError as e:
             return False, f"bash {BASH!r} could not start probe command {cmd!r}: {e}"
-        if r.returncode != 0 or r.stdout != sentinel:
+        got = out.read_text(encoding='utf-8') if out.exists() else None
+        if r.returncode != 0 or got != sentinel:
             return False, (
                 f"bash {BASH!r} cannot run fixture stub: command {cmd!r} "
-                f"returned {r.returncode}, stdout {r.stdout!r} (expected {sentinel!r}), "
+                f"returned {r.returncode}, stub wrote {got!r} (expected {sentinel!r}), stdout {r.stdout!r}, "
                 f"stderr {r.stderr.strip()!r}"
             )
         return True, ""
@@ -90,13 +94,12 @@ class CheckPrepTests(unittest.TestCase):
                 self.assertFalse((prep / ".verified").exists())
 
 
-@unittest.skipUnless(BASH, "needs bash")
 class Aria2Tests(unittest.TestCase):
     """PATH holds only the stubs, so the machine's own aria2c and apt-get are never used."""
     @classmethod
     def setUpClass(cls):
         if not BASH:
-            raise unittest.SkipTest(chr(34)+chr(98)+chr(97)+chr(115)+chr(104)+chr(34))
+            raise unittest.SkipTest("bash not found on PATH")
         ok, reason = bash_can_run_fixture()
         if not ok:
             raise unittest.SkipTest(reason)
