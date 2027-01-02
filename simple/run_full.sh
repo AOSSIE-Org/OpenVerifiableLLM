@@ -51,5 +51,5 @@ python simple/ovl.py verify --data "$PREP" --run "$RUN" --weights "$RUN/conversa
 for q in "What is Wikipedia?" "Who was Albert Einstein?" "Explain photosynthesis."; do
   echo "Q: $q"; python simple/ovl.py chat --run "$RUN" --tokenizer "$PREP/tokenizer/tokenizer.json" "$q"; echo
 done | tee "$WORK/samples.txt"
-sha256sum "$RUN"/*-model.pt "$RUN"/chain.jsonl "$RUN"/recipe.json "$RUN"/ckpt-*.pt | tee "$WORK/release-hashes.txt"
+(cd "$RUN" && sha256sum *-model.pt chain.jsonl recipe.json ckpt-*.pt) | tee "$RUN/release-hashes.txt"
 echo "done: $RUN (publish chain.jsonl, recipe.json, models and every ckpt-*.pt)"
