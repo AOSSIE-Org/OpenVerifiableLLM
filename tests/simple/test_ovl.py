@@ -1026,6 +1026,11 @@ class ForkBoundaryTests(unittest.TestCase):
             ovl.cmd_fork(a)
         self.assertFalse(Path(a.out).exists())
 
+        a.exclude_page = ["42"]
+        with self.assertRaisesRegex(SystemExit, r"duplicate.*42"):
+            ovl.cmd_fork(a)
+        self.assertFalse(Path(a.out).exists())
+
 class ForkExclusionVerificationTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
