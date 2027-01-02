@@ -717,17 +717,25 @@ def weights_verdict(chain, hit, ok):
     return "NOT in the chain"
 
 
+def require_state_dict(sd, path):
+    """A released model is a non-empty dict of string keys to tensors. load_weights and export_safetensors
+    both refuse anything else, so a file that is not a model never becomes one (nor gets the digest of
+    nothing). safetensors needs string keys, so a non-string key is refused here rather than at save time."""
+    if (not isinstance(sd, dict) or not sd or not all(isinstance(k, str) for k in sd)
+            or not all(torch.is_tensor(v) for v in sd.values())):
+        sys.exit(f"{path} is not a model state dict")
+    return sd
+
+
 def load_weights(path, chain=None):
     """A released model as a state dict, from a .pt file or a .safetensors file (see export_safetensors.py).
     With the chain it is checked against, the model's tensors must also have the shapes this ovl.py's
     RECIPE builds, when entry 0 records that RECIPE (as the release does)."""
     if str(path).endswith(".safetensors"):
         from safetensors.torch import load_file
-        sd = load_file(path)
+        sd = require_state_dict(load_file(path), path)
     else:
-        sd = torch.load(path, map_location="cpu", weights_only=True)
-        if not isinstance(sd, dict) or not sd or not all(torch.is_tensor(v) for v in sd.values()):
-            sys.exit(f"{path} is not a model state dict")
+        sd = require_state_dict(torch.load(path, map_location="cpu", weights_only=True), path)
     # model_digest hashes each tensor's name, dtype, element count and bytes, but not its shape, and the
     # released digests can't change. A tensor reshaped to the same element count hashes the same, so check
     # the shapes when the chain was trained with this RECIPE. Other tensor names already change the digest.
