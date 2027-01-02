@@ -243,7 +243,7 @@ class TestMembershipProof(unittest.TestCase):
                 "kind": "fork",
                 "control": {
                     "phase": "wikipedia",
-                    "cursor": 274561003,
+                    "cursor": 274560000,
                     "exclude": {"wikipedia": [[274560000, 2000]]},
                 },
                 "state": "state_fork",
@@ -268,7 +268,7 @@ class TestMembershipProof(unittest.TestCase):
                 "kind": "fork",
                 "control": {
                     "phase": "wikipedia",
-                    "cursor": 274561003,
+                    "cursor": 274560000,
                     "exclude": {"wikipedia": [[274560000, 2000]]},
                 },
                 "state": "state_fork",
@@ -298,6 +298,149 @@ class TestMembershipProof(unittest.TestCase):
         self.assertEqual(
             proof["exclusion_proof"]["excluded_range"], [274560000, 274562000]
         )
+
+    def test_membership_exclusion_after_the_article_was_trained_is_rejected(self):
+        # Article 12 is trained in segment 0. `fork` refuses to exclude a document it has
+        # already trained on, and `verify` rejects such a fork entry, so it must not be
+        # reported as "excluded" (which would also hide the segment that trained on it)
+        late_fork_chain = [
+            self.chain[0],
+            self.chain[1],
+            {
+                "index": 2,
+                "kind": "fork",
+                "control": {
+                    "phase": "wikipedia",
+                    "cursor": 274561003,
+                    "exclude": {"wikipedia": [[0, 9037]]},
+                },
+                "state": "state_fork",
+                "previous": "prev_hash_2",
+            },
+        ]
+        doc = mp.find_article(self.data_dir, "12")
+        with self.assertRaises(SystemExit) as ctx:
+            mp.build_membership_proof(doc, late_fork_chain, True, self.stream_hash)
+        self.assertIn("already past the start", str(ctx.exception))
+
+    def test_membership_exclusion_without_a_cursor_is_rejected(self):
+        # A fork entry always records its cursor. Without one the chain cannot place the
+        # exclusion before training, so a missing cursor must not be read as 0 and accepted
+        no_cursor_chain = [
+            self.chain[0],
+            {
+                "index": 1,
+                "kind": "fork",
+                "control": {
+                    "phase": "wikipedia",
+                    "exclude": {"wikipedia": [[0, 9037]]},
+                },
+                "state": "state_fork",
+                "previous": "prev_hash_1",
+            },
+        ]
+        doc = mp.find_article(self.data_dir, "12")
+        with self.assertRaises(SystemExit) as ctx:
+            mp.build_membership_proof(doc, no_cursor_chain, True, self.stream_hash)
+        self.assertIn("chain entry 1", str(ctx.exception))
+        self.assertIn("has no cursor", str(ctx.exception))
+
+    def test_membership_exclusion_with_a_non_integer_cursor_is_rejected(self):
+        doc = mp.find_article(self.data_dir, "39")
+        for cursor in ("9037", True, False, 9037.0):
+            with self.subTest(cursor=cursor):
+                bad_chain = [
+                    self.chain[0],
+                    {
+                        "index": 1,
+                        "kind": "fork",
+                        "control": {
+                            "phase": "wikipedia",
+                            "cursor": cursor,
+                            "exclude": {"wikipedia": [[9037, 5721]]},
+                        },
+                        "state": "state_fork",
+                        "previous": "prev_hash_1",
+                    },
+                ]
+                with self.assertRaises(SystemExit) as ctx:
+                    mp.build_membership_proof(doc, bad_chain, True, self.stream_hash)
+                self.assertIn("chain entry 1", str(ctx.exception))
+                self.assertIn("is not an integer", str(ctx.exception))
+
+    def test_membership_exclusion_proof_is_unchanged_after_the_cursor_advances(self):
+        # Later entries carry the exclusion with a cursor past its start. That is valid, and
+        # the proof must still come from the fork entry
+        exclude = {"wikipedia": [[9037, 5721]]}
+        fork_chain = [
+            self.chain[0],
+            {
+                "index": 1,
+                "kind": "fork",
+                "control": {"phase": "wikipedia", "cursor": 9037, "exclude": exclude},
+                "state": "state_fork",
+                "previous": "prev_hash_1",
+            },
+        ]
+        later = {
+            "index": 2,
+            "kind": "progress",
+            "control": {"phase": "wikipedia", "cursor": 274561003, "exclude": exclude},
+            "state": "state_progress",
+            "previous": "prev_hash_2",
+        }
+        doc = mp.find_article(self.data_dir, "39")
+        at_fork = mp.build_membership_proof(doc, fork_chain, True, self.stream_hash)
+        advanced = mp.build_membership_proof(
+            doc, fork_chain + [later], True, self.stream_hash
+        )
+        self.assertEqual(at_fork["membership_status"], "excluded")
+        self.assertEqual(advanced, at_fork)
+
+    def test_membership_exclusion_behind_an_earlier_cursor_is_rejected(self):
+        # The fork entry claims a cursor of 0, but an earlier entry had already trained
+        # past the start of the range, so its own cursor cannot be trusted alone
+        rewound_chain = [
+            self.chain[0],
+            self.chain[1],
+            {
+                "index": 2,
+                "kind": "fork",
+                "control": {
+                    "phase": "wikipedia",
+                    "cursor": 0,
+                    "exclude": {"wikipedia": [[0, 9037]]},
+                },
+                "state": "state_fork",
+                "previous": "prev_hash_2",
+            },
+        ]
+        doc = mp.find_article(self.data_dir, "12")
+        with self.assertRaises(SystemExit) as ctx:
+            mp.build_membership_proof(doc, rewound_chain, True, self.stream_hash)
+        self.assertIn("chain entry 2", str(ctx.exception))
+        self.assertIn("chain entry 1 had already reached", str(ctx.exception))
+
+    def test_membership_exclusion_starting_at_the_fork_cursor_is_accepted(self):
+        # The excluded range starts exactly where the fork entry's cursor is: not reached yet
+        fork_chain = [
+            self.chain[0],
+            {
+                "index": 1,
+                "kind": "fork",
+                "control": {
+                    "phase": "wikipedia",
+                    "cursor": 9037,
+                    "exclude": {"wikipedia": [[9037, 5721]]},
+                },
+                "state": "state_fork",
+                "previous": "prev_hash_1",
+            },
+        ]
+        doc = mp.find_article(self.data_dir, "39")
+        proof = mp.build_membership_proof(doc, fork_chain, True, self.stream_hash)
+        self.assertEqual(proof["membership_status"], "excluded")
+        self.assertEqual(proof["exclusion_proof"]["at_boundary"], 1)
 
     def test_membership_trained_single_segment(self):
         doc = mp.find_article(self.data_dir, "12")
@@ -598,6 +741,85 @@ class TestMembershipProof(unittest.TestCase):
         with mock.patch("ovl.check_anchor_timestamps", side_effect=SystemExit("timestamp does not verify")):
             with self.assertRaisesRegex(SystemExit, "does not verify"):
                 self.run_main()
+
+    def test_main_verifies_data_commitment_before_scanning_documents(self):
+        # Even if the requested article is absent from a tampered documents.jsonl or a
+        # mismatched stream.json, main() must fail on the data commitment first.
+        (self.wiki_dir / "documents.jsonl").write_text("", encoding="utf-8")
+        with mock.patch.object(mp, "find_article", wraps=mp.find_article) as spy:
+            with self.assertRaisesRegex(SystemExit, "data commitment check failed"):
+                self.run_main("--no-anchor")
+        spy.assert_not_called()
+
+        (self.wiki_dir / "stream.json").write_bytes(b'{"tampered": true}')
+        with mock.patch.object(mp, "find_article", wraps=mp.find_article) as spy:
+            with self.assertRaisesRegex(SystemExit, "data commitment check failed"):
+                self.run_main("--no-anchor")
+        spy.assert_not_called()
+
+    def test_main_missing_article_reports_not_found_when_data_matches(self):
+        argv = [
+            "proof.py",
+            "--data",
+            str(self.data_dir),
+            "--run",
+            str(self.run_dir),
+            "--article",
+            "99999999",
+            "--no-anchor",
+        ]
+        with mock.patch.object(sys, "argv", argv), redirect_stderr(StringIO()):
+            with self.assertRaisesRegex(SystemExit, "Article page ID '99999999' not found"):
+                mp.main()
+
+    def test_main_opens_documents_once_and_rejects_mid_read_replacement(self):
+        # main() must open documents.jsonl only once, and if the file is modified before
+        # hashing finishes, the selected row must be discarded and the check must fail.
+        doc_path = self.wiki_dir / "documents.jsonl"
+        orig_open = Path.open
+        opens = []
+
+        def tracking_open(path_self, *args, **kwargs):
+            fh = orig_open(path_self, *args, **kwargs)
+            if path_self == doc_path:
+                opens.append(path_self)
+                forged = dict(self.docs[0], target_start=999999999, targets=1)
+                with orig_open(path_self, "w", encoding="utf-8") as wf:
+                    wf.write(json.dumps(forged) + "\n")
+            return fh
+
+        self.write_anchor(self.chain)
+        with mock.patch.object(Path, "open", tracking_open):
+            with self.assertRaisesRegex(SystemExit, "data commitment check failed"):
+                self.run_main("--no-timestamps")
+
+        self.assertEqual(len(opens), 1)
+
+    def test_main_opens_documents_once_on_valid_run(self):
+        doc_path = self.wiki_dir / "documents.jsonl"
+        orig_open = Path.open
+        opens = []
+
+        def tracking_open(path_self, *args, **kwargs):
+            if path_self == doc_path:
+                opens.append(path_self)
+            return orig_open(path_self, *args, **kwargs)
+
+        self.write_anchor(self.chain)
+        with mock.patch.object(Path, "open", tracking_open):
+            proof, _ = self.run_main("--no-timestamps")
+
+        self.assertEqual(len(opens), 1)
+        self.assertEqual(proof["article"]["targets"]["start"], 0)
+        self.assertEqual(proof["segments"], [0])
+
+    def test_main_discards_selected_row_when_documents_hash_fails(self):
+        # A tampered documents.jsonl that still contains article 12 must fail the commitment
+        # check and never return a proof from the unverified row.
+        forged = dict(self.docs[0], target_start=274561003, targets=1)
+        (self.wiki_dir / "documents.jsonl").write_text(json.dumps(forged) + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(SystemExit, "data commitment check failed"):
+            self.run_main("--no-anchor")
 
 
 if __name__ == "__main__":

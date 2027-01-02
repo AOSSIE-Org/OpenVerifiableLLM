@@ -26,7 +26,19 @@ nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader | 
 
 # 3. Full training: one Wikipedia pass, then the conversation epochs. Resumes automatically.
 #    Every boundary checkpoint is kept; each one starts an independently checkable segment.
-[ -f "$RUN/conversation-model.pt" ] || python simple/ovl.py train --data "$PREP" --out "$RUN" 2>&1 | tee -a "$WORK/train.log"
+# Read outside a shell condition so an invalid chain stops the script.
+LAST_KIND=$(python - "$RUN" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, "simple")
+from ovl import read_chain
+run = Path(sys.argv[1])
+chain_file = run / "chain.jsonl"
+chain = read_chain(run) if chain_file.exists() and chain_file.stat().st_size else []
+print(chain[-1]["kind"] if chain else "")
+PY
+)
+[ "$LAST_KIND" = final ] || python simple/ovl.py train --data "$PREP" --out "$RUN" 2>&1 | tee -a "$WORK/train.log"
 
 # 4. Quick checks on this pod: seeded init, final weights, every conversation segment
 #    (minutes) and one random Wikipedia segment. Others verify more segments in parallel
@@ -39,5 +51,5 @@ python simple/ovl.py verify --data "$PREP" --run "$RUN" --weights "$RUN/conversa
 for q in "What is Wikipedia?" "Who was Albert Einstein?" "Explain photosynthesis."; do
   echo "Q: $q"; python simple/ovl.py chat --run "$RUN" --tokenizer "$PREP/tokenizer/tokenizer.json" "$q"; echo
 done | tee "$WORK/samples.txt"
-sha256sum "$RUN"/*-model.pt "$RUN"/chain.jsonl "$RUN"/recipe.json "$RUN"/ckpt-*.pt | tee "$WORK/release-hashes.txt"
+(cd "$RUN" && sha256sum *-model.pt chain.jsonl recipe.json ckpt-*.pt) | tee "$RUN/release-hashes.txt"
 echo "done: $RUN (publish chain.jsonl, recipe.json, models and every ckpt-*.pt)"

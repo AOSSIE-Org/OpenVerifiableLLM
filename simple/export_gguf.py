@@ -23,6 +23,9 @@ import gguf
 import numpy as np
 import torch
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from model import TinyGPT  # noqa: E402
+
 CONTROLS = ["<|pad|>", "<|bos|>", "<|eos|>", "<|user|>", "<|assistant|>"]  # ids 0-4, see data.py
 # Single and multi-turn chat in the training format: <|user|> text <|eos|> <|assistant|> text <|eos|> ...
 CHAT_TEMPLATE = ("{{ bos_token }}{% for m in messages %}{% if m['role'] == 'user' %}<|user|>{{ m['content'] }}<|eos|>"
@@ -93,9 +96,10 @@ def read_json(path, what):
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--run", required=True, help="run directory with recipe.json and the *-model.pt files")
-    p.add_argument("--tokenizer", required=True)
-    p.add_argument("--model", default="conversation", choices=["conversation", "base"])
-    p.add_argument("--out", required=True)
+    p.add_argument("--tokenizer", required=True, help="tokenizer JSON file (PREP/tokenizer/tokenizer.json)")
+    p.add_argument("--model", default="conversation", choices=["conversation", "base"],
+                   help="model to export (default: conversation)")
+    p.add_argument("--out", required=True, help="destination .gguf file")
     a = p.parse_args()
 
     run, out = Path(a.run), Path(a.out)
@@ -115,6 +119,11 @@ def main():
         value = cfg.get(field)
         if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
             sys.exit(f"recipe {recipe_path}: model.{field} must be a positive integer, got {value!r}")
+    if cfg["embed_dim"] % cfg["num_heads"] != 0:
+        sys.exit(
+            f"recipe {recipe_path}: model.embed_dim ({cfg['embed_dim']}) must be divisible by "
+            f"model.num_heads ({cfg['num_heads']})"
+        )
 
     if not weights.is_file():
         sys.exit(f"source checkpoint {weights} not found")
@@ -128,6 +137,23 @@ def main():
     if missing:
         shown = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
         sys.exit(f"source checkpoint {weights} is missing tensors: {shown}")
+    with torch.device("meta"):
+        expected_shapes = {
+            k: tuple(v.shape)
+            for k, v in TinyGPT(
+                vocab_size=cfg["vocab_size"],
+                embed_dim=cfg["embed_dim"],
+                num_heads=cfg["num_heads"],
+                num_layers=cfg["num_layers"],
+                max_seq_len=cfg["max_seq_len"],
+            ).state_dict().items()
+        }
+    for name in source_tensor_names(cfg["num_layers"]):
+        actual_shape = tuple(sd[name].shape)
+        if actual_shape != expected_shapes[name]:
+            sys.exit(
+                f"source checkpoint {weights}: {name} has shape {actual_shape}, expected {expected_shapes[name]}"
+            )
 
     tok = read_json(tok_path, "tokenizer")
     tok = tok.get("model") if isinstance(tok, dict) else None

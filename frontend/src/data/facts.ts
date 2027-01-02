@@ -72,6 +72,7 @@ export interface Facts {
   independentChecked: number;
   allProjectMatched: boolean;
   // Individual check rows
+  checkedSegments: number;
   totalChecks: number;
   projectChecks: number;
   projectChecksMismatched: number;
@@ -91,6 +92,7 @@ export interface Facts {
   stampDateShort: string;
   authorities: string[];
   modelMillions: number;
+  // Hardware from matching project checks; empty when there are none.
   checkGpu: string;
   // Training's two unplanned events, and the document that records them
   hostFailureSegment: number;
@@ -118,7 +120,7 @@ export function summarize(evidence: EvidenceData): Facts {
   const forkProjectChecks = exclusion.forkChecks.filter(c => !isIndependent(c));
   // Counted from the fork's chain, so a segment with no check can't drop out of the total.
   const forkSegmentIds = Array.from({ length: entries - 1 - fromEntry }, (_, i) => fromEntry + i);
-  const gpus = [...new Set(rawChecks.map(c => c.gpu.replace(/^NVIDIA GeForce /, '')))];
+  const gpus = [...new Set(projectChecks.filter(c => c.result === 'MATCH').map(c => c.gpu.replace(/^NVIDIA GeForce /, '')))];
 
   return {
     segments,
@@ -129,6 +131,7 @@ export function summarize(evidence: EvidenceData): Facts {
     independentMismatched,
     independentChecked: independentMatched + independentMismatched,
     allProjectMatched: projectMatched === segments,
+    checkedSegments: coverage.filter(s => s.checks.length > 0).length,
     totalChecks: rawChecks.length,
     projectChecks: projectChecks.length,
     projectChecksMismatched: projectChecks.filter(c => c.result === 'MISMATCH').length,

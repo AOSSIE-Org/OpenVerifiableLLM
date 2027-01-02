@@ -30,6 +30,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ovl import check_anchor, read_chain
 
 
+def _match_article_row(line, target_id):
+    """Return parsed row dict if line is a JSON object matching target_id, else None."""
+    stripped = line.strip()
+    if not stripped:
+        return None
+    try:
+        d = json.loads(stripped)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(d, dict):
+        return None
+    # documents.jsonl identity format: [source_sha256, page_id, revision_id]
+    ident = d.get("identity")
+    if isinstance(ident, list) and len(ident) >= 2 and str(ident[1]) == target_id:
+        return d
+    return None
+
+
 def find_article(data_dir, article_id):
     """Find article by Wikipedia page_id in documents.jsonl."""
     if article_id is None or not str(article_id).strip():
@@ -40,40 +58,30 @@ def find_article(data_dir, article_id):
         sys.exit(f"{path} not found")
     with path.open("rb") as f:
         for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                d = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            # documents.jsonl identity format: [source_sha256, page_id, revision_id]
-            ident = d.get("identity")
-            if (
-                isinstance(ident, list)
-                and len(ident) >= 2
-                and str(ident[1]) == target_id
-            ):
+            d = _match_article_row(line, target_id)
+            if d is not None:
                 return d
     return None
 
 
-def verify_data_commitment(data_dir, chain_entry_0):
-    """Check that stream.json matches genesis commitment in chain.jsonl entry 0."""
+def _verify_data_and_select(data_dir, chain_entry_0, article_id=None):
+    """Verify stream.json and documents.jsonl in one binary pass; optionally select article_id."""
     if chain_entry_0.get("kind") != "initial":
-        return False, "chain genesis entry kind is not 'initial'"
+        return False, "chain genesis entry kind is not 'initial'", None
     stream_path = Path(data_dir) / "wikipedia" / "stream.json"
     if not stream_path.is_file():
-        return False, "stream.json not found"
+        return False, "stream.json not found", None
     stream_bytes = stream_path.read_bytes()
     stream_hash = hashlib.sha256(stream_bytes).hexdigest()
-    expected = chain_entry_0.get("data", {}).get("wikipedia")
+    data_field = chain_entry_0.get("data")
+    expected = data_field.get("wikipedia") if isinstance(data_field, dict) else None
     if not expected:
-        return False, "chain genesis entry has no wikipedia data commitment"
+        return False, "chain genesis entry has no wikipedia data commitment", None
     if stream_hash != expected:
         return (
             False,
             f"stream.json hash {stream_hash} differs from chain genesis {expected}",
+            None,
         )
 
     # Verify documents.jsonl matches the hash listed in stream.json
@@ -82,29 +90,48 @@ def verify_data_commitment(data_dir, chain_entry_0):
         doc_files = [
             f
             for f in stream_meta.get("files", [])
-            if f.get("path") == "documents.jsonl" or f.get("name") == "documents.jsonl"
+            if isinstance(f, dict) and (f.get("path") == "documents.jsonl" or f.get("name") == "documents.jsonl")
         ]
-        if not doc_files:
-            return False, "documents.jsonl not listed in stream.json files table"
+        if len(doc_files) != 1 or "sha256" not in doc_files[0]:
+            return False, "expected one documents.jsonl entry with a sha256 digest in stream.json files table", None
         expected_doc_hash = doc_files[0]["sha256"]
 
-        # Chunked stream hashing to avoid loading large documents.jsonl into memory
+        target_id = str(article_id).strip() if article_id is not None and str(article_id).strip() else None
+        selected = None
+
+        # Hash and select from the same opened stream so documents.jsonl cannot be swapped between check and lookup.
         doc_file_path = Path(data_dir) / "wikipedia" / "documents.jsonl"
         h = hashlib.sha256()
         with doc_file_path.open("rb") as f:
-            while chunk := f.read(65536):
-                h.update(chunk)
+            if article_id is None:
+                while chunk := f.read(65536):
+                    h.update(chunk)
+            else:
+                # Match ovl_pipeline rows()/parse_json() 16 MiB line bound.
+                while line := f.readline((1 << 24) + 1):
+                    if len(line) > 1 << 24:
+                        raise ValueError("document index row exceeds 16 MiB")
+                    h.update(line)
+                    if target_id is not None and selected is None:
+                        selected = _match_article_row(line, target_id)
         actual_doc_hash = h.hexdigest()
 
         if actual_doc_hash != expected_doc_hash:
             return (
                 False,
                 f"documents.jsonl hash {actual_doc_hash} differs from stream.json {expected_doc_hash}",
+                None,
             )
     except Exception as e:
-        return False, f"failed checking stream.json file table: {e}"
+        return False, f"failed checking stream.json file table: {e}", None
 
-    return True, stream_hash
+    return True, stream_hash, selected
+
+
+def verify_data_commitment(data_dir, chain_entry_0):
+    """Check that stream.json matches genesis commitment in chain.jsonl entry 0."""
+    bound, info, _ = _verify_data_and_select(data_dir, chain_entry_0)
+    return bound, info
 
 def _require_int_field(doc, field):
     if field not in doc:
@@ -141,15 +168,53 @@ def build_membership_proof(doc, chain, data_bound, data_hash, verify_flags=""):
 
     # Scan every entry for exclusions (including if the fork entry is the last entry)
     for k, entry in enumerate(chain):
-        exclude_ranges = (
-            entry.get("control", {}).get("exclude", {}).get("wikipedia", [])
-        )
+        control = entry.get("control", {})
+        exclude_ranges = control.get("exclude", {}).get("wikipedia", [])
         for ex_start, ex_len in exclude_ranges:
             if (
                 not is_excluded
                 and ex_start <= target_start
                 and (ex_start + ex_len) >= target_end
             ):
+                # An exclusion only shows the run never saw the article if it was in force
+                # before the run reached it. `fork` refuses a document trained before the
+                # fork and `verify` checks every excluded range starts at or after the fork
+                # entry's cursor, so do not report "excluded" for a chain that breaks that.
+                cursor = control.get("cursor")
+                if cursor is None:
+                    sys.exit(
+                        f"chain entry {k} excludes targets [{ex_start}, {ex_start + ex_len}) "
+                        "but has no cursor, so the chain does not show the exclusion came "
+                        "before the run reached that range"
+                    )
+                # Not isinstance: bool is a subclass of int.
+                if type(cursor) is not int:
+                    sys.exit(
+                        f"chain entry {k} excludes targets [{ex_start}, {ex_start + ex_len}) "
+                        f"but its cursor {cursor!r} is not an integer"
+                    )
+                if ex_start < cursor:
+                    sys.exit(
+                        f"chain entry {k} excludes targets [{ex_start}, {ex_start + ex_len}) "
+                        f"but its cursor {cursor} is already past the start of that range, "
+                        "so the run had trained on part of the article before the exclusion"
+                    )
+                # The entry's own cursor is not enough: an earlier entry may already have
+                # trained past ex_start. Conversation cursors restart at 0, so skip them.
+                for j, prior in enumerate(chain[:k]):
+                    prior_control = prior.get("control", {})
+                    reached = prior_control.get("cursor")
+                    if (
+                        prior_control.get("phase") == "wikipedia"
+                        and type(reached) is int
+                        and reached > ex_start
+                    ):
+                        sys.exit(
+                            f"chain entry {k} excludes targets "
+                            f"[{ex_start}, {ex_start + ex_len}) but chain entry {j} had "
+                            f"already reached cursor {reached}, so the run had trained on "
+                            "part of the article before the exclusion"
+                        )
                 is_excluded = True
                 exclusion_detail = {
                     "at_boundary": k,
@@ -251,15 +316,13 @@ def main():
     anchor = check_anchor(
         a.run, chain, a.anchor, a.no_anchor, a.no_timestamps, out=sys.stderr
     )
-    doc = find_article(a.data, a.article)
+    bound, data_hash, doc = _verify_data_and_select(a.data, chain[0], a.article)
+    if not bound:
+        sys.exit(f"data commitment check failed: {data_hash}")
     if not doc:
         sys.exit(
             f"Article page ID '{a.article}' not found in {Path(a.data) / 'wikipedia' / 'documents.jsonl'}"
         )
-
-    bound, data_hash = verify_data_commitment(a.data, chain[0])
-    if not bound:
-        sys.exit(f"data commitment check failed: {data_hash}")
     # Each segment's verify command checks the anchor the same way as this proof did.
     # --anchor=FILE, not --anchor FILE, so that a file name starting with "-" is not read as an option.
     verify_flags = f" --anchor={shlex.quote(a.anchor)}" if a.anchor else " --no-anchor" if anchor is None else ""
